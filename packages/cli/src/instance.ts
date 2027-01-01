@@ -3,8 +3,8 @@
 //
 //   - `resolveRoot` walks up from cwd to the dir holding `jr2.config.ts` — the root marker (mirrors
 //     flue's `flue.config.ts`) — and refuses unless that Instance and this CLI resolve the same
-//     `@jr2/orchestrator` (ADR-0056: an Instance has one Kit version). Every Instance verb goes
-//     through it; `--url` verbs skip the walk and so skip the check.
+//     `@jr2/orchestrator` (ADR-0056: an Instance has one Kit version). Every Instance verb but
+//     `version` and `agents-md` goes through it; `--url` verbs skip the walk and so skip the check.
 //   - `resolveTarget` finds the orchestrator. `--url` / `JR2_URL` (+ `JR2_TOKEN`) short-circuits
 //     everything — the ingress-exposed/remote-caller escape hatch, no folder walk. Otherwise the
 //     DEPLOYMENT is addressed by the current kube context + the instance's namespace (`-n` >
@@ -26,7 +26,8 @@ import { findRoot } from "./root.ts";
 export { findRoot } from "./root.ts";
 
 /** `findRoot` for the callers that cannot proceed without one — and the Kit version check, which
- * every Instance verb therefore makes before it reads a byte of the Instance. */
+ * every Instance verb but `version` and `agents-md` therefore makes before it reads a byte of the
+ * Instance. */
 export function resolveRoot(cwd: string): string {
   const root = findRoot(cwd);
   if (!root) throw new Error("not inside a jr2 instance — no jr2.config.ts found walking up from cwd");

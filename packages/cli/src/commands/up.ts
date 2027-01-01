@@ -269,11 +269,10 @@ import {
   workflowNames,
 } from "../converge/up-requirements.ts";
 import { nodeReadNotice } from "../cluster-prove.ts";
-import { syncAgentsMd } from "../converge/agents-md.ts";
+import { agentsMdScriptHint, syncInstanceAgentsMd } from "../converge/agents-md.ts";
 import { planCallerTokens } from "../converge/caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
 import { removeOnSignals } from "../signals.ts";
-import { resolvePackage } from "../kit-version.ts";
 import {
   kubeFloorRefusal,
   serviceCidrRefusal,
@@ -314,8 +313,12 @@ export async function up(args: string[], io: Io): Promise<number> {
   const root = resolveRoot(io.cwd);
   // --- the AGENTS.md block (ADR-0072): before anything can refuse, because it describes the Kit the
   // Instance resolves, not the cluster, so a converge that fails still leaves the index current.
-  const kit = resolvePackage("@jr2/orchestrator", root);
-  if (kit) await syncAgentsMd(io, root, kit.root, kit.version);
+  // The `postinstall` script of the Instance makes the same call, through `jr2 agents-md`. So a block
+  // that is old here means that no script ran, and an Instance that has no script is told the line.
+  if (await syncInstanceAgentsMd(io, root)) {
+    const hint = await agentsMdScriptHint(root);
+    if (hint) activity(io, hint);
+  }
 
   const config = (await loadConfig(root)) ?? {};
   const name = config.name ?? basename(root);

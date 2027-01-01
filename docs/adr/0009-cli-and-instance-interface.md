@@ -154,6 +154,7 @@ it and it does not restore ([ADR-0025](0025-cancel-ends-a-run-stop-parks-it.md))
 # lifecycle (instance)
 jr2 init [dir] [--name <n>]        # scaffold the minimum runnable instance
 jr2 check                          # the typecheck and the Machine walk of `up`, with no cluster (ADR-0050)
+jr2 agents-md                      # the jr2 block of AGENTS.md; the `postinstall` script runs it (ADR-0072)
 jr2 up [--yes] [--force] [--skip-provider-preflight]
                                    # converge the current context to this instance (ADR-0019)
 jr2 down [--all] [--yes]           # remove the instance from the cluster (--all: operator too)
@@ -294,7 +295,7 @@ lines beside it are advisory. It does not generalise to a **report verb** — `v
 `logs` and `workspace ls` — whose output a human reads whole: dual-printing there shows a JSON blob and a partial table,
 and the readable form exists nowhere. So a report verb prints its human table or lines on **stdout**, and `--json` swaps
 them for the JSON (for `watch`, the feed's JSON frames; `logs` has no `--json`). No `isatty` sniffing: output that
-changes with how it is invoked is a debugging trap of its own. `init`, `check`, `up`, `down`, `gc`, `send`,
+changes with how it is invoked is a debugging trap of its own. `init`, `check`, `agents-md`, `up`, `down`, `gc`, `send`,
 `caller rotate` and `workspace rm` are neither class — activity only, no result. `workspace shell` and
 `workspace forward --stdio` give the terminal to the session or the connection. `whoami` is a result verb. A **value
 verb** — `caller token`, `completion`, `workspace forward` (its local address) — prints one value alone on stdout, not
@@ -314,11 +315,11 @@ never downgraded, so no skew verdict on it), the Kit images of a Custodian and a
 `jr2-images` ConfigMap that pods actually read, and one `skew` verdict comparing the two kit numbers:
 `same`/`behind`/`ahead`/`unknown`, with the `jr2 up` consequence spelled out and, in checkout mode, a reminder that
 `same` is weak and the hash is the address. Nothing is computed that `jr2 up` computes: no bundle staging, no local
-hash. It is the one Instance verb that reads the Instance without asserting it — a Kit mismatch is a line, never the
-ADR-0056 refusal, because this is the verb you reach for when that refusal fires. It forwards like every verb. The
-shared addressing flags (`--url`, `-n`, `--context`) as every run verb; `--url` leaves only the orchestrator line;
-`--local` skips the cluster. Exit 0 whatever it finds: a report. No registry lookup: "out of date" here means behind the
-Instance, and `npm view` answers the other question.
+hash. It reads the Instance without asserting it, as `jr2 agents-md` does — a Kit mismatch is a line, never the ADR-0056
+refusal, because this is the verb you reach for when that refusal fires. It forwards like every verb. The shared
+addressing flags (`--url`, `-n`, `--context`) as every run verb; `--url` leaves only the orchestrator line; `--local`
+skips the cluster. Exit 0 whatever it finds: a report. No registry lookup: "out of date" here means behind the Instance,
+and `npm view` answers the other question.
 
 **`jr2 check`.** It runs the Instance check of `jr2 up` and nothing more. First it runs the Instance's own
 `tsc --noEmit`. Then it loads each registered Workflow and walks its Machine. The load and the walk find the refusals
@@ -335,6 +336,13 @@ names it as the step before the Assistant gives a change to the user (ADR-0072).
 It does not stage the Assembly. Staging installs the production dependencies from the lockfile, and its refusals are
 about that install. It also does not write the AGENTS.md block. An Assistant or CI must be able to run a check with no
 diff as a result.
+
+**`jr2 agents-md`.** It sets the jr2 block of `AGENTS.md` to the block of the Kit that the Instance resolves, and does
+nothing else (ADR-0072). The `postinstall` script that `jr2 init` writes runs it, so nothing that it finds in an
+Instance fails: it exits 0 also for a broken marker pair or a file that it cannot write, with a warning. Outside an
+Instance, it exits 1, because then a person ran it in the wrong folder. It asserts no Kit version, because the block is
+only a file of the Kit that the Instance resolves, and it loads no `.env` and no config. In a folder whose Kit is a kit
+checkout, it writes nothing (ADR-0072).
 
 **`jr2 run` — blocking, attach-by-default.** Start the run, stream activity to **stderr**, print the terminal
 `RunStatus` as JSON to **stdout**, exit — so `jr2 run … | jq` yields just the result. It **attaches to the running
@@ -415,14 +423,14 @@ probing on an open route would be a run-id enumeration oracle. Any scope opens i
 because a Caller that may only cancel or steer also addresses a run by a prefix.
 
 **`jr2 init` (v1).** Scaffolds the minimum runnable instance: `jr2.config.ts` (root marker), `package.json` (deps on
-`@jr2/*` + xstate), one starter `workflows/<name>.ts`, `images/default/Dockerfile` (the Sandbox Image every Workspace
-falls back to, ADR-0037), `.gitignore` (`.jr2/`, `.env`, `node_modules/`), and `AGENTS.md` (the index of the Kit's
-bundled docs for an Assistant), with a `CLAUDE.md` that imports it only where Claude Code needs one (ADR-0072). `[dir]`
-positional (default cwd); `--name` for the package name (default: the folder's name). It skips each file that exists,
-and says so; for an `AGENTS.md` with no markers, or a `CLAUDE.md` that does not import `AGENTS.md`, it also says what to
-add. `manifests/` and `.env` are added by their later slices. No auto-install — it prints the next step, naming no
-package manager, since the instance's lockfile is what picks one
-([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
+`@jr2/*` + xstate, and the scripts `postinstall`, `check` and `typecheck`), one starter `workflows/<name>.ts`,
+`images/default/Dockerfile` (the Sandbox Image every Workspace falls back to, ADR-0037), `.gitignore` (`.jr2/`, `.env`,
+`node_modules/`), and `AGENTS.md` (the index of the Kit's bundled docs for an Assistant), with a `CLAUDE.md` that
+imports it only where Claude Code needs one (ADR-0072). `[dir]` positional (default cwd); `--name` for the package name
+(default: the folder's name). It skips each file that exists, and says so; for an `AGENTS.md` with no markers, or a
+`CLAUDE.md` that does not import `AGENTS.md`, it also says what to add. `manifests/` and `.env` are added by their later
+slices. No auto-install — it prints the next step, naming no package manager, since the instance's lockfile is what
+picks one ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 
 ## Consequences
 

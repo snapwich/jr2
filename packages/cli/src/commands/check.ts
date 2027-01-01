@@ -7,9 +7,9 @@
 //
 // It reads no kube context. It touches no cluster, no docker and no registry. Thus an Assistant
 // that may not run `jr2 up` can run it before it gives a change to the user. It writes no file: the
-// AGENTS.md block is `jr2 up`'s and `jr2 init`'s (ADR-0072). It runs in a kit checkout and in an
-// installed Instance. The `jr2` binary strips the types of the kit sources under `node_modules`,
-// and `node` alone does not.
+// AGENTS.md block is for `jr2 init`, `jr2 agents-md` and `jr2 up` (ADR-0072). It runs in a kit
+// checkout and in an installed Instance. The `jr2` binary strips the types of the kit sources under
+// `node_modules`, and `node` alone does not.
 
 import { basename } from "node:path";
 import { loadConfig } from "@jr2/orchestrator/internal";

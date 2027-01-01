@@ -23,6 +23,7 @@ import { send } from "./commands/send.ts";
 import { steer } from "./commands/steer.ts";
 import { up } from "./commands/up.ts";
 import { check } from "./commands/check.ts";
+import { agentsMd } from "./commands/agents-md.ts";
 import { down } from "./commands/down.ts";
 import { gc } from "./commands/gc.ts";
 import { cluster } from "./commands/cluster.ts";
@@ -57,7 +58,8 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   try {
     // Before any verb, so the instance's `.env` is in `process.env` by the time a command imports
     // `jr2.config.ts` (whose deployment-varying values are read from there — ADR-0019).
-    loadDotenv(io);
+    // `agents-md` reads no config and runs in each install, so it takes no secret and says no `.env` line.
+    if (cmd !== "agents-md") loadDotenv(io);
     const entries = cmd === undefined ? [] : commandsFor(cmd);
     // `completion __complete` carries the line being completed, which can hold `-h` itself.
     const completing = cmd === "completion" && rest[0] === "__complete";
@@ -94,6 +96,8 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
         return await steer(rest, io);
       case "check":
         return await check(rest, io);
+      case "agents-md":
+        return await agentsMd(rest, io);
       case "up":
         return await up(rest, io);
       case "down":

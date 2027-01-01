@@ -6,12 +6,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { main } from "../src/cli.ts";
+import { BEGIN_MARKER, END_MARKER } from "../src/converge/agents-md.ts";
 import { commandPodText } from "../src/converge/instance-check.ts";
 import type { KubeAdmin } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
@@ -430,4 +431,18 @@ test("a bound of `functions` that is out of range: `jr2 check` and `jr2 up` refu
       assert.deepEqual(w.kube, []);
     }
   }
+});
+
+test("a check writes no file: an old jr2 block in AGENTS.md stays as it is, and nothing is said of it (ADR-0009)", async () => {
+  const root = await mkInstalledInstance({ cli: true });
+  // The Kit has a bundle, so the block is old and a verb that writes it would.
+  const docs = join(root, "node_modules", "@jr2", "orchestrator", "docs");
+  await mkdir(docs, { recursive: true });
+  await writeFile(join(docs, "agents-block.md"), "the index of the new Kit version\n");
+  const agents = `${BEGIN_MARKER}\nthe index of the old Kit version\n${END_MARKER}\n`;
+  await writeFile(join(root, "AGENTS.md"), agents);
+  const { stderr } = await exec(process.execPath, [BIN, "check"], { cwd: root });
+  assert.match(stderr, /^check: passed/m);
+  assert.doesNotMatch(stderr, /AGENTS\.md/);
+  assert.equal(await readFile(join(root, "AGENTS.md"), "utf8"), agents);
 });

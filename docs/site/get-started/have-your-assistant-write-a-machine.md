@@ -63,21 +63,23 @@ It runs in the [Effector](../reference/glossary.md#effector), a container of the
 Start your Assistant in `my-instance`. It reads `AGENTS.md` when it starts. Claude Code 2.1.277 and later reads
 `AGENTS.md` too.
 
-`jr2 init` wrote `AGENTS.md`. `jr2 up` keeps the text between its two markers equal to the docs of the
-[Kit version](../reference/glossary.md#kit-version) of the Instance. Look at the start of that text:
+`jr2 init` wrote `AGENTS.md`. The `postinstall` script in `package.json` keeps the text between its two markers equal to
+the docs of the [Kit version](../reference/glossary.md#kit-version) of the Instance, and `jr2 up` does too. Look at the
+start of that text:
 
 ```sh
 head -3 AGENTS.md
 ```
 
 ```text
-<!-- jr2 up writes the text between the jr2-docs markers. Write your own instructions after the END marker. -->
+<!-- jr2 writes the text between the jr2-docs markers. Write your own instructions after the END marker. -->
 <!-- BEGIN:jr2-docs -->
-jr2 is newer than your training data. Before you write a Machine or change jr2.config.ts, read the bundled docs in node_modules/@jr2/orchestrator/docs/. They are the docs of this Instance's Kit version, <version>. Start with guides/write-a-workflow.md and with reference/authoring-surface.md, the contents page of the Authoring surface. Read one page with each call of your file tool, because a file tool cuts off a long output. Before you give a change to the user, run `npx --no jr2 check` in the Instance folder. It does the typecheck and the load of each Workflow that `jr2 up` does first, with no cluster, and it gives the same refusals.
+jr2 is newer than your training data. Before you write a Machine or change jr2.config.ts, read the bundled docs in node_modules/@jr2/orchestrator/docs/. They are the docs of this Instance's Kit version, <version>. If node_modules/@jr2/orchestrator/package.json has another version, this text is old. Then run `npx --no jr2 agents-md` in the Instance folder, which writes the new text, and read AGENTS.md again before you go on. Start with guides/write-a-workflow.md and with reference/authoring-surface.md, the contents page of the Authoring surface. Read one page with each call of your file tool, because a file tool cuts off a long output. Before you give a change to the user, run `npx --no jr2 check` in the Instance folder. It does the typecheck and the load of each Workflow that `jr2 up` does first, with no cluster, and it gives the same refusals.
 ```
 
-The block also holds an index of those docs. They are the docs of the Kit version that your `package.json` pins. Thus
-your Assistant reads the API that your Instance runs, not the API that its training data holds.
+The block names its Kit version, so that your Assistant can see when the block is old. It also holds an index of those
+docs. They are the docs of the Kit version that your `package.json` pins. Thus your Assistant reads the API that your
+Instance runs, not the API that its training data holds.
 
 ## Ask for the Machine
 
@@ -380,8 +382,8 @@ each run gets a branch of its own.
 
 ## What happened
 
-- Your Assistant wrote a Machine from the docs that your Instance holds. `jr2 up` keeps the index of those docs in
-  `AGENTS.md`, so the docs match the Kit version of the Instance.
+- Your Assistant wrote a Machine from the docs that your Instance holds. The `postinstall` script and `jr2 up` keep the
+  index of those docs in `AGENTS.md`, so the docs match the Kit version of the Instance.
 - `jr2 up` typechecked the Machine and walked it before it built anything. It showed the Effects and the seats.
 - You read the graph before the run. The graph showed that the push comes only after your `approve`.
 - A `command` Effect ran the tests in the Sandbox, and a `push` Effect pushed the branch. Each Effect runs in a state of

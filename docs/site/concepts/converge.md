@@ -72,7 +72,8 @@ all the parts of the cluster, see [Architecture](architecture.md).
 
 1. It writes the docs index of the [Kit version](../reference/glossary.md#kit-version) between the two `jr2-docs`
    markers in `AGENTS.md`. This step changes the folder, not the cluster. Thus a converge that fails still leaves the
-   index correct.
+   index correct. When the `postinstall` script of the Instance wrote the index at the install, this step changes
+   nothing.
 2. It typechecks the Instance with the Instance's own TypeScript compiler.
 3. It loads each Workflow in `workflows/`. It reads the parts that each [Machine](../reference/glossary.md#machine)
    carries: its [Agents](../reference/glossary.md#agent), its [Repos](../reference/glossary.md#repo), its Sandbox Images
@@ -435,8 +436,8 @@ does. [Clean up](../guides/clean-up.md) tells what it keeps and why.
   before.
 - `jr2 up` refuses a cluster that is not kind when `registry` is not set and it must build an image. When no registered
   Machine makes a Sandbox, `jr2 up` builds no image and needs no `registry`.
-- Each verb that reads the Instance, other than `jr2 version`, refuses when the Instance and the CLI do not use the same
-  copy of `@jr2/orchestrator`.
+- Each verb that reads the Instance, other than `jr2 version` and `jr2 agents-md`, refuses when the Instance and the CLI
+  do not use the same copy of `@jr2/orchestrator`.
 - `jr2 up` never downgrades the operator or the agent-sandbox that it installed.
 - `jr2 up` never replaces the pod of a Sandbox that runs.
 - The Orchestrator refuses an Assembly that fails its checks, and the Assembly that was current stays current.

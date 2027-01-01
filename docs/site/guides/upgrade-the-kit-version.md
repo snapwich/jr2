@@ -1,15 +1,18 @@
 ---
 title: Upgrade the Kit version
-description: Move an Instance to a new Kit version. jr2 up converges it and updates the jr2 block in AGENTS.md.
+description: Move an Instance to a new Kit version. The install updates AGENTS.md, and jr2 up converges the cluster.
 ---
 
 Move your [Instance](../reference/glossary.md#instance) to a new [Kit version](../reference/glossary.md#kit-version),
 and converge it.
 
 An Instance has one Kit version: the version of `@jr2/orchestrator` that it installs. `package.json` pins
-`@jr2/orchestrator` and `@jr2/cli` to that one exact version. To upgrade, you change the two pins to the new version,
-install, and run [`jr2 up`](../reference/cli.md#up). Each upgrade ends in `jr2 up`. It converges the cluster to the new
-version, and it updates the jr2 block in `AGENTS.md`, which your [Assistant](../reference/glossary.md#assistant) reads.
+`@jr2/orchestrator` and `@jr2/cli` to that one exact version. To upgrade, do these steps in this order:
+
+1. Change the two pins to the new version, and install. A script of the Instance then updates the jr2 block in
+   `AGENTS.md`, which your [Assistant](../reference/glossary.md#assistant) reads.
+2. Have your Assistant change what the new version needs. It has the docs of the new version now.
+3. Run [`jr2 up`](../reference/cli.md#up). It converges the cluster to the new version. Each upgrade ends in `jr2 up`.
 
 In the commands on this page, `<version>` is the new Kit version, such as `0.4.1`, and `<old version>` is the version
 that the Instance has now.
@@ -51,31 +54,66 @@ that your shell does not set.
 
 ## Install the new version
 
-Change the two pins in one command:
+Look at the `scripts` of `package.json`. `jr2 init` writes a `postinstall` script, which runs
+[`jr2 agents-md`](../reference/cli.md#agents-md) when you run `npm install`. If your Instance does not have this line,
+add it:
 
-```sh
-npm install --save-exact @jr2/orchestrator@<version> @jr2/cli@<version>
+```json
+"postinstall": "jr2 agents-md || exit 0",
 ```
 
-npm keeps `@jr2/orchestrator` in `dependencies` and `@jr2/cli` in `devDependencies`. `--save-exact` writes the version
-with no range, as `jr2 init` does.
+When your Instance has a `postinstall` script of its own, write `<your script> && (jr2 agents-md || exit 0)`.
 
-When the Instance also uses [`@jr2/machines`](../reference/machines.md), upgrade it in the same command. It must have
-the same version:
+Keep the `|| exit 0`. An install with no devDependencies has no `jr2`, and `jr2 up` makes such an install for the
+[Assembly](../reference/glossary.md#assembly). Without the `|| exit 0`, that install fails.
+
+Then change the version of `@jr2/orchestrator` in `dependencies`, and of `@jr2/cli` in `devDependencies`. Write the
+version with no range, as `jr2 init` does:
+
+```json
+"@jr2/orchestrator": "<version>",
+"@jr2/cli": "<version>",
+```
+
+When the Instance also uses [`@jr2/machines`](../reference/machines.md), change it too. It must have the same version.
+Then install:
 
 ```sh
-npm install --save-exact @jr2/orchestrator@<version> @jr2/cli@<version> @jr2/machines@<version>
+npm install
 ```
+
+The script writes the docs index of the new Kit version between the two `jr2-docs` markers in `AGENTS.md`. It prints
+`AGENTS.md: jr2 block updated for <version>`.
 
 ::: warning
 
 Do not upgrade one of the packages alone. If you upgrade only `@jr2/orchestrator`, npm shows
 `npm warn ERESOLVE overriding peer dependency` and installs it. The CLI and the Kit then have different versions, and
-each command that reads the Instance, other than `jr2 version`, refuses. See the Rules.
+each command that reads the Instance, other than `jr2 version` and `jr2 agents-md`, refuses. See the Rules.
 
 :::
 
-Then check the result:
+### Installs that do not run the script
+
+These commands do not run the `postinstall` script of your Instance:
+
+| Command                                                            | npm          | pnpm         |
+| ------------------------------------------------------------------ | ------------ | ------------ |
+| `npm install <package>@<version>`, or `pnpm add` with the same     | does not run | does not run |
+| `npm update`, or `pnpm update`                                     | does not run | runs         |
+| `npm install --ignore-scripts`, or `pnpm install --ignore-scripts` | does not run | does not run |
+
+After one of them, run the command of the script yourself:
+
+```sh
+jr2 agents-md
+```
+
+It prints the same line. When the block is already correct, it prints nothing.
+
+### Check the versions
+
+Check the result:
 
 ```sh
 jr2 version --local
@@ -97,10 +135,21 @@ only `@jr2/orchestrator`, the `kit` line gives the version of the `jr2` that run
 kit:       <version>    <instance folder>/node_modules/@jr2/orchestrator  MISMATCH — this jr2 (<old version>) runs against <version> (<instance folder>/node_modules/@jr2/orchestrator)
 ```
 
-Then install the two packages again, with one version.
+Then set the two packages to one version, and run `npm install` again.
 
 Your global `jr2` can stay at its version. Its version matters only for `jr2 init` and for commands outside an Instance.
 In an Instance, it runs the Instance's own `@jr2/cli`. To upgrade it too, run `npm i -g @jr2/cli@<version>`.
+
+## Have your Assistant do its work
+
+Start your Assistant in the Instance folder after the install. It then reads the docs of the new version when it changes
+your files. An Assistant that runs already must read `AGENTS.md` again. Ask it to run
+[`jr2 check`](../reference/cli.md#check), which typechecks the Instance and loads each
+[Workflow](../reference/glossary.md#workflow) against the new Kit, with no cluster. It changes the files until the check
+passes.
+
+Your Assistant can also do the upgrade itself. The block names its Kit version. When the installed `@jr2/orchestrator`
+has another version, the block tells the Assistant to run `jr2 agents-md` and to read `AGENTS.md` again.
 
 ## Mirror the new images
 
@@ -131,9 +180,8 @@ operator:         <old version>  ghcr.io/snapwich/jr2-operator:<old version>
 skew:             deployed <old version> predates this kit <version> — `jr2 up` converges it
 ```
 
-`3e1e4b03d3ed` is the hash of the current [Assembly](../reference/glossary.md#assembly), and your hash is different. The
-`orchestrator` line also gives the image of the [Orchestrator](../reference/glossary.md#orchestrator) that runs in the
-cluster.
+`3e1e4b03d3ed` is the hash of the current Assembly, and your hash is different. The `orchestrator` line also gives the
+image of the [Orchestrator](../reference/glossary.md#orchestrator) that runs in the cluster.
 
 When the Orchestrator in the cluster is newer than the Kit version of the Instance, the `skew` line says
 ``deployed <deployed version> is newer than this kit <version> — `jr2 up` would roll the orchestrator back; the operator is never downgraded``.
@@ -150,7 +198,6 @@ jr2 up
 
 ```text
 …
-AGENTS.md: jr2 block updated for <version>
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
@@ -175,12 +222,11 @@ your hash is different. The new Orchestrator does not load the Assembly of the o
 
 `jr2 up` does these things for the upgrade:
 
-- **`AGENTS.md`.** Before the cluster work, it writes the docs index of the new Kit version between the two `jr2-docs`
-  markers. It changes nothing outside the markers. A converge that fails still updates the block. `jr2 up` does not
-  change an `AGENTS.md` that has no markers. When the markers are not a correct pair, `jr2 up` does not change the file,
-  and the converge continues: `warning: AGENTS.md: <reason>, so the jr2 block was not updated`.
-- **The typecheck.** It typechecks the Instance against the new Kit. A [Workflow](../reference/glossary.md#workflow)
-  that the new version does not accept stops the converge before the cluster changes. See the Rules.
+- **`AGENTS.md`.** Before the cluster work, it does what `jr2 agents-md` does. When the script already updated the
+  block, it changes nothing and prints no line. When it must update the block and `package.json` has no such script, it
+  also prints the line to add to `package.json`. A converge that fails still updates the block.
+- **The typecheck.** It typechecks the Instance against the new Kit. A Workflow that the new version does not accept
+  stops the converge before the cluster changes. See the Rules.
 - **The images.** The nodes pull the [Kit images](../reference/glossary.md#kit-image) at the tag of the new version, the
   image of the Orchestrator too. The pod of the Orchestrator starts again on it. A
   [Sandbox Image](../reference/glossary.md#sandbox-image) does not change, because the runtime of jr2 is not in it.
@@ -229,12 +275,15 @@ keeps. Here, one Workspace waits at its Gate:
 
 ## Rules
 
+- `jr2 agents-md` and `jr2 up` change nothing in `AGENTS.md` outside the two markers. They do not change an `AGENTS.md`
+  that has no markers. When the markers are not a correct pair, or the file cannot be written, the command does not
+  change the file, and it continues: `warning: AGENTS.md: <reason>, so the jr2 block was not updated`.
 - `jr2 up` refuses an Instance that does not typecheck against the new Kit. It builds nothing and applies nothing. The
   lines after the refusal are the errors of the compiler:
   `refusing: this instance does not typecheck — nothing was built and nothing was applied`
-- Each verb that reads the Instance, other than `jr2 version`, refuses when the Instance and the CLI do not use the same
-  copy of `@jr2/orchestrator`, or when that copy does not have the version of the CLI. The refusal gives the two copies,
-  and its last line gives the fix:
+- Each verb that reads the Instance, other than `jr2 version` and `jr2 agents-md`, refuses when the Instance and the CLI
+  do not use the same copy of `@jr2/orchestrator`, or when that copy does not have the version of the CLI. The refusal
+  gives the two copies, and its last line gives the fix:
 
   ```text
   error: Kit version mismatch — an Instance has one (ADR-0056):

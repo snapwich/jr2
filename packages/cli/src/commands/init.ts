@@ -37,14 +37,16 @@
 // A global `jr2` has that peer (npm installs a global's peers with it, and a checkout links it), so
 // a fresh folder indexes its docs before the first install — an Assistant can write the first
 // Machine before the first `jr2 up`. Without the bundle (a checkout before `docs:build`), the
-// markers stay empty and `jr2 up` fills them. The template mirrors the file with the block taken
-// out, since the block is generated and nothing generated is committed (ADR-0072).
+// markers stay empty, and the install of an Instance fills them through the `postinstall` script (or
+// `jr2 up` does). The template mirrors the file with the block taken out, since the block is
+// generated and nothing generated is committed (ADR-0072).
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseCommand } from "../command-table.ts";
 import {
   AGENTS_MD,
+  AGENTS_MD_SCRIPT,
   BEGIN_MARKER,
   CLAUDE_MD,
   claudeFileOnPath,
@@ -102,7 +104,7 @@ export async function init(args: string[], io: Io): Promise<number> {
 }
 
 /** The block `init` writes between the markers: the bundle of `peer` when it is the exact version
- * the scaffold pins, else nothing (`jr2 up` fills it once the Instance resolves its Kit). */
+ * the scaffold pins, else nothing (the `postinstall` script fills it once the Instance resolves its Kit). */
 export function scaffoldBlock(peer: ResolvedPackage | undefined, pinned: string = CLI_VERSION): string | undefined {
   return peer && peer.version === pinned ? readAgentsBlock(peer.root) : undefined;
 }
@@ -150,6 +152,9 @@ async function exists(path: string): Promise<boolean> {
 // package it does not list, so without it a Machine copied from the bundled Reference is refused by
 // `jr2 up`'s typecheck (ADR-0050). npm hoisted it, by accident. The range is the kit's own.
 //
+// `postinstall` runs `jr2 agents-md`, which keeps the block of AGENTS.md at the installed Kit version
+// (ADR-0072; the form of the script is explained at `AGENTS_MD_SCRIPT`).
+//
 // `check` runs `jr2 check`: the typecheck AND the load of each Workflow, which `jr2 up` runs first
 // (ADR-0050). `typecheck` alone does not load a module, so it misses each refusal of
 // `createMachine`, `defineEvent` and `workspace()`. The `jr2` it runs is the Instance's own
@@ -161,7 +166,7 @@ function packageJson(name: string): string {
       version: "0.0.0",
       private: true,
       type: "module",
-      scripts: { check: "jr2 check", typecheck: "tsc --noEmit" },
+      scripts: { postinstall: AGENTS_MD_SCRIPT, check: "jr2 check", typecheck: "tsc --noEmit" },
       dependencies: { "@jr2/orchestrator": CLI_VERSION, xstate: "^5.18.0", zod: "^4.4.3" },
       devDependencies: { "@jr2/cli": CLI_VERSION, "@types/node": "^26.0.1", typescript: "^5.6.0" },
     },

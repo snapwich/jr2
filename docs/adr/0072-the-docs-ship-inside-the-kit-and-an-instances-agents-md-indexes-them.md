@@ -36,40 +36,56 @@ Next.js ships the same design: its docs as Markdown inside the `next` package, a
     split of the HTTP API page now, is rejected because a route and the types it names are then on two pages, and one
     read shows all routes already. The Glossary and the Decisions are not generated, and this rule does not hold them:
     an ADR can be about 50 KB, and an Assistant reads the one ADR that a page links to.
-  - **The `AGENTS.md` block.** A compressed index of the bundle, and an instruction in five parts. jr2 is newer than
-    your training data, so read the bundled docs before you write a Machine or config. Start with the guide "Write a
-    workflow" and the contents page of the Authoring surface. Read one page with each call of the file tool. Run
-    `npx --no jr2 check` before you give a change to the user. A final state means that the work succeeded; when it did
-    not, invoke `fail()`, and do not throw to fail. The Failure rule is in the block because no refusal can teach it:
-    the walk cannot see that a final state means "this did not succeed", or that a promise throws only to fail, and in
-    the eval of [ADR-0073](0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md) three of the
-    four trials wrote a failure that ended `done` or `error`. The two entry pages in one read are more than about 30 KB,
-    and a file tool then shows only the start of the output. The check is in the block because `npm run typecheck` loads
-    no module. Thus it does not find a refusal of `createMachine`, `defineEvent` or `workspace()`. An Assistant that may
-    not run `jr2 up` gets those refusals only from `jr2 check` (ADR-0009). The command has `--no` because npx with no
-    TTY installs a missing package with no prompt. The package `jr2` on the npm registry is not jr2. With `--no`, npx
-    stops when the Instance has no local `jr2` bin, for example before `npm install`. `npm run check` also does not
-    fetch, but an Instance from an older scaffold has no `check` script. The index names each file of a directory, but
-    the Decisions folder and the Authoring surface folder each have one entry, which names the contents page of the
-    folder. Thus the line stays short.
+  - **The `AGENTS.md` block.** A compressed index of the bundle, and an instruction in six parts. jr2 is newer than your
+    training data, so read the bundled docs before you write a Machine or config. The block names its Kit version: if
+    the installed `@jr2/orchestrator` has another version, the block is old, so run `npx --no jr2 agents-md`, which
+    writes the new block, and read `AGENTS.md` again. Start with the guide "Write a workflow" and the contents page of
+    the Authoring surface. Read one page with each call of the file tool. Run `npx --no jr2 check` before you give a
+    change to the user. A final state means that the work succeeded; when it did not, invoke `fail()`, and do not throw
+    to fail. The Failure rule is in the block because no refusal can teach it: the walk cannot see that a final state
+    means "this did not succeed", or that a promise throws only to fail, and in the eval of
+    [ADR-0073](0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md) three of the four trials
+    wrote a failure that ended `done` or `error`. The two entry pages in one read are more than about 30 KB, and a file
+    tool then shows only the start of the output. The check is in the block because `npm run typecheck` loads no module.
+    Thus it does not find a refusal of `createMachine`, `defineEvent` or `workspace()`. An Assistant that may not run
+    `jr2 up` gets those refusals only from `jr2 check` (ADR-0009). Each command has `--no` because npx with no TTY
+    installs a missing package with no prompt. The package `jr2` on the npm registry is not jr2. With `--no`, npx stops
+    when the Instance has no local `jr2` bin, for example before `npm install`. `npm run check` also does not fetch, but
+    an Instance from an older scaffold has no `check` script. The index names each file of a directory, but the
+    Decisions folder and the Authoring surface folder each have one entry, which names the contents page of the folder.
+    Thus the line stays short.
   - **The site**, on GitHub Pages. HTML for humans, and every page also at a `.md` URL, plus `llms.txt`, for tools that
     read over the network.
 - **The docs ride `@jr2/orchestrator`, not a package of their own.** The Kit version _is_ the `@jr2/orchestrator` the
   Instance resolves, so the bundle matches the code the Assistant writes against by construction. There is nothing else
   to pin.
-- **`jr2 init` writes the block, and `jr2 up` keeps it current.** `init` writes `AGENTS.md` with the block between two
-  markers. `init` takes the block from the bundle of the CLI's own `@jr2/orchestrator` when that is the version it pins;
-  without that bundle it leaves the markers empty. Claude Code reads an `AGENTS.md` by itself only when no `CLAUDE.md`,
-  `.claude/CLAUDE.md` or `CLAUDE.local.md` is in its working directory or in a folder above it. Thus `init` writes a
-  `CLAUDE.md` that holds `@AGENTS.md` only when a `CLAUDE.md` or a `.claude/CLAUDE.md` is on the path of the Instance
-  folder, and it names that file. The user's own `~/.claude/CLAUDE.md` is not such a file. A `CLAUDE.local.md` is no
-  cause either: it is one person's file, out of git, and the `CLAUDE.md` that it would cause is in git. An `AGENTS.md`
-  or a `CLAUDE.md` that exists stays as it is, and `init` says what to add to it. `up` rewrites the text between the
-  markers when it differs from its Kit version's block, changes nothing outside them, and prints one line:
-  `AGENTS.md: jr2 block updated for <version>`. It does this before the cluster work, so a converge that fails still
-  updates the block. `up` is the verb because every upgrade ends in `up`. A folder without the markers has opted out:
-  `up` never creates the file or the markers, and no config key exists for it. A broken marker pair is reported, and
-  `up` does not change the file.
+- **`jr2 init` writes the block; the `postinstall` script of the Instance and `jr2 up` keep it current.** `init` writes
+  `AGENTS.md` with the block between two markers. `init` takes the block from the bundle of the CLI's own
+  `@jr2/orchestrator` when that is the version it pins; without that bundle it leaves the markers empty. Claude Code
+  reads an `AGENTS.md` by itself only when no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` is in its working
+  directory or in a folder above it. Thus `init` writes a `CLAUDE.md` that holds `@AGENTS.md` only when a `CLAUDE.md` or
+  a `.claude/CLAUDE.md` is on the path of the Instance folder, and it names that file. The user's own
+  `~/.claude/CLAUDE.md` is not such a file. A `CLAUDE.local.md` is no cause either: it is one person's file, out of git,
+  and the `CLAUDE.md` that it would cause is in git. An `AGENTS.md` or a `CLAUDE.md` that exists stays as it is, and
+  `init` says what to add to it. `init` also writes the script `"postinstall": "jr2 agents-md || exit 0"` in the
+  Instance's `package.json`. `jr2 agents-md` rewrites the text between the markers when it differs from the block of the
+  Kit that the Instance resolves, changes nothing outside them, and prints one line:
+  `AGENTS.md: jr2 block updated for <version>`. An Assistant often does the upgrade, and the script gives it the index
+  of the new Kit version at the install, before the first `up`. `up` does the same with the same function, before the
+  cluster work, so a converge that fails still updates the block. `up` is the backstop, because every upgrade ends in
+  `up` and some installs run no script: npm runs none for `npm update` or for `npm install <package>@<version>`, and no
+  package manager runs one with `--ignore-scripts`. For the work before that `up`, the block itself says when it is old.
+  A folder without the markers has opted out: no verb but `init` creates the file or the markers, and no config key
+  exists for it. A broken marker pair, and a file that cannot be written, are reported, and the verb continues.
+- **The script never fails an install.** `@jr2/cli` is a devDependency, so an install for production has no `jr2`, and
+  `jr2 up` makes one each time that it stages the Assembly
+  ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)). `|| exit 0` keeps that
+  install good, in `sh` and in the `cmd` of Windows. The verb itself exits 0 for each state of `AGENTS.md`. It is
+  `postinstall` and not `prepare`, because `prepare` is for the build of a package that someone publishes.
+- **jr2 does not edit the `package.json` of an Instance.** When `up` had to update the block and the Instance has no
+  script that does it, `up` prints the line to add.
+- **In a folder whose Kit is a kit checkout, `jr2 agents-md` writes nothing.** `templates/default` is a member of this
+  repo's pnpm workspace and has the script, so each `pnpm install` here runs it, and no generated text is committed.
 - **The Reference is generated from the code wherever the code holds the facts.**
 
   | Page                                                                      | Source                                                         |
@@ -131,8 +147,16 @@ Next.js ships the same design: its docs as Markdown inside the `next` package, a
 - **A hand-written Reference.** Rejected: it drifts from the code, and the Reference is what an Assistant trusts most.
 - **Copies of the Glossary and the ADRs committed inside the package**, kept equal by a drift check. Rejected: two
   copies of one text, to avoid one pack-time step.
-- **`AGENTS.md` written once by `init`.** Rejected: it goes stale at the first upgrade. **A `jr2 docs` command to
-  refresh it** is rejected too: a step that someone must remember.
+- **`AGENTS.md` written once by `init`.** Rejected: it goes stale at the first upgrade. **A verb to refresh it, as the
+  only means,** is rejected too: a step that someone must remember. `jr2 agents-md` exists because a script calls it,
+  and the block names it for the installs that ran no script.
+- **The block kept current by `up` alone.** Rejected: an Assistant that does an upgrade reads the old index until the
+  first `up`, and the work before that `up` is the work that needs the new docs.
+- **`jr2 check` writes the block.** Rejected: a check writes no file and leaves no diff
+  ([ADR-0009](0009-cli-and-instance-interface.md)). An Assistant and CI run it often.
+- **A `postinstall` inside `@jr2/orchestrator` or `@jr2/cli`.** Rejected: pnpm 10 and bun do not run the scripts of a
+  dependency by default, and a package that writes into the project that installs it does what a supply-chain attack
+  does. The script of the Instance is the user's own line, which the user can read and remove.
 - **A `CLAUDE.md` in each Instance.** Rejected: where no other `CLAUDE.md` is on the path, Claude Code reads each
   `AGENTS.md` from its working directory up. A `CLAUDE.md` in the Instance folder stops that, so a session that starts
   in an Instance does not get the `AGENTS.md` of the repo that holds the Instance.
@@ -145,7 +169,9 @@ Next.js ships the same design: its docs as Markdown inside the `next` package, a
 
 ## Consequences
 
-- `jr2 up` writes into the Instance folder, and only between the markers.
+- `jr2 agents-md` and `jr2 up` write into `AGENTS.md`, and only between the markers.
+- An install of a new Kit version leaves a diff in `AGENTS.md`, for the commit that holds the new pins. An install in CI
+  leaves one only when that commit holds an old block.
 - `@jr2/orchestrator` gains its first pack-time step. Its source still ships as `.ts`; only `docs/` is assembled.
 - The Orchestrator's Kit image packs `@jr2/orchestrator` with `npm pack --ignore-scripts`, and its build context drops
   `docs/`: the `prepack` needs pnpm and the whole repo, which the image stage has not, and the Orchestrator's process

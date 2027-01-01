@@ -670,16 +670,16 @@ The site also turns off the `{.class}` attributes of `markdown-it-attrs`, the Gi
 `docs:build` makes the docs bundle that `@jr2/orchestrator` ships. Its inputs are the pages in this folder, the code,
 `GLOSSARY.md`, and `docs/adr/`. Its output is plain Markdown (CommonMark and GFM), with no syntax of a site generator:
 
-| Bundle path                    | Contents                                                                          |
-| ------------------------------ | --------------------------------------------------------------------------------- |
-| `<slug>.md`                    | Each page of `sitemap.json`, at its slug.                                         |
-| `reference/*.md`               | The Reference, generated from the code. See ADR-0072 for the source of each page. |
-| `reference/authoring-surface/` | One page for each export of the Authoring surface, and for each type it names.    |
-| `reference/glossary.md`        | `GLOSSARY.md`, with an anchor before each term.                                   |
-| `reference/decisions.md`       | An index of the ADRs.                                                             |
-| `reference/decisions/<adr>.md` | Each ADR, with its links changed for the bundle.                                  |
-| `llms.txt`                     | An index of the pages in the llmstxt.org format.                                  |
-| `agents-block.md`              | The text that `jr2 up` writes between the markers in an Instance's `AGENTS.md`.   |
+| Bundle path                    | Contents                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------ |
+| `<slug>.md`                    | Each page of `sitemap.json`, at its slug.                                            |
+| `reference/*.md`               | The Reference, generated from the code. See ADR-0072 for the source of each page.    |
+| `reference/authoring-surface/` | One page for each export of the Authoring surface, and for each type it names.       |
+| `reference/glossary.md`        | `GLOSSARY.md`, with an anchor before each term.                                      |
+| `reference/decisions.md`       | An index of the ADRs.                                                                |
+| `reference/decisions/<adr>.md` | Each ADR, with its links changed for the bundle.                                     |
+| `llms.txt`                     | An index of the pages in the llmstxt.org format.                                     |
+| `agents-block.md`              | The text that `jr2 agents-md` and `jr2 up` write between the markers of `AGENTS.md`. |
 
 A page in the bundle keeps its frontmatter, then gets its title as its H1. `docs:build` changes the VitePress forms
 (`build/vitepress.ts`):

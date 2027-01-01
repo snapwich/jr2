@@ -4,7 +4,7 @@
 // operator, the Kit images pods read — side by side, so the gap between the halves is the answer
 // ("you edited the pin and never ran `jr2 up`").
 //
-// The one Instance verb that reads the Instance without asserting it: a Kit mismatch is a LINE here,
+// It reads the Instance without asserting its Kit version: a Kit mismatch is a LINE here,
 // never the ADR-0056 refusal, because this is the verb you reach for when that refusal fires. Every
 // probe is best-effort and every answer is a report — exit 0 whatever it finds. Nothing here
 // computes what `jr2 up` computes: no Assembly staging, no local hash. The deployed hash is the

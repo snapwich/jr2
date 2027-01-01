@@ -3,10 +3,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { scaffoldAgentsMd } from "../../../packages/cli/src/converge/agents-md.ts";
+import { mkInstalledInstance } from "../../../packages/cli/test/support/installed.ts";
 import { buildDocs, REPO, writeBundle } from "../build/build.ts";
 import { formatError, pageHead, parseFrontmatter } from "../build/markdown.ts";
 import { allPages, readSitemap, type Page, type Sitemap } from "../build/sitemap.ts";
@@ -99,6 +103,21 @@ test("a full strict build of this repo succeeds, and writes the bundle", async (
   assert.deepEqual((await readdir(join(out, "reference/decisions"))).sort(), adrs.sort());
   const block = await readFile(join(out, "agents-block.md"), "utf8");
   assert.match(block, /node_modules\/@jr2\/orchestrator\/docs/);
+  // The instruction names its own Kit version, and then says when it is old and what makes it new.
+  const kit = JSON.parse(await readFile(join(REPO, "packages/orchestrator/package.json"), "utf8")) as {
+    version: string;
+  };
+  assert.ok(
+    block
+      .split("\n")[0]!
+      .includes(
+        ` They are the docs of this Instance's Kit version, ${kit.version}. ` +
+          "If node_modules/@jr2/orchestrator/package.json has another version, this text is old. " +
+          "Then run `npx --no jr2 agents-md` in the Instance folder, which writes the new text, and read AGENTS.md again before you go on. " +
+          "Start with ",
+      ),
+    `the first line of the block:\n${block.split("\n")[0]}`,
+  );
   // The instruction says where to start and to read one page at a time, and both pages are in
   // the bundle.
   assert.match(
@@ -186,4 +205,26 @@ test("the bundle's frontmatter quotes a value that YAML cannot read plain, such 
     assert.equal(head.data.description, description);
   }
   assert.match(pageHead("Title", "`jr2 up` converges."), /^description: "`jr2 up` converges\."$/m);
+});
+
+// The real path of an upgrade (ADR-0072): npm runs the scaffold's `postinstall` script, with the
+// Instance's own `jr2` from `node_modules/.bin`, against the bundle that this repo builds.
+test("the scaffold's postinstall script writes the built block into an AGENTS.md that holds an old one", async (t) => {
+  const root = await mkInstalledInstance({ cli: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const r = await buildDocs();
+  await writeBundle(r.files, join(root, "node_modules/@jr2/orchestrator/docs"));
+  await mkdir(join(root, "node_modules/.bin"));
+  await symlink("../@jr2/cli/bin/jr2.js", join(root, "node_modules/.bin/jr2"));
+  const { scripts } = JSON.parse(await readFile(join(REPO, "templates/default/package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "staged", type: "module", scripts }));
+  await writeFile(join(root, "AGENTS.md"), `${scaffoldAgentsMd("the block of an old Kit version\n")}\nMy rules.\n`);
+  const { stderr } = await promisify(execFile)("npm", ["run", "postinstall"], { cwd: root });
+  assert.match(stderr, /^AGENTS\.md: jr2 block updated for \d+\.\d+\.\d+$/m);
+  assert.equal(
+    await readFile(join(root, "AGENTS.md"), "utf8"),
+    `${scaffoldAgentsMd(r.files.get("agents-block.md"))}\nMy rules.\n`,
+  );
 });

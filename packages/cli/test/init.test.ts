@@ -268,6 +268,8 @@ test("a scaffolded instance can typecheck: tsconfig extends the base shipped by 
   assert.equal(pkg.scripts.typecheck, "tsc --noEmit");
   // And the check of `jr2 up` with no cluster (ADR-0050): the typecheck plus the load of each module.
   assert.equal(pkg.scripts.check, "jr2 check");
+  // And the script that keeps the block of AGENTS.md at the installed Kit version (ADR-0072).
+  assert.equal(pkg.scripts.postinstall, "jr2 agents-md || exit 0");
   // `node:` imports in a workflow (and in the orchestrator source the program pulls in) need these.
   assert.ok(pkg.devDependencies["@types/node"]);
   // And the compiler itself — `jr2 up` RUNS it as a converge gate (ADR-0050), so a folder that

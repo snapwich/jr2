@@ -216,6 +216,20 @@ const TABLE = [
     adrs: ["0050"],
   },
   {
+    verb: "agents-md",
+    args: [],
+    flags: [],
+    env: [],
+    summary: "set the jr2 docs index in this instance's AGENTS.md to the one of the installed Kit version",
+    lines: [
+      "the `postinstall` script that `jr2 init` writes in package.json runs it; run it after an install that ran no script",
+      "changes only the text between the jr2-docs markers, and prints one line when it does; a folder with no markers is left alone, and so is a folder that uses the Kit of a kit checkout",
+      "reads no config, no .env and no kube context, and exits 0 also when it cannot write the file, so that it fails no install",
+    ],
+    output: ACTIVITY,
+    adrs: ["0072"],
+  },
+  {
     verb: "up",
     args: [],
     flags: [
