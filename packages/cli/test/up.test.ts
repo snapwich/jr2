@@ -3641,7 +3641,14 @@ test("live workspaces on an older image are reported, from both pods of each pai
   assert.match(err, /1 running workspace\(s\) keep `jr2-harness:0ld`/);
   assert.equal(err.match(/running workspace\(s\) keep/g)?.length, 3, `only the older images are reported:\n${err}`);
   assert.match(err, /delete those runs to re-image/);
-  assert.ok(!w.kube.deleted.some((d) => d.includes("ws-")), "a running Workspace is never touched (ADR-0021)");
+  // By the name of each object: the name of a Trial's NetworkPolicy has 12 random letters before `-sandbox`, and in one
+  // run of 676 they end in `ws`.
+  const live = new Set(["ws-a", "ws-b", "custodian-a", "custodian-b"]);
+  assert.deepEqual(
+    w.kube.deleted.filter((d) => live.has(d.split("/").pop()!)),
+    [],
+    "a running Workspace is never touched (ADR-0021)",
+  );
 
   // A cluster with no agent-sandbox has no Sandbox, and jr2 up prints no line for it: jr2 installs agent-sandbox only
   // for an Instance with a Workspace (ADR-0001), so each converge of an Instance with none meets that cluster.
