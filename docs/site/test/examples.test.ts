@@ -1,4 +1,4 @@
-// Every `@example` on the Authoring surface and on @jr2/machines typechecks (ADR-0072): the
+// Every `@example` on the Authoring surface and on @jr2/machines typechecks and loads (ADR-0072): the
 // Reference prints them, and an Assistant copies them, so each is compiled as a module of its own
 // against the workspace packages. One program holds them all, which keeps the suite to one
 // compiler pass.
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { generateReference, referenceContext, REPO } from "../build/build.ts";
 import { allPages, readSitemap } from "../build/sitemap.ts";
@@ -44,7 +44,7 @@ test("every @example imports only what a scaffolded Instance can import", async 
   assert.deepEqual(strays, []);
 });
 
-test("every @example on the Authoring surface and on @jr2/machines typechecks", async (t) => {
+test("every @example on the Authoring surface and on @jr2/machines typechecks and loads", async (t) => {
   const { examples } = generateReference(referenceContext(REPO, allPages(await readSitemap())));
   assert.ok(examples.length > 30, `only ${examples.length} examples`);
   const dir = await mkdtemp(join(tmpdir(), "jr2-examples-"));
@@ -83,6 +83,12 @@ test("every @example on the Authoring surface and on @jr2/machines typechecks", 
     });
     t.diagnostic(`${examples.length} examples typechecked in ${Math.round(performance.now() - started)} ms`);
     assert.deepEqual(problems, []);
+    // `tsc` does not see a refusal of the load, such as a body with no route for `workspace.lost` (ADR-0074).
+    const refused: string[] = [];
+    for (const file of files) {
+      await import(pathToFileURL(file).href).catch((err: Error) => refused.push(`${names.get(file)}: ${err.message}`));
+    }
+    assert.deepEqual(refused, []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -14,7 +14,7 @@
  * - a Repo Slot: `repos: { app: open }`, or the whole map: `repos: open`;
  * - an Agent's model: `agent({ model: open, … })`;
  * - an Effect's url or argv: `http({ url: open, … })`, `command(open)`;
- * - the secret of an Effect's auth, of a header, or of a command's `env`: `secret(open)`;
+ * - the secret of an Effect's auth, of a header, or of a command's `secrets`: `secret(open)`;
  * - the look of a Gate slot: `gate({ …, look: open })`.
  *
  * `jr2 up` refuses a Workflow with an Open part that nobody bound, and prints the `customize()`

@@ -70,7 +70,7 @@ test("a node that can serve no Sandbox makes the exit code 1, and the other keep
   assert.doesNotMatch(text, /jr2 cluster accept/, "the Fence has no lower Level");
 });
 
-test("a node that no RuntimeClass of the record selects does not count, unless no Trial ran at all", async () => {
+test("a node that no RuntimeClass of the record selects does not count, also when the Trial of a query pod alone ran", async () => {
   const bare = node("b");
   bare.metadata.labels = {};
   const k = cluster(node("a"), bare);
@@ -78,8 +78,15 @@ test("a node that no RuntimeClass of the record selects does not count, unless n
   assert.equal(both.code, 0, both.text);
   assert.match(both.text, /left out: b: the node lacks the label/);
   const only = await prove(cluster(bare));
-  assert.equal(only.code, 1);
-  assert.match(only.text, /no Trial ran: no node can run a pod with the RuntimeClass kata-jr2/);
+  assert.equal(only.code, 0, only.text);
+  assert.match(only.text, /no Trial of a Sandbox ran: no node can run a pod with the RuntimeClass kata-jr2/);
+  assert.match(only.text, /query pod {3}proven {7}1 of 1 node/);
+  // The node gives no read, so no Trial at all ran.
+  const k2 = cluster(bare);
+  k2.reads.b = "stuck";
+  const none = await prove(k2);
+  assert.equal(none.code, 1, none.text);
+  assert.match(none.text, /cluster prove: no Trial ran: /);
 });
 
 test("an accepted Level open still runs the Trial, and its failure is no failure of the command", async () => {
@@ -258,4 +265,50 @@ test("an offer of a lower Level for a node with `work` at `group` says what the 
     text,
     /jr2 cluster accept node-reach open, then jr2 cluster prove\. After it, a serves only a Workspace with no Repo Slot/,
   );
+});
+
+const queryOf = (k: FakeKata, i = 0) =>
+  proofsOf(k.nodes[i] as ProofNode)
+    .get("query_pod")
+    ?.get("query")?.level;
+
+test("the Trial of a query pod runs one time on each node, whatever the record names, and gives its own Proof and row", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.classes.push({ metadata: { name: "other" } });
+  k.clusterRecord = { version: "1", runtimeClasses: `${KATA_RUNTIME_CLASS}\nother` };
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.deepEqual([queryOf(k), queryOf(k, 1)], ["full", "full"]);
+  const pods = [...k.made.values()].filter((p) => p.metadata.labels.app === "jr2-function-trial");
+  assert.deepEqual(pods.map((p) => p.spec.nodeName).sort(), ["a", "b"]);
+  assert.ok(pods.every((p) => p.spec.runtimeClassName === undefined && p.metadata.namespace === "jr2-system"));
+  assert.match(text, /^ {2}query pod +proven +2 of 2 nodes \(needed by a Query\)$/m);
+});
+
+test("a node that can serve no query pod makes the exit code 1, also when it serves each Sandbox", async () => {
+  const k = cluster(node("a"), node("b"));
+  await prove(k);
+  k.dialed = (pod) => (pod.endsWith("-place") ? { verdict: "broken", answered: false, how: "timeout" } : undefined);
+  const { code, text } = await prove(k);
+  assert.equal(code, 1);
+  assert.deepEqual([queryOf(k), queryOf(k, 1)], [undefined, undefined], "a Trial that fails takes the Proof");
+  assert.equal(levels(k).fence, "full");
+  assert.match(text, /query pod +not proven +0 of 2 nodes/);
+  assert.match(text, /left out for a Query: a: query pod: a pod in the place of the Orchestrator got no answer/);
+  assert.match(text, /cluster prove: a, b can serve no query pod/);
+  assert.doesNotMatch(text, /can serve no Sandbox/);
+});
+
+test("a node with no node read gets no Trial of a query pod, and one with no result keeps no Proof", async () => {
+  const k = cluster(node("a"), node("b"));
+  k.reads.a = "stuck";
+  const { code, text } = await prove(k);
+  assert.equal(code, 0, text);
+  assert.deepEqual([queryOf(k), queryOf(k, 1)], [undefined, "full"]);
+  assert.match(text, /left out for a Query: a: .*jr2 cannot read the node/);
+  const dead = cluster(node("a"));
+  dead.says = { "jr2-function-trial": { a: "the program died" } };
+  const none = await prove(dead);
+  assert.equal(none.code, 1);
+  assert.match(none.text, /query pod: the pod of the Trial gave no result/);
 });

@@ -11,6 +11,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DISPATCHED_BY_HEADER } from "@jr2/orchestrator/internal";
+import { watchPrints } from "./run.steps.ts";
 import { E2EWorld } from "./world.ts";
 
 type DispatchedBy = { run: string; slot: string; effect?: string; depth: number; instance?: string };
@@ -127,6 +128,14 @@ When("the dispatcher's {string} Gate is answered", async function (this: E2EWorl
   const r = await this.runCli(["send", this.runId!, "--gate", gate, "--event", gate]);
   assert.equal(r.code, 0, `jr2 send to the dispatcher's Gate failed: ${r.stderr}`);
 });
+
+Then(
+  "the watch prints the line that the slot {string} started the dispatched run",
+  async function (this: E2EWorld, slot: string): Promise<void> {
+    const callee = (await dispatchedRun(this)).runId;
+    await watchPrints(this, `  ${slot}: intake: run ${callee}`);
+  },
+);
 
 /** A publish that drops Workflows a live run holds: the run keeps its Assembly (ADR-0069), and the
  * new one is current for every start after it. */

@@ -224,12 +224,17 @@ test("an Effector's outcome reads as its output, decoded off the wire as the Orc
     "response.settled-response-binary.json":
       'Its answer: the output of `comment`: {"outcome":"response","status":200,"headers":{"content-type":' +
       '"application/pdf"},"contentType":"application/pdf","size":1048576}.',
+    // A file body's output gives the sha256 of the bytes that were sent (ADR-0067).
+    "response.settled-response-file-body.json":
+      'Its answer: the output of `comment`: {"outcome":"response","status":201,"headers":{"content-type":"text/plain"},' +
+      '"contentType":"text/plain","size":2,"body":"ok",' +
+      '"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}.',
     "response.settled-response-truncated.json":
       'Its answer: the output of `comment`: {"outcome":"response","status":500,"headers":{},"contentType":"",' +
       '"size":200000,"body":"<html>érror","truncated":true}.',
     "response.settled-refused.json":
-      'Its answer: the output of `comment`: {"outcome":"refused","reason":"path segment 1 is \\"..\\", which a ' +
-      'path may not hold; nothing was sent"}.',
+      'Its answer: the output of `comment`: {"outcome":"refused","reason":"path segment 1 is \\"../../admin\\": a ' +
+      'segment is not empty and has no part . or .. between / or \\\\; nothing was sent"}.',
     "response.settled-unreachable.json":
       'Its answer: the output of `comment`: {"outcome":"unreachable","reason":"dial tcp 10.0.0.9:443: connect: ' +
       'connection refused; nothing was sent"}.',
@@ -256,9 +261,6 @@ test("an Effector's outcome reads as its output, decoded off the wire as the Orc
       'Its answer: the output of `comment`: {"outcome":"diverged","reason":"the published commit 222222222222 is ' +
       "not in the history of the Agent's 111111111111, and no fallback pairs it; nothing was pushed\"," +
       '"published":"2222222222222222222222222222222222222222","source":"1111111111111111111111111111111111111111"}.',
-    "response.settled-exited-dirty.json":
-      'Its answer: the output of `comment`: {"outcome":"exited","code":0,"tail":"Apply complete! [secret:aws]\\n",' +
-      '"dirty":true}.',
     // A dispatch's outcomes (ADR-0071): the run it started, the run's end, the door's refusal, and
     // no reach — each the Effect's output, so each is what an Agent's pick is answered with.
     "response.settled-dispatch-started.json":
@@ -283,18 +285,30 @@ test("an Effector's outcome reads as its output, decoded off the wire as the Orc
       'Its answer: the output of `comment`: {"outcome":"input-required","reason":"the server asked for input ' +
       '(elicitation/create), which jr2 does not give"}.',
   };
-  // A stopped command's outcome (`exited` with the signal) answers the Orchestrator's stop, after the
-  // state that asked has exited: no Machine takes it, so no Agent reads it (ADR-0067). A key-only
-  // ask's `absent` is the Effect's own: it becomes the slot's schema error, and no Machine takes it
+  // The output of a command is not the Effector's word: the Orchestrator cuts it to its tail and
+  // parses it (ADR-0067), and the test below has its text. A key-only ask's `absent` is the Effect's own: it becomes the slot's schema error, and no Machine takes it
   // as output (ADR-0071).
   const settled = readdirSync(fixtures).filter(
     (f) =>
       f.startsWith("response.settled-") &&
-      !f.startsWith("response.settled-exited-stopped") &&
+      !f.startsWith("response.settled-exited") &&
       f !== "response.settled-dispatch-absent.json",
   );
   assert.deepEqual(settled.sort(), Object.keys(want).sort(), "every settled fixture has its text here");
   for (const [name, text] of Object.entries(want)) assert.equal(read(name), text, name);
+});
+
+test("a command's output reads as its JSON: stdout and stderr apart, or the value of its `output` schema (ADR-0067)", () => {
+  const ran = { outcome: "exited", ok: false, code: 1, stdout: "1 failing\n", stderr: "warn\n" };
+  assert.equal(
+    answerText({ kind: "output", actor: "tests", output: ran }),
+    'Its answer: the output of `tests`: {"outcome":"exited","ok":false,"code":1,"stdout":"1 failing\\n","stderr":"warn\\n"}.',
+  );
+  const parsed = { outcome: "exited", ok: true, code: 0, value: { failed: 0 }, stderr: "" };
+  assert.equal(
+    answerText({ kind: "output", actor: "tests", output: parsed }),
+    'Its answer: the output of `tests`: {"outcome":"exited","ok":true,"code":0,"value":{"failed":0},"stderr":""}.',
+  );
 });
 
 test("after a push whose published commit is not the Agent's own, the Agent reads what moved, by the sync's answer; never a rebase to do (ADR-0067)", () => {

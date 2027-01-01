@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "assembly": "0123456789ab",
   "kit": {
     "harness": {
@@ -52,6 +52,19 @@
     "env": [
       { "name": "BUILD_MODE", "valueFrom": { "secretKeyRef": { "name": "jr2-sandbox-env", "key": "BUILD_MODE" } } },
       { "name": "REGISTRY", "valueFrom": { "configMapKeyRef": { "name": "build-env", "key": "REGISTRY" } } }
+    ]
+  },
+  "functions": {
+    "image": "ghcr.io/snapwich/jr2-orchestrator:0.10.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+    "readyScriptPods": [
+      {
+        "size": 1,
+        "placement": {
+          "nodeSelector": { "kubernetes.io/arch": "amd64" },
+          "tolerations": [{ "key": "jr2.dev/sandbox", "operator": "Exists", "effect": "NoSchedule" }]
+        }
+      },
+      { "nodeClass": "highmem", "size": 2, "placement": { "nodeSelector": { "pool": "highmem" } } }
     ]
   },
   "workspaces": {
@@ -122,12 +135,26 @@
         "targets": [{ "scheme": "https", "host": "hooks.slack.com", "port": 443, "secrets": ["slack"] }]
       },
       "commands": {
-        "deploy": {
+        "cmd-208cccb5dad21a62": {
+          "slot": "deploy",
           "image": "registry.local/jr2-demo/deploy@sha256:7777777777777777777777777777777777777777777777777777777777777777",
           "fallbackUser": true,
           "env": [{ "name": "AWS_REGION", "value": "eu-west-1" }],
           "secrets": [{ "name": "aws", "secret": "jr2-effector-ticket-coder", "key": "aws" }],
           "deadlineSeconds": 960
+        },
+        "cmd-5550a7e8304f79d6": {
+          "slot": "deploy",
+          "image": "registry.local/jr2-demo/deploy@sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "fallbackUser": true,
+          "deadlineSeconds": 960
+        },
+        "cmd-c45a88df8a7fef21": {
+          "slot": "verify",
+          "script": true,
+          "image": "registry.local/jr2-demo/deploy@sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "fallbackUser": true,
+          "deadlineSeconds": 3900
         }
       }
     },
@@ -145,7 +172,8 @@
         "targets": [{ "id": "model-local", "url": "http://10.0.0.5:8000/v1" }]
       },
       "commands": {
-        "lint": {
+        "cmd-c789a9d24beb2cee": {
+          "slot": "lint",
           "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
           "deadlineSeconds": 300
         }

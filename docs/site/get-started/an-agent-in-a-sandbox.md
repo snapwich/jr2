@@ -95,6 +95,8 @@ Make the file `workflows/task.ts`. Replace `<you>` and `<version>` in it:
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)
@@ -109,7 +111,7 @@ trials: on jr2-control-plane, with the RuntimeClass kata-jr2
 sandbox image "default": building jr2-sandbox-my-instance-default:bcc0ec9eb975-amd64
   no USER declared — the pod's uid-1000 fallback applies
 …
-fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
+fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator, jr2-close-function-pods and jr2-orchestrator
 fence: a Trial in the namespace my-instance, on jr2-control-plane, with the RuntimeClass kata-jr2
 sandbox nodes: jr2-control-plane
 …

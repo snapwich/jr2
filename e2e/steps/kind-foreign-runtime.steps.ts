@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { FOREIGN_CLASS } from "../lib/cluster-record.ts";
 import { reportIn, type ReportPart } from "../lib/requirements-report.ts";
-import { proofLevels, saidBy } from "./kind-requirements.steps.ts";
+import { proofLevels, QUERY_PROOF, saidBy } from "./kind-requirements.steps.ts";
 import { httpOutput, kubectl } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
@@ -57,10 +57,13 @@ Then(
     const names = list.split(", ");
     const { rows } = part(this);
     for (const [name, row] of rows) {
-      if (name === "operator") continue;
+      // Neither is of a RuntimeClass.
+      if (name === "operator" || name === "query pod") continue;
       assert.equal(row.state, names.includes(name) ? "proven" : "not proven", `${name}:\n${shown(this)}`);
     }
-    const proofs = Object.keys((await proofLevels())[has.metadata.name]!).sort();
+    const proofs = Object.keys((await proofLevels())[has.metadata.name]!)
+      .filter((k) => k !== QUERY_PROOF)
+      .sort();
     assert.deepEqual(proofs, names.map((n) => `${n.replace(" ", "-")}/${FOREIGN_CLASS}`).sort());
   },
 );
@@ -102,12 +105,12 @@ const lacksHandler = (handler: string): string =>
   `the node's status lists no runtime handler ${handler}, which the RuntimeClass ${FOREIGN_CLASS} names`;
 
 Then(
-  "the node with no such runtime is left out, named with the handler that it lacks, and has no Proof",
+  "the node with no such runtime is left out, named with the handler that it lacks, and has the Proof of a query pod alone",
   async function (this: E2EWorld): Promise<void> {
     const { lacks, handler } = await nodes();
     const { name } = lacks.metadata;
     assert.deepEqual(whysOf(part(this).leftOut, name), [lacksHandler(handler)], shown(this));
-    assert.deepEqual((await proofLevels())[name], {});
+    assert.deepEqual((await proofLevels())[name], { [QUERY_PROOF]: "full" });
   },
 );
 
@@ -157,18 +160,18 @@ When(
 );
 
 Then(
-  "no Trial ran, the command exits with 1, and the Proofs of the other node are as they were, with their time",
+  "no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 0, and the Proofs of the other node are as they were, with their time",
   async function (this: E2EWorld): Promise<void> {
     const { has, lacks } = await nodes();
-    assert.equal(this.last?.code, 1, shown(this));
-    assert.ok(saidBy(this).includes("cluster prove: no Trial ran: "), shown(this));
+    assert.equal(this.last?.code, 0, shown(this));
+    assert.ok(saidBy(this).includes("cluster prove: no Trial of a Sandbox ran: "), shown(this));
     assert.deepEqual(
       part(this).leftOut.map((l) => l.node),
       [lacks.metadata.name],
       shown(this),
     );
     assert.ok(!saidBy(this).includes(has.metadata.name), `the other node is in no line:\n${shown(this)}`);
-    assert.deepEqual(await annotations(), before.get(this));
+    assert.equal((await annotations()).has, before.get(this)!.has);
   },
 );
 
@@ -241,11 +244,11 @@ Then(
 Then(
   "the run ends done, and its last command read the command's line and the Agent's",
   async function (this: E2EWorld): Promise<void> {
-    type Exit = { outcome?: string; code?: number; tail?: string };
+    type Exit = { outcome?: string; code?: number; stdout?: string };
     const output = (await httpOutput(this)) as { prepared?: Exit; collected?: Exit };
-    assert.deepEqual([output.prepared?.code, output.prepared?.tail], [0, "/work\n"], JSON.stringify(output));
+    assert.deepEqual([output.prepared?.code, output.prepared?.stdout], [0, "/work\n"], JSON.stringify(output));
     assert.deepEqual(
-      [output.collected?.code, output.collected?.tail],
+      [output.collected?.code, output.collected?.stdout],
       [0, "from the command\nwritten by the coder\n"],
       JSON.stringify(output),
     );

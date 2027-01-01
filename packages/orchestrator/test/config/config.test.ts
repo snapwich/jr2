@@ -26,6 +26,7 @@ import {
   defineConfig,
   gitTokenSecretName,
   isSshUrl,
+  functionBounds,
   loadConfig,
   matchCredential,
   mcpTimeoutMs,
@@ -589,4 +590,42 @@ test("serviceMonitorLabels: undefined when the config asks for no ServiceMonitor
   assert.deepEqual(serviceMonitorLabels({ serviceMonitor: { labels: { release: "prometheus" } } }), {
     release: "prometheus",
   });
+});
+
+test("functions: loadConfig refuses a value that is no whole number, and functionBounds gives each default (ADR-0090)", async () => {
+  const load = async (body: string) => {
+    const d = await mkdtemp(join(tmpdir(), "jr2-config-"));
+    await writeFile(join(d, "jr2.config.ts"), `export default ${body};\n`);
+    return loadConfig(d);
+  };
+  const refused: Array<[string, RegExp]> = [
+    ["[]", /at functions: expected an object/],
+    ["{ maxPods: 1 }", /at functions\.maxPods: not a field/],
+    ["{ maxQueryPods: 0 }", /at functions\.maxQueryPods: 0 is not a whole number of 1 or more/],
+    ['{ maxQueryPods: "16" }', /at functions\.maxQueryPods: "16" is not a whole number/],
+    ["{ queryPodStartsPerSecond: 0.5 }", /at functions\.queryPodStartsPerSecond: 0\.5 is not a whole number of 1/],
+    ["{ readyScriptPods: -1 }", /at functions\.readyScriptPods: -1 is not a whole number of 0 or more/],
+    ["{ readyScriptPods: 257 }", /at functions\.readyScriptPods: 257 is above 256/],
+    ["{ readyScriptPods: { nodeClasses: { big: 257 } } }", /readyScriptPods\.nodeClasses\.big: 257 is above 256/],
+    ["{ readyScriptPods: { size: 1 } }", /at functions\.readyScriptPods\.size: not a field/],
+    ["{ readyScriptPods: { nodeClasses: { big: 1.5 } } }", /readyScriptPods\.nodeClasses\.big: 1\.5 is not a whole/],
+    [
+      "{ readyScriptPods: { nodeClasses: { other: 1 } } }",
+      /nodeClasses\.other: sandbox\.nodeClasses has no Node class/,
+    ],
+  ];
+  for (const [functions, expected] of refused) {
+    await assert.rejects(load(`{ sandbox: { nodeClasses: { big: {} } }, functions: ${functions} }`), expected);
+  }
+  const taken = await load(
+    "{ sandbox: { nodeClasses: { big: {} } }, functions: { readyScriptPods: { default: 2, nodeClasses: { big: 0 } } } }",
+  );
+  const bounds = functionBounds(taken!.functions);
+  assert.deepEqual(
+    [bounds.readyScriptPods(), bounds.readyScriptPods("big"), bounds.readyScriptPods("toString")],
+    [2, 0, 2],
+  );
+  assert.deepEqual([bounds.maxQueryPods, bounds.queryPodStartsPerSecond], [16, 2]);
+  assert.equal(functionBounds(undefined).readyScriptPods("big"), 1);
+  assert.equal(functionBounds({ readyScriptPods: 0 }).readyScriptPods(), 0);
 });

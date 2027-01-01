@@ -120,7 +120,8 @@ test("the Orchestrator image's sources and pack stage name exactly the kit packa
   );
 
   const dockerfile = await readFile(join(REPO, "images/orchestrator/Dockerfile"), "utf8");
-  const copied = [...dockerfile.matchAll(/^COPY (packages\/\S+) /gm)].map((m) => m[1]!).sort();
+  // The Go module gives jr2-launch, in a stage of its own.
+  const copied = [...dockerfile.matchAll(/^COPY (packages\/(?!custodian\/)\S+) /gm)].map((m) => m[1]!).sort();
   assert.deepEqual(copied, dirs, "the Dockerfile's pack stage copies exactly the kit packages the image holds");
   const packed = /const dirs = \[([^\]]*)\]/.exec(dockerfile);
   assert.ok(packed, "the pack stage names its packages in `const dirs = [ … ]`");

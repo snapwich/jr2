@@ -15,7 +15,6 @@ package spawner
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -76,8 +75,8 @@ type Options struct {
 	// gives a detach, which is called when the connection ends. send gives false when the event did not
 	// go on the connection. Nil: no event is sent. The guest agent sends its memory kills by it.
 	Attach func(send func(event *guestpb.FromGuest) bool) (detach func())
-	// SecretsDir is the folder of the pod's secret files, which a Spawn's `secret_env` reads: the
-	// guest agent of a Command pod sets it (ADR-0068). Empty: `secret_env` is refused.
+	// SecretsDir is the folder of the pod's secret files, which a Spawn's `secret_env` and a FillFile
+	// read: the guest agent of a Command pod sets it (ADR-0068). Empty: each of the two is refused.
 	SecretsDir string
 	// Seat is what each spawned program's env gets beside the frame's: PATH's suffix and git's
 	// default identity (ADR-0037). The guest agent sets it; the zero Seat adds nothing.
@@ -255,6 +254,10 @@ func (s *spawner) handle(call uint32, m *guestpb.ToGuest) {
 		s.answer(call, func() (*guestpb.FromGuest, error) {
 			return doneOr(asError(defaultACLBeneath(f.DefaultAcl.GetRoot(), f.DefaultAcl.GetPath())))
 		})
+	case *guestpb.ToGuest_FillFile:
+		s.answer(call, func() (*guestpb.FromGuest, error) {
+			return doneOr(asError(fillFile(s.opts.SecretsDir, f.FillFile)))
+		})
 	}
 }
 
@@ -407,7 +410,7 @@ func (s *spawner) proc(call uint32) *proc {
 	return s.procs[call]
 }
 
-// spawn starts argv in its own process group, with exactly env, in cwd.
+// spawn starts argv in its own process group, with exactly env, in its folder.
 func (s *spawner) spawn(call uint32, f *guestpb.Spawn) {
 	if len(f.GetArgv()) == 0 || f.GetArgv()[0] == "" {
 		s.fail(call, codeInvalid, "spawn: argv is empty")
@@ -436,6 +439,11 @@ func (s *spawner) start(call uint32, p *proc, f *guestpb.Spawn) error {
 		return err
 	}
 	env = append(env, secret...)
+	folder, closeFolder, err := folderOf(f)
+	if err != nil {
+		return err
+	}
+	defer closeFolder()
 	path, err := lookPath(f.GetArgv()[0], given["PATH"], f.GetCwd())
 	if err != nil {
 		return err
@@ -449,7 +457,7 @@ func (s *spawner) start(call uint32, p *proc, f *guestpb.Spawn) error {
 		closeAll(outR, outW)
 		return err
 	}
-	cmd := &exec.Cmd{Path: path, Args: f.GetArgv(), Env: env, Dir: f.GetCwd(), Stdout: outW, Stderr: errW,
+	cmd := &exec.Cmd{Path: path, Args: f.GetArgv(), Env: env, Dir: folder, Stdout: outW, Stderr: errW,
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true}}
 	var inW *os.File
 	if f.GetStdin() {
@@ -486,62 +494,18 @@ func (s *spawner) start(call uint32, p *proc, f *guestpb.Spawn) error {
 	return nil
 }
 
-// maxSecretFile is the most bytes of one secret file that `secret_env` reads.
-const maxSecretFile = 1 << 20
-
-// secretEnv is the env entries of a Spawn's `secret_env`, read from the files of dir. The definition's limits hold
-// each name of a file to one name in dir.
-func secretEnv(dir string, refs map[string]*guestpb.SecretRef, plain map[string]string) ([]string, error) {
-	if len(refs) == 0 {
-		return nil, nil
+// folderOf is the folder that the child of f enters, and its close, for after the start. A `cwd_no_link` is opened
+// here, with no link on the way, and the child enters what was opened: `/proc/self` is the child itself there, which
+// holds the fd until its exec. So a link that a program puts into the path in the meantime has no effect.
+func folderOf(f *guestpb.Spawn) (string, func(), error) {
+	if _, noLink := f.GetFolder().(*guestpb.Spawn_CwdNoLink); !noLink {
+		return f.GetCwd(), func() {}, nil
 	}
-	if dir == "" {
-		// Only a Command pod's guest agent reads secret files.
-		const what = "secret_env (this guest agent holds no secret file)"
-		return nil, &os.PathError{Op: opSpawn, Path: what, Err: syscall.EINVAL}
-	}
-	out := make([]string, 0, len(refs))
-	for name, ref := range refs {
-		if _, both := plain[name]; both {
-			return nil, &os.PathError{Op: opSpawn, Path: name, Err: syscall.EINVAL}
-		}
-		_, asPath := ref.GetGive().(*guestpb.SecretRef_PathOf)
-		file := filepath.Join(dir, ref.GetValueOf()+ref.GetPathOf())
-		value, err := readSecret(file)
-		if err != nil {
-			return nil, err
-		}
-		if asPath {
-			value = file
-		}
-		out = append(out, name+"="+value)
-	}
-	return out, nil
-}
-
-// readSecret reads one secret file, at most maxSecretFile bytes, with one trailing newline off, as
-// the Effector and `proxy` read theirs (ADR-0068). A Secret volume's file is a link through
-// `..data`, so the last part may be a link.
-func readSecret(file string) (string, error) {
-	f, err := os.Open(file)
+	fd, err := openRoot(opSpawn, f.GetCwdNoLink())
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
-	if err != nil {
-		return "", err
-	}
-	if len(raw) > maxSecretFile || bytes.IndexByte(raw, 0) >= 0 {
-		return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.EINVAL}
-	}
-	v := string(raw)
-	if t, ok := strings.CutSuffix(v, "\r\n"); ok {
-		v = t
-	} else {
-		v = strings.TrimSuffix(v, "\n")
-	}
-	return v, nil
+	return "/proc/self/fd/" + strconv.Itoa(fd), func() { _ = syscall.Close(fd) }, nil
 }
 
 // markOom writes a child's oom_score_adj, when the Spawn names one (ADR-0061). The serving process does it, before
@@ -956,11 +920,11 @@ func (q *stdinQueue) end() {
 }
 
 // lookPath finds file on path, the child's own PATH. A name with a slash is a path, relative to
-// cwd. An empty or relative entry of PATH is never searched: it is the current folder, which is
-// the Agent's.
+// cwd. With no cwd (`cwd_no_link`) it stays relative: the exec comes after the child entered its folder. An
+// empty or relative entry of PATH is never searched: it is the current folder, which is the Agent's.
 func lookPath(file, path, cwd string) (string, error) {
 	if strings.Contains(file, "/") {
-		if !filepath.IsAbs(file) {
+		if !filepath.IsAbs(file) && cwd != "" {
 			file = filepath.Join(cwd, file)
 		}
 		return file, nil

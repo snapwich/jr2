@@ -1,9 +1,11 @@
 // `jr2 cluster prove` (ADR-0089): run each Trial on each node, for each RuntimeClass of the cluster's record, and write
-// the Proofs. It installs nothing and asks nothing. With `operator.manage: false`, `jr2 up` writes no Proof, so the
-// cluster's admin runs this command. `jr2 cluster init` ends with the same step ({@link proveNodes}).
+// the Proofs. The Trial of a query pod runs one time on each node, because such a pod names no RuntimeClass. It installs
+// nothing and asks nothing. With `operator.manage: false`, `jr2 up` writes no Proof, so the cluster's admin runs this
+// command. `jr2 cluster init` ends with the same step ({@link proveNodes}).
 //
-// The exit code is 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no
-// Trial ran on any node. A node with `work` at `group` serves the Sandbox of a Workspace with no Repo Slot, so it
+// The exit code is 1 when a node where a Trial ran can serve no Sandbox, when a node where the Trial of a query pod ran can
+// serve no query pod, when the operator's bound does not hold, or when no Trial ran on any node. Where the Trial of a query
+// pod ran alone, the last line says that no Trial of a Sandbox did, and that is no failure. A node with `work` at `group` serves the Sandbox of a Workspace with no Repo Slot, so it
 // is no failure, and the last line names it. A bound whose policy is not on the cluster was not tried, and does not count.
 // A node that is left out before a Trial (it is cordoned, no RuntimeClass of the record selects it, or its read gave no
 // result) does not count: the report names it with the cause.
@@ -15,13 +17,14 @@ import { KATA_RECORD, recordNodes, type NodeRead } from "./converge/node-read.ts
 import { liveUnproven } from "./converge/live-sandboxes.ts";
 import type { Excluded, NodeObject } from "./converge/nodes.ts";
 import { boundFails, operatorLine, trialOperatorBound } from "./converge/operator-trial.ts";
-import { needsOf } from "./converge/proofs.ts";
+import { needsOf, QUERY_POD } from "./converge/proofs.ts";
 import {
   afterAccept,
   groupOnlyNodes,
   lowerLevelOffers,
   NO_ACL_WORKSPACE,
   nodeStates,
+  queryNodes,
   reportLines,
   unservedNodes,
   wasTried,
@@ -30,7 +33,7 @@ import {
   type Verdict,
 } from "./converge/requirements.ts";
 import { ctxOf, pollOpts, saidClass, type PollOpts } from "./converge/short-pods.ts";
-import { EACH_TRIAL, recordProofs, runTrials, type TrialImages } from "./converge/trials.ts";
+import { EACH_TRIAL, recordProofs, runQueryTrials, runTrials, type TrialImages } from "./converge/trials.ts";
 import type { KubeAdmin } from "./kube.ts";
 
 export type ProveKube = Pick<
@@ -43,6 +46,7 @@ export type ProveKube = Pick<
   | "listJson"
   | "deleteObject"
   | "logs"
+  | "execIn"
   | "patchMeta"
   | "label"
   | "dryRunCreate"
@@ -71,8 +75,8 @@ export const excludedLines = (excluded: readonly Excluded[]): string[] =>
 /** No Instance asks here, so a node counts when it serves the Workspace that needs the least. */
 const EACH_KIND = { noAcl: true } as const;
 
-/** What a run of the Trials showed: what holds on each node now, and the operator's bound. */
-export type Proved = { states: readonly NodeState[]; bound: Verdict };
+/** What a run of the Trials showed: what holds on each node now for a Sandbox and for a query pod, and the operator's bound. */
+export type Proved = { states: readonly NodeState[]; query: readonly NodeState[]; bound: Verdict };
 
 /** Run each Trial on `nodes`, write the Proofs, and print the report, with each live Sandbox on a node that lost a Proof
  * that it needs. The operator's bound is of the cluster and no node's, so its line is in the report alone. */
@@ -92,44 +96,65 @@ export async function proveNodes(
   const bound = await trialOperatorBound(kube, { ...ctx, ...pollOpts(opts) });
   const at = new Date((opts.now ?? Date.now)()).toISOString();
   const tried = await runTrials(kube, { ...opts, tried: EACH_TRIAL, at });
-  const results = await recordProofs(kube, { nodes: opts.nodes, results: tried, record: opts.record, at, ...ctx });
-  const states = nodeStates(results, at);
+  const { nodes, reads, log } = opts;
+  tried.push(
+    ...(await runQueryTrials(kube, { ...ctx, ...pollOpts(opts), nodes, reads, image: opts.images.harness, log })),
+  );
+  const all = nodeStates(await recordProofs(kube, { nodes, results: tried, record: opts.record, at, ...ctx }), at);
+  const states = all.filter((s) => s.runtimeClass !== QUERY_POD);
+  const query = all.filter((s) => s.runtimeClass === QUERY_POD);
   const also = [operatorLine(bound)];
   const report = { record: opts.record, states, what: "node", docker: "tried", ...EACH_KIND, also } as const;
-  for (const line of reportLines(report)) opts.log(line);
+  for (const line of reportLines({ ...report, query: { states: query, workflows: [] } })) opts.log(line);
   for (const line of excludedLines(opts.excluded)) opts.log(line);
   const live = { record: opts.record, nodes: opts.nodes, states, otherNodes: false, ...ctx };
   for (const line of await liveUnproven(kube, live)) opts.log(line);
-  return { states, bound };
+  return { states, query, bound };
 }
 
+const noTrial = ({ states, query }: Pick<Proved, "states" | "query">): boolean =>
+  !states.some(wasTried) && !query.some(wasTried);
+
 /** The end of a run of the Trials: the exit code, and each lower Level that would cover a failure. */
-export function proveOutcome({ states, bound }: Proved, record: ClusterRecord): { code: 0 | 1; offers: Offer[] } {
+export function proveOutcome(
+  { states, query, bound }: Proved,
+  record: ClusterRecord,
+): { code: 0 | 1; offers: Offer[] } {
   const unserved = unservedNodes(states, needsOf(record, EACH_KIND));
   return {
-    code: unserved.length > 0 || !states.some(wasTried) || boundFails(bound) ? 1 : 0,
+    code:
+      unserved.length > 0 || queryNodes(query).unserved.length > 0 || noTrial({ states, query }) || boundFails(bound)
+        ? 1
+        : 0,
     offers: lowerLevelOffers(states, record, EACH_KIND),
   };
 }
 
 /** The last lines of a command whose Trials ran. */
 export function outcomeLines(command: string, proved: Proved, record: ClusterRecord): string[] {
+  const { unserved } = queryNodes(proved.query);
   return [
-    ...nodeOutcome(command, proved.states, record),
+    ...nodeOutcome(command, proved, record),
+    ...(unserved.length > 0
+      ? [
+          `${command}: ${unserved.join(", ")} can serve no query pod (ADR-0089): the lines "left out for a Query" have the cause`,
+        ]
+      : []),
     ...(boundFails(proved.bound)
       ? [`${command}: the operator's bound is not proven (ADR-0001, ADR-0089): the line "operator" above has the cause`]
       : []),
   ];
 }
 
-function nodeOutcome(command: string, states: readonly NodeState[], record: ClusterRecord): string[] {
+function nodeOutcome(command: string, { states, query }: Proved, record: ClusterRecord): string[] {
   if (!states.some(wasTried)) {
     const classes = runtimeClassesOf(record).map(saidClass).join(" or ");
+    const none = noTrial({ states, query }) ? "no Trial ran" : "no Trial of a Sandbox ran";
     const unread = states.some((s) => [...s.faults.values()].some((f) => f.cause === "untried"));
     return [
       unread
-        ? `${command}: no Trial ran: jr2 could read no node that can run a pod with ${classes} (ADR-0085, ADR-0089)`
-        : `${command}: no Trial ran: no node can run a pod with ${classes}, which the cluster's record names (ADR-0089)`,
+        ? `${command}: ${none}: jr2 could read no node that can run a pod with ${classes} (ADR-0085, ADR-0089)`
+        : `${command}: ${none}: no node can run a pod with ${classes}, which the cluster's record names (ADR-0089)`,
     ];
   }
   const unserved = unservedNodes(states, needsOf(record, EACH_KIND));

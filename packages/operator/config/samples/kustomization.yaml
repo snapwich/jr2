@@ -2,4 +2,5 @@
 resources:
 - jr2_v1alpha1_workspace.yaml
 - jr2_v1alpha1_command.yaml
+- jr2_v1alpha1_function.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

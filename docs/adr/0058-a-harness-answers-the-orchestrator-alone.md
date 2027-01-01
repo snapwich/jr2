@@ -37,7 +37,10 @@ each connection: the other side can verify the proof and cannot make it.
   live Workspace. For the Instance Custodian, `jr2 up` makes each key pair, writes each private key into a Secret that
   only its container mounts, and gives the Orchestrator the public keys in its config.
 - **Each wire between the Orchestrator and a Custodian is mutual TLS, and no bearer.** Each connection is TLS 1.3 in
-  which both sides prove an Ed25519 key, with no early data, so no bytes of one connection are good on another.
+  which both sides prove an Ed25519 key, with no early data and no resumed session, so no bytes of one connection are
+  good on another: a listener keeps no session and refuses a resumed one, and a dialer keeps no session and sends none.
+  The Effector sends no ticket message. A Node listener sends one, because Node has no option for the number of tickets,
+  and it opens nothing.
   - The Orchestrator dials the Harness and the Effector of a placement. It proves the placement's key, and it accepts
     only the key of that container, as the status of the Workspace object gives it. The Harness's wire carries admit,
     each long-poll, abort, echo, attach and each leg of a Handoff
@@ -58,10 +61,47 @@ each connection: the other side can verify the proof and cannot make it.
   Custodian's Harness and Effector into the Sandbox's template (ADR-0001). The guest agent opens each connection, the
   Custodian's side proves one of those two keys, and the guest agent refuses each other peer. This wire carries streams
   too: the output of a program, a file, a git bundle. The guest agent serves the Effector's key only the calls that a
-  push, a file body and a credentialed command need, and the Harness's key each call. The guest agent proves no key: it
-  gives a value that says which pod the connection is from. A Sandbox's guest agent gives each listener a value of its
-  own, which the operator derives from the random value of its Workspace object; a Command pod's guest agent gives the
-  random value of its Command object (ADR-0084). A Sandbox has no key that jr2 trusts: all that it answers is data.
+  push, a file body and a Command pod need, and the Harness's key each call. The guest agent proves no key: it gives a
+  value that says which pod the connection is from. A Sandbox's guest agent gives each listener a value of its own,
+  which the operator derives from the random value of its Workspace object; a Command pod's guest agent gives the random
+  value of its Command object (ADR-0084). A Sandbox has no key that jr2 trusts: all that it answers is data.
+- **The pod of a function answers the Orchestrator alone, over the same TLS.** A script pod and a query pod
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)) have no Custodian, and the
+  Orchestrator dials each one itself.
+  - **The Orchestrator's key is of that one pod.** Its seed is `HMAC(signing key, "function:" + name)`, where `name` is
+    the name of the object that asks for the pod, and the Orchestrator never uses a name two times: the name has a
+    random part of at least 128 bits, and it is unique for script pods and query pods together, also after a lost store.
+    Each message that the signing key signs starts with the name of its domain, and the Orchestrator gives out no HMAC
+    of the signing key over a text that another party chooses. A restarted Orchestrator reads the value that it expects
+    from the object. So it is the key of no placement and of no other pod, and a restarted Orchestrator derives it
+    again. The Orchestrator writes the public key and a random value into that object, and the operator gives both to
+    the pod in its env (ADR-0001).
+  - **The pod listens on one port, 8445, and the gate runs first there too.** It ends a handshake that does not prove
+    that key, and it sends and reads nothing before the key is proven.
+  - **The pod proves no key that the Orchestrator trusts.** Its certificate is for a key that it makes at its start.
+    When the Orchestrator's key is proven, the pod gives the random value first, and the Orchestrator sends nothing
+    before it has that value. So the code of the Assembly and an input go to that pod, and not to another one that
+    answers at its address. A peer between the two cannot get the value, because it cannot prove the Orchestrator's key
+    to the pod. The Orchestrator takes a pod that gives no value or a wrong one as lost, and deletes its object, so each
+    other Script that ran in that pod is lost too. The value names the pod and gives no right. It is not a secret from
+    the function, which runs as the one user of the pod, so each answer is the word of that pod, and the Orchestrator
+    reads it as hostile (ADR-0090).
+  - **The Orchestrator dials until the pod answers.** The pod has no probe, so its Ready does not say that it listens.
+    The Orchestrator dials when the status has the address, and a script pod only when the operator accepted its take
+    (ADR-0001). A dial with no connection, and a connection that ends, are no loss: it dials again after 100 ms, and
+    each next wait is two times as long, up to 2 seconds. Before the function started, three bounds make the pod lost:
+    no connection for 30 seconds, 10 connections that ended, or 120 seconds from the value to the start of the function,
+    in which the pod gets the tree and loads the workflow file. After the start, the Orchestrator dials for as long as
+    the pod lives, because the function goes on there, and the timeout of the function is the bound.
+  - **One connection is for one function.** Its first message starts the function, or attaches to one that started. So
+    two Scripts of one script pod have two connections, and one that does not read does not stop the other. When jr2
+    heard that a function started, it only attaches: a pod that does not hold the function says so, and the run is lost,
+    and no function starts two times.
+  - **Nothing else dials the pod.** The operator copies the pod's address from the pod's status into the status of the
+    object ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The Orchestrator takes an IP address from that
+    status, and never a port or a name. The kind has a status subresource, and the Orchestrator's Role has no right on
+    it. So the pod's NetworkPolicy admits this Instance's Orchestrator pods to that port and no other peer (ADR-0084),
+    and the key check is the second control.
 - **Every route is gated, and the gate runs first.** The Harness's listener for the Orchestrator ends a handshake that
   does not prove the Orchestrator's key, before it reads a request. So a refused caller gets no answer, and it does not
   learn which conversations exist. A refused caller creates no conversation. The Harness requires the Orchestrator's
@@ -101,6 +141,11 @@ each connection: the other side can verify the proof and cannot make it.
   clocks of two pods.
 - **One key pair for the whole Instance.** Rejected. A connection that proves it to one Custodian would be good at each
   other one. A key per placement opens only that placement.
+- **The operator reads a public key of a function's pod**, as it reads the keys of a Custodian. Rejected: the pod's
+  policy would then admit the operator too, and a pod that lives for seconds would wait for one more dial and one more
+  write of a status. The read is not authenticated (below), so it would also prove less than the value does.
+- **The pod of a function dials the Orchestrator**, as a guest agent dials its Custodian. Rejected: the pod would need
+  egress, and it would reach a port of the Orchestrator.
 - **NetworkPolicy alone.** Rejected, for the reason ADR-0013 gives: a policy bounds where a pod may talk, and only a key
   bounds what it may do. A cluster whose CNI does not enforce policy gets nothing from it.
 
@@ -137,3 +182,15 @@ each connection: the other side can verify the proof and cannot make it.
   - **The operator's read of a Custodian's public keys is not authenticated.** It dials the address in the status of the
     pod that it made. Who can answer at that address on the cluster's network can give keys of its own, and the
     Orchestrator then trusts them for that one placement.
+  - **The value of a function's pod is in its object and in the pod's env.** Who can read one of the two, in the
+    Instance's namespace or with a right on the whole cluster, and can also answer at the pod's address, can answer as
+    that pod. Such a peer gets the tree of the Assembly and each input, forges the value of the function, and holds the
+    place of the function: its program requests in that Sandbox, or the calls of that Query. The value has 256 random
+    bits, and the Orchestrator reads a fixed length within a time bound and compares in constant time. The value of a
+    ready pod exists for as long as the pod is ready. `kubectl describe pod`, the audit log of the API server and a
+    backup of the cluster hold it too. For a Query, a false pod makes each request that the definitions of its `uses`
+    accept, with their secrets.
+- **The gate of a function's pod and the order of its first frames are written by hand,** because the TLS stack reports
+  a connection also for another key and for no certificate, and a client can send at the end of the handshake. So the
+  conformance suite and the `@kind` tier prove both rules for a pod of a function: a dialer with another key gets no
+  value, a dialer with a resumed session and no key gets none, and a pod that gives no value gets no byte.

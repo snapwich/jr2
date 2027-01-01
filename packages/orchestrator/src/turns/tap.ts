@@ -69,6 +69,21 @@ export const RESTORE_OUTCOMES = ["reattached", "lost", "drifted", "failed", "fau
 /** What failed to save: a run's save, or a write of its record (Incidents, figures, Usage). */
 export const SAVE_KINDS = ["run", "record"] as const;
 
+/** What read: the look of a Gate, or the Source of a Pool. */
+export const READ_KINDS = ["look", "source"] as const;
+/** Why a read started. `timer`: the `every` of a look, or the `pollEvery` of a Source and its wait after a failed read.
+ * `relook`: something said that the fact can have changed: a Hook's `relook()` or `reread()`, or the `wake` of a Source.
+ * `start`: the Gate opened (a restore opens it again) or the Pool started. `settled`: a worker of the Pool ended. */
+export const READ_CAUSES = ["timer", "relook", "start", "settled"] as const;
+/** A word of {@link READ_CAUSES}. */
+export type ReadCause = (typeof READ_CAUSES)[number];
+/** How a read ended. `failed`: its promise rejected, its Effect did not pass (ADR-0067), or a Source got no items from it. */
+export const READ_OUTCOMES = ["passed", "failed"] as const;
+/** Why the Orchestrator refused something that the pod of a function sent (ADR-0090). */
+export const FUNCTION_REFUSAL_REASONS = ["value", "frame", "request", "late"] as const;
+/** Where the pod that a Script took came from: the pool, or made for it. */
+export const SCRIPT_POD_RESULTS = ["ready", "new"] as const;
+
 /**
  * One fact that the Orchestrator reports, one member for each kind of fact. Times are milliseconds
  * since the epoch: `at` is when the fact happened, and `startedAt`, where a member has it, is when
@@ -207,10 +222,58 @@ export type TapEvent =
   | ({ type: "workspace-peak"; ratio: number } & OfRun<OfWorkflow>)
   /** An Effect ended: settled with the `outcome` word of its output, or `aborted`. `startedAt`: the
    * time of its first intent row, when it had one. `effectId` and `slot`: the Effect's id and its
-   * slot. Metrics: `jr2_effects_ended`, `jr2_effect_duration_seconds`. Span: the Effect's span. */
-  | ({ type: "effect-ended"; at: number; startedAt?: number; effectId: string; slot: string } & OfRun<
-      OfWorkflow & { kind: string; outcome: string }
+   * slot. `parts`: how many programs a Script started, or how many calls a Query made. Metrics:
+   * `jr2_effects_ended`, `jr2_effect_duration_seconds`. Span: the Effect's span. */
+  | ({
+      type: "effect-ended";
+      at: number;
+      startedAt?: number;
+      effectId: string;
+      slot: string;
+      parts?: number;
+    } & OfRun<OfWorkflow & { kind: string; outcome: string }>)
+  /** The function of a Script or of a Query started in a pod for the first time. `startedAt`: the time of the Effect's
+   * intent. `effectId`: the Effect's id. Metric: `jr2_function_ready_seconds`. Span: the wait of the function. */
+  | ({ type: "function-started"; at: number; startedAt: number; effectId: string } & OfRun<
+      OfWorkflow & { kind: string }
     >)
+  /** A Workspace's first Script, or a pinned Script, took a script pod. Metric: `jr2_script_pods_taken`. */
+  | ({ type: "script-pod-taken" } & OfRun<OfWorkflow & { result: string }>)
+  /** The Orchestrator refused something that the pod of a function sent. Metric: `jr2_function_refusals`. */
+  | ({ type: "function-refused" } & OfRun<OfWorkflow & { kind: string; reason: string }>)
+  /** A program that a Script started ended. `function` and `program`: the id of the run of the function and the number of
+   * the program in it, the key of the span. `nth`: its place among all programs of the Script. `code`: of `exited`. Never
+   * its argv. Metric: `jr2_script_programs_ended`. Span: the program's span. */
+  | ({
+      type: "program-ended";
+      at: number;
+      startedAt: number;
+      effectId: string;
+      function: string;
+      program: number;
+      nth: number;
+      code?: number;
+    } & OfRun<OfWorkflow & { outcome: string }>)
+  /** A call of a Query ended. `function`, `request` and `startedAt`: the id of the run of the function, the number of the
+   * request in it and the time of the call, the key of the span. `nth`: its place among all calls of the Query. `name`: its
+   * name in `uses`. `status`: of an `http` with a response. Never its url or a body. Metric: `jr2_query_calls_ended`. Span:
+   * the call's span. */
+  | ({
+      type: "call-ended";
+      at: number;
+      startedAt: number;
+      effectId: string;
+      function: string;
+      request: number;
+      nth: number;
+      name: string;
+      status?: number;
+    } & OfRun<OfWorkflow & { kind: string; outcome: string }>)
+  /** A read of a look or of a Source ended. A read that its Gate or its run stopped did not end. Metric:
+   * `jr2_reads_ended`. */
+  | ({ type: "read-ended" } & OfRun<OfWorkflow & { kind: string; cause: string; outcome: string }>)
+  /** A Pool ended, with this status of its output. A standing Pool never ends by itself. Metric: `jr2_pools_ended`. */
+  | ({ type: "pool-ended" } & OfRun<OfWorkflow & { status: string }>)
   /** The store kept new entries of a conversation (`ConversationStore.onAppended`): their ids,
    * places, times and kinds, never their text. `instanceId`: the conversation's Instance ID. Span: a
    * tool call's span and the event `compaction` of a Turn's span. */

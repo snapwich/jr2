@@ -172,7 +172,7 @@ jobs:
 
       # Two kind nodes on the one runner (e2e/clusters/kind-runner.yaml): each reports the runner's 4 cpu,
       # so the cluster places 8 cpu of the kit's requests on 4 real ones, and the scenario that holds
-      # four Workspaces at once (3.3 cpu) has a place. One node allocates 4 cpu, of which the system
+      # four Workspaces at once (3.65 cpu) has a place. One node allocates 4 cpu, of which the system
       # pods ask 1.
       - uses: ./.github/actions/kind-cluster
         with:
@@ -192,10 +192,10 @@ jobs:
       - name: Each Sandbox runs on Kata
         run: just e2e-kind-require-kata
 
-      # ONE worker, not the profile's five: a scenario with one Workspace asks 1.8 cpu of requests on
-      # Kata (the kit-sized control pods' 900m, ADR-0060; the Workspace's Custodian 150m, its 500m
-      # Sandbox and the 250m overhead of its RuntimeClass, ADR-0085), and the scenario of four nested
-      # Workspaces 3.3 cpu. The two nodes place 8 cpu, of which the system pods ask about 1, so two
+      # ONE worker, not the profile's six: a scenario with one Workspace asks 2.15 cpu of requests on
+      # Kata (the kit-sized control pods' 900m, ADR-0060; the ready script pod's 350m, ADR-0052; the
+      # Workspace's Custodian 150m, its 500m Sandbox and the 250m overhead of its RuntimeClass,
+      # ADR-0085), and the scenario of four nested Workspaces 3.65 cpu. The two nodes place 8 cpu, of which the system pods ask about 1, so two
       # scenarios at once could ask more than is left, and the runner has 4 real cpu (v0.4.0's run
       # on the node's kernel: four workers, 16 of 47 failed on `Insufficient cpu`). The recipe has
       # the arithmetic. Guest memory is a memfd of Cloud Hypervisor in the memory of the runner (16 GB),

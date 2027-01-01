@@ -8,10 +8,10 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import type { Duplex } from "node:stream";
 import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import type { KeyCert } from "@jr2/agent-protocol/key-cert";
-import { peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
+import { KEY_REFUSED, KeyRefusal, peerProved, pinnedServerOptions } from "@jr2/agent-protocol/pinned-tls";
 import { linkedPair } from "./_tls-pair.ts";
 
-export type PinnedRequest = { method: string; url: string; authorization?: string; body: Buffer };
+export type PinnedRequest = { method: string; url: string; authorization?: string; type?: string; body: Buffer };
 
 /** `answer` writes the answer of each request, after its body was read whole. */
 export function pinnedHarness(
@@ -29,6 +29,7 @@ export function pinnedHarness(
         method: req.method ?? "",
         url: req.url ?? "",
         ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+        ...(req.headers["content-type"] ? { type: req.headers["content-type"] } : {}),
         body: Buffer.concat(chunks),
       };
       requests.push(seen);
@@ -49,6 +50,14 @@ export function pinnedHarness(
   };
   return { requests, connect, connections: () => connections };
 }
+
+/** The `fetch` to an Effector that refuses the Orchestrator's key. The Effector is a Go server and
+ * says so with a TLS alert; a Node server gives no alert for another key, so no fake here can. That
+ * `pinnedFetch` makes this error of an alert is a test of `pinned-tls.test.ts`, and that the Effector
+ * gives the alert is one of `identity_test.go`. */
+export const refusedByEffector: typeof globalThis.fetch = async () => {
+  throw new TypeError("fetch failed", { cause: new KeyRefusal(KEY_REFUSED, "the peer refused this side's key") });
+};
 
 /** Answer JSON. */
 export function json(res: ServerResponse, status: number, value: unknown): void {

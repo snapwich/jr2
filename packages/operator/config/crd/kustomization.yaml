@@ -4,6 +4,7 @@
 resources:
 - bases/jr2.dev_workspaces.yaml
 - bases/jr2.dev_commands.yaml
+- bases/jr2.dev_functions.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

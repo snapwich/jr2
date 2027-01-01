@@ -14,6 +14,7 @@ import {
 import {
   needsOf,
   PROOF_KEYS,
+  QUERY_NEEDS,
   unmetNeeds,
   type Need,
   type Proof,
@@ -41,6 +42,7 @@ export const REQUIREMENT_NAMES: Record<ProofKey, string> = {
   privilege: "privilege",
   work: "work",
   docker: "docker",
+  query: "query pod",
 };
 
 /** What holds on one node for one RuntimeClass: the Proofs, and why each other one is missing. `jr2 up` with
@@ -169,6 +171,33 @@ export function groupOnlyNodes(
   return [...out];
 }
 
+const row = (name: string, state: string, text = "") =>
+  `  ${name.padEnd(12)}${text ? `${state.padEnd(12)} ${text}` : state}`;
+const nodesOf = (met: number, all: number) => `${met} of ${all} node${all === 1 ? "" : "s"}`;
+const neededBy = (workflows: readonly string[]) =>
+  `(needed by workflow ${workflows.map((w) => JSON.stringify(w)).join(", ")})`;
+
+/** The nodes where a query pod can land, and those where a Trial ran and none can. */
+export function queryNodes(states: readonly NodeState[]): { proven: string[]; unserved: string[] } {
+  const proven = states.filter((s) => unmetNeeds(QUERY_NEEDS, s.proofs).length === 0).map((s) => s.node);
+  return { proven, unserved: unservedNodes(states, QUERY_NEEDS) };
+}
+
+/** What the report says of "A query pod is closed": the states are of the nodes where a query pod can land. `workflows`
+ * are those with a Query. Empty: the Trial ran with no Instance that needs it. */
+export type QueryReport = { states: readonly NodeState[]; workflows: readonly string[] };
+
+function queryLines({ states, workflows }: QueryReport): string[] {
+  const tried = states.filter(wasTried);
+  const { proven } = queryNodes(states);
+  const by = workflows.length === 0 ? "(needed by a Query)" : neededBy(workflows);
+  const of = states.length === 0 ? "no node runs an ordinary pod right now" : nodesOf(proven.length, tried.length);
+  return [
+    row(REQUIREMENT_NAMES.query, proven.length === 0 ? "not proven" : "proven", `${of} ${by}`),
+    ...states.flatMap((s) => faultTexts(s, QUERY_NEEDS).map((text) => `  left out for a Query: ${s.node}: ${text}`)),
+  ];
+}
+
 /** The Proofs that each Sandbox can need, with Docker access or with none. */
 const DOCKER_SHARED: ReadonlySet<ProofKey> = new Set(["fence", "kernel", "node-reach", "limits", "work"]);
 
@@ -192,6 +221,8 @@ export function reportLines(opts: {
   noAcl?: boolean;
   /** The Node classes whose selection has the node (ADR-0052); the Instance's own selection has no name. */
   nodeClasses?: (node: string) => readonly string[];
+  /** "A query pod is closed", which is of no RuntimeClass. Absent: no Workflow has a Query, and no Trial of it ran. */
+  query?: QueryReport;
   also?: ReadonlyArray<{ name: string; state: string; text?: string }>;
 }): string[] {
   const nodeOf = (node: string) => {
@@ -199,17 +230,12 @@ export function reportLines(opts: {
     if (classes.length === 0) return node;
     return `${node} (Node class ${classes.map((c) => JSON.stringify(c)).join(", ")})`;
   };
-  const row = (name: string, state: string, text = "") =>
-    `  ${name.padEnd(12)}${text ? `${state.padEnd(12)} ${text}` : state}`;
   const lines: string[] = [];
   const noAcl = opts.noAcl === true;
   const needs = needsOf(opts.record, { noAcl });
   const workflows = opts.docker === undefined || opts.docker === "tried" ? [] : opts.docker;
   const docker = opts.docker === "tried" || workflows.length > 0;
-  const neededBy =
-    workflows.length === 0
-      ? "(needed by Docker access)"
-      : `(needed by workflow ${workflows.map((w) => JSON.stringify(w)).join(", ")})`;
+  const dockerBy = workflows.length === 0 ? "(needed by Docker access)" : neededBy(workflows);
   // What Docker access needs and a Sandbox with none does not. A kernel of its own is one where the admin accepted `node`,
   // and it has its line above.
   const dockerNeeds = docker
@@ -225,7 +251,7 @@ export function reportLines(opts: {
       const forDocker = dockerNeeds.find((n) => n.requirement === requirement);
       if (forDocker !== undefined) {
         const met = tried.filter((s) => unmetNeeds([forDocker], s.proofs).length === 0).length;
-        const of = `${met} of ${tried.length} node${tried.length === 1 ? "" : "s"} ${neededBy}`;
+        const of = `${nodesOf(met, tried.length)} ${dockerBy}`;
         lines.push(row(REQUIREMENT_NAMES[requirement], met === 0 ? "not proven" : "proven", of));
         continue;
       }
@@ -240,7 +266,7 @@ export function reportLines(opts: {
       }
       const met = tried.filter((s) => unmetNeeds([need], s.proofs).length === 0);
       const full = met.filter((s) => s.proofs.get(requirement)?.level === need.levels[0]);
-      const of = `${met.length} of ${tried.length} node${tried.length === 1 ? "" : "s"}`;
+      const of = nodesOf(met.length, tried.length);
       if (met.length === 0) lines.push(row(REQUIREMENT_NAMES[requirement], "not proven", of));
       else if (requirement === "work" && full.length < met.length)
         // The second value of a function, which no record accepts.
@@ -267,6 +293,7 @@ export function reportLines(opts: {
       }
     }
   }
+  if (opts.query !== undefined) lines.push(...queryLines(opts.query));
   for (const a of opts.also ?? []) lines.push(row(a.name, a.state, a.text));
   return lines;
 }

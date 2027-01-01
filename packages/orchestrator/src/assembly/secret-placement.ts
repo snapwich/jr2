@@ -11,7 +11,9 @@
 //   - an Effector: what its Effects name with `secret("name")` — the Instance Effector what its
 //     `http` Effects name and the token of each `dispatch` with a target (ADR-0071; a dispatch with
 //     no target runs in the Orchestrator's own process and names nothing); the Effector of a Workspace's
-//     Custodian what its file-body `http`s and credentialed `command`s name. The push credential its
+//     Custodian what its file-body `http`s name, and what its `command`s name in `secrets` or in the `text` of a
+//     file. The Command pod of such a command gets what that one command names, and the Command pod of a command
+//     with only a `pin` or `files` gets no secret (converged.ts of `@jr2/cli` states both). The push credential its
 //     `push`es spend is not placed here: the converged facts name the push Secret of the entry that
 //     each Repo's url matches, by reference (git-push.ts, ADR-0051);
 //   - the Instance Effector also holds the secret of each Hook with a `mac` verifier, and its fence
@@ -45,7 +47,7 @@ import { needsASlot } from "../effects/effect.ts";
 import { declaredPushKinds, pushRefusal } from "../config/git-push.ts";
 import { INSTANCE_HARNESS_HELD_POD } from "../config/names.ts";
 import { egressWarnings, parseEgressList, type EgressItem } from "../config/egress.ts";
-import { routeText, type CarriedEffect, type WorkspacePod } from "../authoring/parts.ts";
+import { routeText, withCallsOf, type CarriedEffect, type WorkspacePod } from "../authoring/parts.ts";
 
 /** The shortest Effect secret jr2 accepts (ADR-0068) — the Effector refuses a shorter file at start. */
 export const EFFECT_SECRET_MIN_LENGTH = 8;
@@ -151,8 +153,8 @@ export type SandboxEffectorPlan = {
   /** The pod key its objects are keyed by (`workspaceHeldPod`). */
   pod: string;
   label: string;
-  /** The `workspace()`'s `effector: { image }`, as written: the image of each Command pod of a
-   * credentialed command. Absent → the Sandbox Image. */
+  /** The `workspace()`'s `effector: { image }`, as written: the image of each Command pod of the
+   * Workspace. Absent → the Sandbox Image. */
   image?: string;
   /** Every Effect secret its Effects name, in list order: a credentialed command's, and one in the url
    * or a header of a file-body `http`. The Effector calls the Effect's target itself, so it holds each
@@ -164,8 +166,10 @@ export type SandboxEffectorPlan = {
   targets: EffectorTargetConfig[];
   /** Its pushes, by Repo Slot: each one spends the push Secret of the entry that its url matches. */
   pushes: SandboxPush[];
-  /** Whether it holds a credentialed `command`, which runs in a Command pod (ADR-0068). */
+  /** Whether it holds a credentialed `command`, which runs in a Command pod with its secrets (ADR-0068). */
   commands: boolean;
+  /** Whether it holds a `command` with only a `pin` or `files`, which runs in a Command pod with no secret. */
+  plainCommands: boolean;
   /** Its Effects, as `<workflow>/<slot>`. */
   effects: string[];
 };
@@ -219,15 +223,16 @@ export function claimedNamesOf(config: JR2Config, walk: PlacementWalk): Set<stri
 
 /**
  * A Workspace with no Repo Slot (ADR-0051) has no branch and no commit, so the two kinds of the Workspace's Effector that
- * run on a commit of a slot's branch have none: a `push`, and a `command` with an Effect secret
- * (ADR-0067). A `worktree()` has no clone to cut from (ADR-0075). Refused here, before anything is
- * built, as the invoke would refuse them mid-run. A file-body `http` reads `/work` and stays.
+ * run on a commit of a slot have none: a `push`, and a `command` with a `pin`, or with an Effect secret and neither
+ * `files` nor `worktree: false` (ADR-0067). A `worktree()` has no clone to cut from (ADR-0075). Refused here, before
+ * anything is built, as the invoke would refuse them mid-run. A file-body `http` reads `/work` and stays, and so does a
+ * `command` that runs against no commit: with `files` and no `pin`, or with `worktree: false`.
  */
 function refuseWithNoSlot(ws: PlacedWorkspace): void {
   if (!ws.pod.noSlot) return;
   for (const effect of ws.pod.effects) {
-    // Every `command` placed in the Workspace's Effector names a secret: the others run in the Sandbox.
-    const why = needsASlot(effect.kind);
+    // Every `command` here runs in a Command pod: the others run in the Sandbox, in `/work`.
+    const why = needsASlot(effect.kind, effect.kind === "command" ? effect : {});
     if (why === undefined) continue;
     throw new Error(
       `workflow "${ws.workflow}": ${effect.kind} "${effect.name}" runs in ${workspaceLabel(ws)}, which has no Repo ` +
@@ -353,6 +358,7 @@ export function secretPlacementsOf(
     if (sandbox.some((p) => p.pod === plan.pod)) throw sharedPodKey(plan.pod, plan.label);
     sandbox.push(plan);
     const holds = plan.secrets.map((s) => s.name);
+    const image = plan.image ?? "the Sandbox Image";
     // Exact for a slot the Machine binds; for one the run or a customize() binds, the entry is
     // the one its url matches at provision (ADR-0051).
     const pushes = plan.pushes.map(
@@ -365,7 +371,8 @@ export function secretPlacementsOf(
     report.push(
       `${plan.label}: the Workspace's Effector holds ` +
         `${holds.length ? holds.join(", ") : "no Effect secret"}` +
-        `${plan.commands ? `; a Command pod runs each credentialed command, on ${plan.image ?? "the Sandbox Image"}` : ""}` +
+        `${plan.commands ? `; a Command pod runs each credentialed command, on ${image}` : ""}` +
+        `${plan.plainCommands ? `; a Command pod with no secret runs each command with only pin or files, on ${image}` : ""}` +
         `${pushes.length ? `; pushes ${pushes.join(", ")}` : ""}`,
     );
   }
@@ -373,7 +380,7 @@ export function secretPlacementsOf(
 }
 
 /** The Effector of a Workspace's Custodian: the secrets its Effects name, the targets its file-body https call, its
- * pushes by Repo Slot, and whether it holds a credentialed command. */
+ * pushes by Repo Slot, and which commands its Command pods run. */
 function sandboxPlanOf(
   config: JR2Config,
   ws: PlacedWorkspace,
@@ -394,7 +401,8 @@ function sandboxPlanOf(
   }
   refuseWithNoSlot(ws);
   const pushes = pushesOf(config, ws);
-  const commands = ws.pod.effects.some((e) => e.kind === "command" && (e.secrets?.length ?? 0) > 0);
+  const commands = ws.pod.effects.filter((e) => e.kind === "command");
+  const credentialed = commands.filter((e) => (e.secrets?.length ?? 0) > 0);
   return {
     placement: "sandbox",
     pod: workspaceHeldPod({ workflow: ws.workflow, route: ws.pod.route }),
@@ -404,7 +412,8 @@ function sandboxPlanOf(
     values: Object.fromEntries(Object.entries(values).filter(([name]) => own.some((s) => s.name === name))),
     targets,
     pushes,
-    commands,
+    commands: credentialed.length > 0,
+    plainCommands: commands.length > credentialed.length,
     effects: ws.pod.effects.map((e) => `${ws.workflow}/${e.name}`),
   };
 }
@@ -716,7 +725,11 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
   // Workspace's Effector. A dispatch with no target is placed "orchestrator" and names none
   // (ADR-0071).
   const namedBy = new Map<string, Array<{ label: string; where: string }>>();
-  const instancePlaced = walk.effects.filter(
+  // Each call of a Query is placed as the same Effect in a state is, wherever the Query is (ADR-0068, ADR-0090).
+  const effects = walk.effects.flatMap(({ workflow, effect }) =>
+    withCallsOf([effect]).map((effect): PlacedEffect => ({ workflow, effect })),
+  );
+  const instancePlaced = effects.filter(
     (p): p is InstancePlaced =>
       (p.effect.kind === "http" || p.effect.kind === "dispatch" || p.effect.kind === "mcp") &&
       p.effect.placement === "instance",
@@ -730,7 +743,7 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
     for (const e of ws.pod.effects) sandboxOf.set(keyOf(ws.workflow, e), `the Effector of ${workspaceLabel(ws)}`);
   }
   // A Worktree file body needs a Worktree (ADR-0068): one no workspace() invokes has none to read.
-  for (const { workflow, effect } of walk.effects) {
+  for (const { workflow, effect } of effects) {
     if (effect.kind !== "http" || !effect.file || sandboxOf.has(keyOf(workflow, effect))) continue;
     throw new Error(
       `workflow "${workflow}": the http Effect "${effect.name}" sends a Worktree file as its body, and no ` +
@@ -762,7 +775,7 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
       { label: `hook ${hook.name}`, where: "the Instance Effector" },
     ]);
   }
-  for (const { workflow, effect } of walk.effects) {
+  for (const { workflow, effect } of effects) {
     const label = `${workflow}/${effect.name}`;
     const where =
       effect.placement === "instance"

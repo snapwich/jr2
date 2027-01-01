@@ -1,0 +1,20 @@
+{
+  "kind": "command",
+  "command": {
+    "argv": ["npm", "test"],
+    "tail": 4096,
+    "files": [
+      {
+        "to": "a",
+        "text": [
+          {
+            "secret": "a",
+            "text": "b"
+          }
+        ]
+      }
+    ],
+    "value": "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0"
+  },
+  "timeoutMs": 600000
+}

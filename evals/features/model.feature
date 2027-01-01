@@ -72,6 +72,32 @@ Feature: a real model drives the kit
       Then the pick after the door's refusal admitted in at least 7 trials
       And the cell "chart-refusal/off" is written to the scorecard
 
+  Rule: a planner whose Open body lends a Query writes a Chart that runs it and routes on its outcome
+    ADR-0070, ADR-0090. The Chart briefing of a body that lends a Script or a Query has three lines on
+    it: run it by its lent name with each key that it takes; give its `onDone` an edge with the guard
+    `jr2.returned` and an edge with no guard; and read its output whole, as `{{event.output}}`. Those
+    lines and the door's report are jr2's text, and the claim measures them; the prompt is fixed data.
+    The `chart-borrow` workflow's planner is asked for a Chart that looks up the payment of an order,
+    and is told no slot name and no guard. Its Open body lends the Query `payment`, which needs no
+    Workspace. The workflow runs the Chart two times: with an order that the order system has, so the
+    Query settles `returned`, and with one that it does not have, so the Query settles `threw`. The
+    measurement is the two ends, from the Machine's own record: "found" with the receipt that the
+    step made for the trial, then "not found" with what the Query said. Nothing reads the Chart's
+    text. The claim reads the first Chart that runs to an end, and the planner may send three; a
+    trial with no such Chart is a miss. A trial is void when a fault around the Query made the
+    Chart end wrong: jr2 lost the Query, it had no answer in its time or no pod before the body's wall
+    clock, a defect ended it, or the order system or the path to it failed. The claim measures the
+    briefing and the door's report together: the report gives the name `jr2.returned` too, so a planner
+    that did not use the lines can pass with its second or third Chart. The note of each trial has the
+    count of its Charts. The floor is ADR-0066's, 7 of 10. The first measured run (2026-12-31, the
+    home-lab Qwen) gave 9 of 10, 8 of them with the first Chart.
+
+    Scenario: the planner's Chart ends where the outcome of the lent Query says
+      Given the model instance is serving
+      When I run the "chart-borrow" workflow 10 times with thinking off
+      Then the Chart ran the lent Query and ended where its outcome said in at least 7 trials
+      And the cell "chart-borrow/off" is written to the scorecard
+
   Rule: a Turn follows its modes, because it obeys the newest Allowed picks it read
     ADR-0015/0029. A pick written on a child state of the Agent's state is one the Turn may take
     while that child — a mode — is active; the Menu holds every mode's picks and never changes,

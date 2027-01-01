@@ -1,0 +1,19 @@
+{
+  "effect": "3f1c7a52-1b2d-4c8e-9a0f-6b5d4e3c2a19",
+  "replica": {
+    "name": "jr2-instance-effector-7d9f8-abcde",
+    "address": "10.244.0.17:8082"
+  },
+  "state": "settled",
+  "output": {
+    "outcome": "response",
+    "status": 201,
+    "headers": {
+      "content-type": "text/plain"
+    },
+    "contentType": "text/plain",
+    "size": 2,
+    "body": "ok",
+    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  }
+}

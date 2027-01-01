@@ -40,6 +40,15 @@ export const FEEDS: Readonly<Record<MetricName, Feed>> = {
   jr2_workspace_peak_memory_ratio: { events: ["workspace-peak"] },
   jr2_effects_ended: { events: ["effect-ended"] },
   jr2_effect_duration_seconds: { events: ["effect-ended"] },
+  jr2_function_ready_seconds: { events: ["function-started"] },
+  jr2_functions_waiting: "host-levels",
+  jr2_function_pods: "process-levels",
+  jr2_script_pods_taken: { events: ["script-pod-taken"] },
+  jr2_script_programs_ended: { events: ["program-ended"] },
+  jr2_query_calls_ended: { events: ["call-ended"] },
+  jr2_function_refusals: { events: ["function-refused"] },
+  jr2_reads_ended: { events: ["read-ended"] },
+  jr2_pools_ended: { events: ["pool-ended"] },
   jr2_hook_deliveries: { events: ["hook-delivery"] },
   jr2_pool_held_items: "host-levels",
   jr2_standing_workflows: "host-levels",
@@ -166,6 +175,29 @@ export function countTap(metrics: Metrics, opts: CountTapOptions = {}): TapListe
             .histogram("jr2_effect_duration_seconds")
             .observe(event.labels, seconds(event.startedAt, event.at), exemplar);
         }
+        return;
+      case "function-started":
+        metrics
+          .histogram("jr2_function_ready_seconds")
+          .observe(event.labels, seconds(event.startedAt, event.at), exemplar);
+        return;
+      case "script-pod-taken":
+        metrics.counter("jr2_script_pods_taken").add(event.labels);
+        return;
+      case "function-refused":
+        metrics.counter("jr2_function_refusals").add(event.labels);
+        return;
+      case "program-ended":
+        metrics.counter("jr2_script_programs_ended").add(event.labels);
+        return;
+      case "call-ended":
+        metrics.counter("jr2_query_calls_ended").add(event.labels);
+        return;
+      case "read-ended":
+        metrics.counter("jr2_reads_ended").add(event.labels);
+        return;
+      case "pool-ended":
+        metrics.counter("jr2_pools_ended").add(event.labels);
         return;
       case "hook-delivery":
         metrics.counter("jr2_hook_deliveries").add(event.labels);

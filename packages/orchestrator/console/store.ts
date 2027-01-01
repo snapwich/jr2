@@ -88,7 +88,27 @@ export type GateCard = {
   openedAt?: string;
   /** The Hook kinds that this Gate hears (ADR-0011). */
   hook?: string[];
+  /** The Gate's look (ADR-0011): its last read, how many in a row failed, and why a read waits (ADR-0090). */
+  look?: {
+    last?: { at: string; cause: string; outcome: "passed" | "failed"; reason?: string };
+    failed: number;
+    waits?: { message: string; since: string };
+  };
 };
+
+/** The one line of a card about the look of its Gate, or undefined when there is nothing to say yet. */
+export function lookLine(look: GateCard["look"]): string | undefined {
+  if (!look) return undefined;
+  const { last, failed, waits } = look;
+  const said: string[] = [];
+  if (last) {
+    const at = new Date(last.at).toLocaleTimeString();
+    const row = failed > 1 ? `, ${failed} reads in a row failed` : "";
+    said.push(last.outcome === "failed" ? `look failed at ${at}: ${last.reason ?? ""}${row}` : `looked at ${at}`);
+  }
+  if (waits) said.push(`the look waits: ${waits.message}`);
+  return said.length ? said.join(" · ") : undefined;
+}
 
 /** One entry of `GET /gates` (ADR-0011): an open Gate that the Caller may answer, with its run —
  *  mirrors `GateInboxEntry` in run-host.ts. Never the run's context. */
@@ -122,9 +142,12 @@ export type RailRun = {
   dispatchedBy?: DispatchedByView;
 };
 
-/** One Workspace waiting for capacity as `GET /runs/:id` reports it (ADR-0064) — mirrors
- *  `RunWaiting` in run-host.ts. Guarded: `message` is the scheduler's or the quota's own words. */
-export type WaitingLine = { child: string; on: "node" | "quota" | "replacement"; message: string; since: string };
+/** One Workspace or one Effect that waits, as `GET /runs/:id` reports it (ADR-0064, ADR-0090) — mirrors
+ *  `RunWaiting` in run-host.ts. Guarded: `message` is the scheduler's, the quota's or the bound's own words. */
+export type WaitingLine = { child: string; message: string; since: string } & (
+  | { on: "node" | "quota" | "replacement" }
+  | { on: "function" | "effect"; slot: string }
+);
 
 /** One outstanding pick as `GET /runs/:id` reports it (ADR-0024) — mirrors `RunHeld` in
  *  run-host.ts. There is no default time bound on a held Turn: "outstanding since" is how a human

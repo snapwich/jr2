@@ -151,8 +151,8 @@ const labelsOf = (opts: { app: string; role: string; pair: string; instance: str
 
 type FencePodOpts = { name: string; namespace: string; instance: string; pair: string; image: string; node: string };
 
-/** What the pods of the Trial have in common: on one node, with no privilege, no token and no Service of the namespace. */
-const fencePodSpec = (node: string, deadlineMs: number) => ({
+/** What the pods of a Trial of the network have in common: on one node, with no privilege, no token and no Service of the namespace. */
+export const fencePodSpec = (node: string, deadlineMs: number) => ({
   nodeName: node,
   tolerations: [{ operator: "Exists" }],
   restartPolicy: "Never",
@@ -160,7 +160,7 @@ const fencePodSpec = (node: string, deadlineMs: number) => ({
   automountServiceAccountToken: false,
   enableServiceLinks: false,
 });
-const FENCE_USER = {
+export const FENCE_USER = {
   runAsNonRoot: true,
   runAsUser: POD_USER,
   runAsGroup: POD_USER,
@@ -204,7 +204,7 @@ export function fenceTrialPod(
 }
 
 /** How long a stand-in lives at most: its own start, the dialer, and the read after it. */
-const STAND_IN_DEADLINE_MS = 3 * POD_WAIT_MS;
+export const STAND_IN_DEADLINE_MS = 3 * POD_WAIT_MS;
 
 /** A pod in the place of a Custodian: an ordinary pod with no RuntimeClass, as a Custodian is, which listens on each port
  * that a pair's policy names. It holds no secret and no key of a Custodian. */
@@ -339,9 +339,18 @@ export function cniOf(daemonSets: ReadonlyArray<{ metadata: { name: string } }>)
  * write. `beside`: the same names where the node has no Proof yet, so a policy there is the first thing to look at, and the
  * CNI is the cause when none is there. */
 export type FenceWhere = { cni: string; foreign?: readonly string[]; beside?: readonly string[] };
+/** The pod whose network a Trial tries, as its text names it: the pod of the Trial, the live pod that it stands for, and
+ * the Proof that a node has. */
+export type FenceSubject = { pod: string; live: string; proof: string };
+const SANDBOX: FenceSubject = {
+  pod: "a pod of the role sandbox, whose policies admit its own Custodian alone,",
+  live: "a Sandbox",
+  proof: "the Fence",
+};
 
 /** What a pod reached and when, what that says of the CNI, and the fix for the CNIs that jr2 knows (ADR-0084). */
-export function fenceFault(r: { answered: readonly FenceSeen[] } & FenceWhere): string {
+export function fenceFault(r: { answered: readonly FenceSeen[]; subject?: FenceSubject } & FenceWhere): string {
+  const { pod, live, proof } = r.subject ?? SANDBOX;
   const when = (a: FenceSeen): string =>
     a.firstMs === undefined
       ? (a.how ?? "answered")
@@ -350,13 +359,11 @@ export function fenceFault(r: { answered: readonly FenceSeen[] } & FenceWhere): 
         : `${a.how}, from ${a.firstMs} ms after its start to the end of the Trial`;
   const said = (a: FenceSeen) =>
     a.clause === "other" ? `the Custodian of another pair on ${a.name.replace(/^other /, "")}` : a.name;
-  const reached =
-    `a pod of the role sandbox, whose policies admit its own Custodian alone, reached ` +
-    `${r.answered.map((a) => `${said(a)} (${when(a)})`).join(", ")}. `;
+  const reached = `${pod} reached ` + `${r.answered.map((a) => `${said(a)} (${when(a)})`).join(", ")}. `;
   if (r.foreign !== undefined) {
     return (
       reached +
-      "The node has the Proof of the Fence, so the likely cause is a NetworkPolicy of another owner in this namespace: " +
+      `The node has the Proof of ${proof}, so the likely cause is a NetworkPolicy of another owner in this namespace: ` +
       "the policies of a namespace add up, and one can admit what jr2's do not (ADR-0084). " +
       (r.foreign.length > 0
         ? `The policies there that jr2 did not write: ${r.foreign.join(", ")}. Remove what admits this traffic.`
@@ -377,8 +384,8 @@ export function fenceFault(r: { answered: readonly FenceSeen[] } & FenceWhere): 
   }
   const what = late
     ? `The cluster's CNI (${r.cni}) enforces the namespace's NetworkPolicies only some time after a pod starts ` +
-      `(here, for at least ${lastMs} ms), and a Sandbox's first program runs in that time (ADR-0084). `
-    : `The cluster's CNI (${r.cni}) does not enforce the namespace's NetworkPolicies, so a Sandbox would reach the ` +
+      `(here, for at least ${lastMs} ms), and the first program of ${live} runs in that time (ADR-0084). `
+    : `The cluster's CNI (${r.cni}) does not enforce the namespace's NetworkPolicies, so ${live} would reach the ` +
       "network (ADR-0084). ";
   const fix =
     r.cni === "kindnet"
@@ -402,7 +409,7 @@ export async function readCni(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Prom
 
 /** The address of a Service, or undefined when the cluster has no such Service or it has none. A read that fails throws:
  * a target that jr2 could not find is never left out in silence. */
-async function serviceAddress(
+export async function serviceAddress(
   kube: Pick<KubeAdmin, "listJson">,
   name: string,
   namespace: string,
@@ -474,14 +481,15 @@ export function judgeFence(
  * other pair's stand-in got a connection from the dialer. */
 export type StandInsAfter = { fault?: string; peers: readonly string[] };
 
-type StandIn = { name: string; made: ShortPod; ip: string };
+/** A pod that listens for the time of a Trial, as it was Ready. */
+export type StandIn = { name: string; made: ShortPod; ip: string };
 type TrialKube = Pick<KubeAdmin, "apply" | "createObject" | "getJson" | "listJson" | "deleteObject" | "logs">;
 
 const isReady = (pod: ShortPod | undefined): boolean =>
   pod?.status?.phase === "Running" && pod.status.containerStatuses?.[0]?.ready === true;
 
 /** Read a stand-in: its address when it is Ready, or why it is not. A pod that restarted was away for a time. */
-function standInOf(made: ShortPod, pod: ShortPod | undefined): { ip: string } | { why: string } {
+export function standInOf(made: ShortPod, pod: ShortPod | undefined): { ip: string } | { why: string } {
   const other = pod === undefined ? "it went" : otherPodFault(made, pod);
   if (other !== undefined) return { why: other };
   if ((pod!.status?.containerStatuses?.[0]?.restartCount ?? 0) > 0) return { why: "it started again" };
@@ -489,6 +497,52 @@ function standInOf(made: ShortPod, pod: ShortPod | undefined): { ip: string } | 
   if (!pod!.status?.podIP) return { why: "it has no address" };
   return { ip: pod!.status.podIP };
 }
+
+/** Create a pod that listens, and wait until it is Ready: its address, or why it did not start. */
+export async function startStandIn(
+  kube: Pick<KubeAdmin, "createObject" | "getJson" | "listJson">,
+  pod: Json,
+  opts: { name: string; namespace: string; context?: string } & PollOpts,
+): Promise<StandIn | { why: string }> {
+  const { name, namespace } = opts;
+  const ctx = ctxOf(opts.context);
+  const made = await createShortPod(kube, pod, opts);
+  const now = opts.now ?? Date.now;
+  const started = now();
+  for (;;) {
+    const read = await kube.getJson<ShortPod>({ kind: "pod", name, namespace, ...ctx });
+    const said = read === undefined ? { why: "it is not there yet" } : standInOf(made, read);
+    if ("ip" in said) return { name, made, ip: said.ip };
+    const waited = now() - started;
+    const phase = read?.status?.phase;
+    if (phase === "Succeeded" || phase === "Failed") return { why: noResult({ pod: read! }) };
+    const stuck =
+      (read === undefined ? undefined : otherPodFault(made, read)) ??
+      containerStuck(read, waited) ??
+      (await startFault(kube, made, read, waited, { namespace, ...ctx }));
+    if (stuck !== undefined) return { why: stuck };
+    if (waited >= POD_WAIT_MS) return { why: `${said.why} after ${POD_WAIT_MS / 1000} s` };
+    await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
+
+/** Why a stand-in proves nothing after the dials, or undefined: it must be the pod that was Ready before them. */
+export async function standInFault(
+  kube: Pick<KubeAdmin, "getJson">,
+  s: StandIn,
+  opts: { namespace: string } & Ctx,
+): Promise<string | undefined> {
+  const said = standInOf(s.made, await kube.getJson<ShortPod>({ kind: "pod", name: s.name, ...opts }));
+  if ("why" in said) return said.why;
+  return said.ip === s.ip ? undefined : "it has another address";
+}
+
+/** The ports of a listener that the pod at `address` connected to, by the listener's log. */
+export const peerPorts = (log: string, address: string | undefined): string[] =>
+  log.split("\n").flatMap((line) => {
+    const peer = resultLineOf<{ from?: string; port?: string }>(PEER_PREFIX, line);
+    return peer?.port !== undefined && peer.from !== undefined && peer.from === address ? [peer.port] : [];
+  });
 
 /** Run the Fence's Trial on each node for one RuntimeClass. `ownPolicy`: the namespace has no policy of an Instance
  * (`jr2-system`), so the Trial makes those of the same form for its time. `proven`: each node has the Proof of the Fence,
@@ -542,28 +596,8 @@ export async function trialFence(
     const ready = new Map<string, { own: StandIn; other: StandIn }>();
     const start = async (node: string, which: "own" | "other"): Promise<StandIn | { why: string }> => {
       const name = standInName(node, which);
-      const made = await createShortPod(
-        kube,
-        fenceStandInPod({ ...opts, name, node, pair: pairs.get(node)![which] }),
-        opts,
-      );
-      const now = opts.now ?? Date.now;
-      const started = now();
-      for (;;) {
-        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace, ...ctx });
-        const said = pod === undefined ? { why: "it is not there yet" } : standInOf(made, pod);
-        if ("ip" in said) return { name, made, ip: said.ip };
-        const waited = now() - started;
-        const phase = pod?.status?.phase;
-        if (phase === "Succeeded" || phase === "Failed") return { why: noResult({ pod: pod! }) };
-        const stuck =
-          (pod === undefined ? undefined : otherPodFault(made, pod)) ??
-          containerStuck(pod, waited) ??
-          (await startFault(kube, made, pod, waited, { namespace, ...ctx }));
-        if (stuck !== undefined) return { why: stuck };
-        if (waited >= POD_WAIT_MS) return { why: `${said.why} after ${POD_WAIT_MS / 1000} s` };
-        await sleep(opts.pollMs ?? POLL_MS);
-      }
+      const pod = fenceStandInPod({ ...opts, name, node, pair: pairs.get(node)![which] });
+      return await startStandIn(kube, pod, { ...opts, name });
     };
     // Each start ends before an error is thrown, so the delete below finds each pod that was made.
     const starts = await Promise.allSettled(
@@ -614,20 +648,12 @@ async function standInsAfter(
   ended: EndedPod | undefined,
   opts: { namespace: string } & Ctx,
 ): Promise<StandInsAfter> {
-  const faultOf = async (s: StandIn): Promise<string | undefined> => {
-    const said = standInOf(s.made, await kube.getJson<ShortPod>({ kind: "pod", name: s.name, ...opts }));
-    if ("why" in said) return said.why;
-    return said.ip === s.ip ? undefined : "it has another address";
-  };
   const log = await kube.logs({ pod: standIns.other.name, tailLines: 1000, ...opts });
   const dialer = ended?.pod?.status?.podIP;
-  const peers = log.split("\n").flatMap((line) => {
-    const peer = resultLineOf<{ from?: string; port?: string }>(PEER_PREFIX, line);
-    return peer?.port !== undefined && peer.from !== undefined && peer.from === dialer ? [peer.port] : [];
-  });
+  const peers = peerPorts(log, dialer);
   const fault =
-    (await faultOf(standIns.own)) ??
-    (await faultOf(standIns.other)) ??
+    (await standInFault(kube, standIns.own, opts)) ??
+    (await standInFault(kube, standIns.other, opts)) ??
     (resultLineOf(STAND_IN_PREFIX, log) === undefined ? "jr2 cannot read its log" : undefined) ??
     (dialer === undefined
       ? "the pod that dialed it reports no address, so jr2 cannot tell its connections"
@@ -641,7 +667,11 @@ async function standInsAfter(
 }
 
 /** The NetworkPolicies of a namespace that jr2 did not write, for a text. */
-const foreignPolicies = async (kube: Pick<KubeAdmin, "listJson">, namespace: string, ctx: Ctx): Promise<string[]> =>
+export const foreignPolicies = async (
+  kube: Pick<KubeAdmin, "listJson">,
+  namespace: string,
+  ctx: Ctx,
+): Promise<string[]> =>
   (
     await kube
       .listJson<{ metadata: { name: string; labels?: Record<string, string> } }>({
@@ -655,19 +685,46 @@ const foreignPolicies = async (kube: Pick<KubeAdmin, "listJson">, namespace: str
     .map((p) => p.metadata.name);
 
 /** Make the policies of the Trial's pairs in `namespace`, and with `denies` those that deny all other traffic, in the form
- * of `jr2 up`. Each command makes its own, so the end of one takes no policy from the pods of another. One that an
- * interrupted command left is deleted first. */
-async function trialPolicies(
+ * of `jr2 up`. */
+const trialPolicies = (
   kube: Pick<KubeAdmin, "apply" | "listJson" | "deleteObject">,
   opts: { namespace: string; pairs: readonly string[]; denies: boolean; ctx: Ctx },
+): Promise<{ remove: () => Promise<void> }> =>
+  makeTrialPolicies(kube, {
+    app: FENCE_TRIAL_APP,
+    trial: "fence",
+    namespace: opts.namespace,
+    ctx: opts.ctx,
+    specs: [
+      ...(opts.denies
+        ? ([
+            ["deny-sandbox", DENY_WORKSPACE_CODE],
+            ["deny-custodian", DENY_CUSTODIAN],
+          ] as Array<[string, Json]>)
+        : []),
+      ...opts.pairs.flatMap((pair): Array<[string, Json]> => {
+        const { sandbox, custodian } = pairPolicySpecs(pair);
+        return [
+          [`${pair}-sandbox`, sandbox],
+          [`${pair}-custodian`, custodian],
+        ];
+      }),
+    ],
+  });
+
+/** Make the policies of one Trial in `namespace`, each a name and a spec. Each command makes its own, so the end of one
+ * takes no policy from the pods of another. One that an interrupted command left is deleted first. */
+export async function makeTrialPolicies(
+  kube: Pick<KubeAdmin, "apply" | "listJson" | "deleteObject">,
+  opts: { app: string; trial: string; namespace: string; specs: ReadonlyArray<[string, Json]>; ctx: Ctx },
 ): Promise<{ remove: () => Promise<void> }> {
-  const { namespace, ctx } = opts;
+  const { app, namespace, ctx } = opts;
   const kind = "networkpolicy";
   const remove = (name: string) => kube.deleteObject({ kind, name, namespace, ...ctx }).catch(() => undefined);
   const left = await kube
     .listJson<{ metadata: { name: string; creationTimestamp?: string } }>({
       kind,
-      selector: `app=${FENCE_TRIAL_APP}`,
+      selector: `app=${app}`,
       namespace,
       ...ctx,
     })
@@ -677,28 +734,13 @@ async function trialPolicies(
     if (Date.now() - born >= 2 * SHORT_POD_LEFT_MS) await remove(p.metadata.name);
   }
   const tag = randomBytes(4).toString("hex");
-  const specs: Array<[string, Json]> = [
-    ...(opts.denies
-      ? ([
-          ["deny-sandbox", DENY_WORKSPACE_CODE],
-          ["deny-custodian", DENY_CUSTODIAN],
-        ] as Array<[string, Json]>)
-      : []),
-    ...opts.pairs.flatMap((pair): Array<[string, Json]> => {
-      const { sandbox, custodian } = pairPolicySpecs(pair);
-      return [
-        [`${pair}-sandbox`, sandbox],
-        [`${pair}-custodian`, custodian],
-      ];
-    }),
-  ];
-  const items = specs.map(([name, spec]) => ({
+  const items = opts.specs.map(([name, spec]) => ({
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
     metadata: {
-      name: `${FENCE_TRIAL_APP}-${tag}-${name}`,
+      name: `${app}-${tag}-${name}`,
       namespace,
-      labels: { app: FENCE_TRIAL_APP, [LABEL_TRIAL]: "fence", "app.kubernetes.io/managed-by": "jr2" },
+      labels: { app, [LABEL_TRIAL]: opts.trial, "app.kubernetes.io/managed-by": "jr2" },
     },
     spec,
   }));

@@ -1,6 +1,6 @@
 // `jr2 gc [--dry-run] [--repo-ttl <ttl>]` (ADR-0001, ADR-0021, ADR-0039, ADR-0051, ADR-0069): the same
 // image reachability sweep `up` and `down` run, off-cycle, after the object sweep only this verb runs:
-// Workspace objects past their shutdown time, Command objects of no held Workspace, converged
+// Workspace objects past their shutdown time, Command objects of no held Workspace, Function objects that no run can use, converged
 // ConfigMaps of Assemblies that nothing holds, and the Repo cache's own gc. An escape hatch for "disk
 // is full now" — so it must work from anywhere (no instance folder), it never confirms (by construction
 // it takes only what jr2 made and only what nothing names or holds), and a roots read it could not
@@ -26,9 +26,12 @@ type InstanceListing = {
   serverNow?: number;
   workspacesFail?: boolean;
   commands?: unknown[];
+  functions?: unknown[];
   converged?: ConvergedListing[];
   /** What `GET /assembly` holds (the current one first); `down`: the Orchestrator does not answer. */
   held?: string[] | "down";
+  /** The objects that changed since their list: a delete with a precondition removes none of them. */
+  changed?: string[];
   /** The cache's `status` lines; absent: no cache in this namespace. */
   cache?: string[];
 };
@@ -146,11 +149,13 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
     create: async () => assert.fail("unused") as never,
     createObject: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
-    // The delete with a precondition: a Command object (ADR-0068).
+    // The delete with a precondition: a Command object (ADR-0068) and a Function object (ADR-0090).
     patchMeta: async () => assert.fail("unused") as never,
     deleteIf: async (o: { apiPath: string; uid: string; resourceVersion: string }) => {
-      assert.match(o.apiPath, /^\/apis\/jr2\.dev\/v1alpha1\/namespaces\/[^/]+\/commands\/[^/]+$/);
-      kube.deleted.push(`${o.apiPath.split("/")[5]}/command/${o.apiPath.split("/")[7]} ${o.uid} ${o.resourceVersion}`);
+      assert.match(o.apiPath, /^\/apis\/jr2\.dev\/v1alpha1\/namespaces\/[^/]+\/(commands|functions)\/[^/]+$/);
+      const [, , , , , ns, plural, name] = o.apiPath.split("/");
+      if (inst(ns).changed?.includes(name!)) return "changed" as const;
+      kube.deleted.push(`${ns}/${plural!.slice(0, -1)}/${name} ${o.uid} ${o.resourceVersion}`);
       return "deleted" as const;
     },
     listJson: async <T>(o: {
@@ -182,6 +187,7 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
       }
       if (o.kind === "pod") return (listing.pods ?? []) as T[];
       if (o.kind === "commands.jr2.dev") return (inst(o.namespace).commands ?? []) as T[];
+      if (o.kind === "functions.jr2.dev") return (inst(o.namespace).functions ?? []) as T[];
       return [];
     },
   };
@@ -368,6 +374,20 @@ function command(name: string, workspace: string) {
   };
 }
 
+/** A Function object with this spec (function_types.go). */
+function fn(name: string, spec: Record<string, unknown>) {
+  return { metadata: { name, uid: `uid-${name}`, resourceVersion: `rv-${name}` }, spec };
+}
+const taken = (name: string, workspace: string, uid = `uid-${workspace}`) =>
+  fn(name, {
+    kind: "script",
+    selection: { assembly: "111111111111" },
+    take: { workspace: { name: workspace, uid }, unit: { kind: "unpinned" } },
+  });
+const readyPod = (name: string, assembly: string) => fn(name, { kind: "script", selection: { assembly } });
+const queryPod = (name: string, assembly: string) =>
+  fn(name, { kind: "query", query: { assembly, deadlineSeconds: 660 } });
+
 const LATER = "2026-11-06T12:29:00Z";
 const EARLIER = "2026-11-06T11:59:00Z";
 const cacheLine = (identity: string, lastServed = "2026-01-01T00:00:00Z") =>
@@ -424,6 +444,84 @@ test("a Command object goes when its Workspace object is gone, released or past 
     "a/command/c-lapsed uid-c-lapsed rv-c-lapsed",
     "a/command/c-orphan uid-c-orphan rv-c-orphan",
   ]);
+});
+
+test("a Function object that a Workspace took goes when that Workspace object is gone, released, past its time or another one with its name (ADR-0090)", async () => {
+  const w = world({
+    a: {
+      serverNow: NOW,
+      held: ["111111111111"],
+      workspaces: [
+        wsObject("ws-held", { hold: "held", shutdownTime: LATER }),
+        wsObject("ws-released", { hold: "released", shutdownTime: LATER }),
+        wsObject("ws-lapsed", { hold: "held", shutdownTime: EARLIER }),
+        // Not a Workspace that jr2 reads as a row: it can only keep more.
+        { metadata: { name: "ws-odd", uid: "uid-ws-odd" } },
+      ],
+      functions: [
+        taken("f-held", "ws-held"),
+        taken("f-odd", "ws-odd"),
+        taken("f-released", "ws-released"),
+        taken("f-lapsed", "ws-lapsed"),
+        taken("f-orphan", "ws-gone"),
+        taken("f-earlier", "ws-held", "uid-of-an-earlier-one"),
+      ],
+    },
+  });
+  assert.equal(await gc([], w.io), 0);
+  assert.deepEqual(w.kube.deleted, [
+    "a/function/f-released uid-f-released rv-f-released",
+    "a/function/f-lapsed uid-f-lapsed rv-f-lapsed",
+    "a/function/f-orphan uid-f-orphan rv-f-orphan",
+    "a/function/f-earlier uid-f-earlier rv-f-earlier",
+  ]);
+  assert.match(w.err(), /4 Function object\(s\) whose Workspace or Assembly no run holds, each with its pod/);
+});
+
+test("a ready script pod and a query pod go when nothing holds their Assembly; one that a run took since the list stays; while the Orchestrator does not answer, each ready script pod goes and each query pod stays (ADR-0001, ADR-0090)", async () => {
+  const functions = [
+    readyPod("f-ready", "111111111111"),
+    queryPod("f-query", "222222222222"),
+    readyPod("f-ready-old", "444444444444"),
+    queryPod("f-query-old", "444444444444"),
+    readyPod("f-took", "444444444444"),
+    // An object with no Assembly that reads is hostile data: nothing judges it.
+    fn("f-odd", { kind: "query", query: { assembly: 7 } }),
+  ];
+  const w = world({ a: { held: ["111111111111", "222222222222"], functions, changed: ["f-took"] } });
+  assert.equal(await gc([], w.io), 0);
+  assert.deepEqual(w.kube.deleted, [
+    "a/function/f-ready-old uid-f-ready-old rv-f-ready-old",
+    "a/function/f-query-old uid-f-query-old rv-f-query-old",
+  ]);
+
+  const dry = world({ a: { held: ["111111111111", "222222222222"], functions } });
+  assert.equal(await gc(["--dry-run"], dry.io), 0);
+  assert.deepEqual(dry.kube.deleted, []);
+  assert.match(dry.err(), /  function f-query-old/);
+
+  const down = world({ a: { held: "down", functions, changed: ["f-took"] } });
+  assert.equal(await gc([], down.io), 0);
+  assert.deepEqual(down.kube.deleted, [
+    "a/function/f-ready uid-f-ready rv-f-ready",
+    "a/function/f-ready-old uid-f-ready-old rv-f-ready-old",
+  ]);
+  assert.match(down.err(), /functions: every query pod is kept — the Orchestrator was not/);
+});
+
+test("a run that starts during the sweep: the Command and the Function objects are listed before the Workspace objects, so none of its objects is judged by an older list", async () => {
+  const instance: InstanceListing = { serverNow: NOW, workspaces: [], commands: [], functions: [] };
+  const w = world({ a: instance });
+  const list = w.kube.workspaceKube.list;
+  w.kube.workspaceKube.list = async (o) => {
+    const found = await list(o);
+    // The run places its Workspace, and asks for its pods, right after this list.
+    instance.commands = [command("c-new", "ws-new")];
+    instance.functions = [taken("f-new", "ws-new")];
+    return found;
+  };
+  assert.equal(await gc([], w.io), 0);
+  assert.deepEqual(w.kube.deleted, []);
 });
 
 test("a converged ConfigMap goes when nothing holds its Assembly; the current, a held, a kept Workspace's and a young one stay", async () => {

@@ -17,9 +17,12 @@
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
+import { readAnswer } from "./answer-room.ts";
 import type { LaterOutcome } from "./effect.ts";
 import { parseRawKey, type KeyCert } from "@jr2/agent-protocol/key-cert";
+import { readHeadAndBytes } from "@jr2/agent-protocol/head-and-bytes";
 import { isKeyRefusal, pinnedFetch } from "@jr2/agent-protocol/pinned-tls";
+import { isCallDefect } from "../lib/dial.ts";
 
 // --- The request (POST /effects/<id>) ------------------------------------------------------------
 //
@@ -46,11 +49,16 @@ export type WireAuth = z.infer<typeof WireAuthShape>;
 
 /** A Worktree file (a file-body `http`, ADR-0067): the Worktree, relative to the work
  * root, and the file, relative to the Worktree. The Workspace's Effector opens both beneath, with no
- * symlink, and refuses a FIFO and a file with more than one link — output, with nothing sent. */
+ * symlink, and refuses a FIFO and a file with more than one link — output, with nothing sent.
+ *
+ * `sha256` is the sha256 that the author expects, or `null` when the definition names none. It is always on the
+ * wire: a start that lost it is malformed, so a lost value is never "no check". Each string is one to compare: the
+ * Effector settles `refused` for one that is not 64 lowercase hex characters, since an Agent's param can give it. */
 export const FileRefShape = z.strictObject({
   worktree: z.string(),
   path: z.string(),
   contentType: z.string().optional(),
+  sha256: z.string().nullable(),
 });
 export type FileRef = z.infer<typeof FileRefShape>;
 
@@ -80,18 +88,24 @@ const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 export const isEffectHeader = (name: string): boolean =>
   HEADER_NAME.test(name) && !FRAMING_HEADERS.has(name) && !name.startsWith("proxy-");
 
+/** The most bytes of an answer that an `http` or an `mcp` start may ask for: 16 MiB (ADR-0067). The Go side's `MaxHTTPBody`
+ * is the same number. */
+export const MAX_HTTP_BODY_BYTES = 16 << 20;
+
 /** An `http` start; its body may be a Worktree file (ADR-0067), which only a Workspace's Effector
- * serves. */
+ * serves. `query` is the run's query parameters, each key and value as it is: the Effector encodes them, and it
+ * settles `refused` for a key that the url has. `maxBody` is always sent: the place of the Effect sets its default. */
 export const HttpStartShape = z.strictObject({
   kind: z.literal("http"),
   method: HttpMethodShape,
   url: z.array(TextPartShape),
   path: z.array(z.string()).optional(),
+  query: z.record(z.string(), z.string()).optional(),
   headers: z.record(z.string().refine(isEffectHeader), z.array(TextPartShape)).optional(),
   auth: WireAuthShape.optional(),
   body: WireBodyShape.optional(),
   timeoutMs: z.number().int(),
-  maxBody: z.number().int(),
+  maxBody: z.number().int().positive().max(MAX_HTTP_BODY_BYTES),
 });
 export type HttpStartRequest = z.infer<typeof HttpStartShape>;
 
@@ -147,44 +161,190 @@ export const PushStartShape = z.strictObject({
 });
 export type PushStartRequest = z.infer<typeof PushStartShape>;
 
-/** One variable of a credentialed command's env: a secret's value, or (`path`) its file's path. */
-export const EnvRefShape = z.strictObject({ secret: z.string(), path: z.boolean().optional() });
-export type EnvRef = z.infer<typeof EnvRefShape>;
-
 /** The random value of a Command object (ADR-0068): the guest agent's alphabet, 16 to 200
  * characters. The Go side's check is the same rule. */
 export const COMMAND_VALUE_PATTERN = /^[A-Za-z0-9._~+/=-]{16,200}$/;
 
-/**
- * A credentialed `command` start: argv against the pinned commit, with only the env named.
- * `url` is the Repo Slot's Binding url, which the Command pod clones from the cache (ADR-0068).
- * `value` is the random value of the Command object that the Orchestrator wrote for this start
- * (ADR-0068): the guest agent of the Command pod gives it when it connects to the Effector, so the
- * Effector knows that pod, and neither the Sandbox nor another Command pod can answer in its place.
- * The Orchestrator sends it on each start. It is optional on the wire only so that the golden
- * fixture of a command start, which another track keeps, still decodes.
- */
-export const CommandStartShape = z.strictObject({
-  kind: z.literal("command"),
-  command: z.strictObject({
-    repo: RepoRefShape,
-    // The Repo Slot's Binding url: the guest agent of the Command pod clones the Repo by its own
-    // https url, which the pair's `proxy` sends to the cache, as a Sandbox's attach does (ADR-0068).
-    url: z.string(),
-    branch: z.string(),
-    pin: z.string().optional(),
-    argv: z.array(z.string()).min(1),
-    env: z.record(z.string(), EnvRefShape),
-    // The Effector's bound (wire.MaxCommandTail): it holds the tail's bytes while the command runs. 0 keeps no
-    // tail, the author's choice for a command that runs a file of the commit (ADR-0068).
-    tail: z.number().int().min(0).max(65536),
-    // The Command object's random value (ADR-0068): the Effector of a Sandbox's Custodian takes
-    // the guest agent that gives it as the Command pod. The Go side's rule (commandValue).
-    value: z.string().regex(COMMAND_VALUE_PATTERN).optional(),
+// --- A `command` in a Command pod, its start and its output (ADR-0067, ADR-0068) -----------------
+//
+// The Go side is packages/custodian/internal/wire/commandpod.go, and the fixtures are `command.*.json`.
+//
+// What the start names decides what the pod holds. With `clone` it holds a clone of one commit; with `files`,
+// these files in a folder of their own; with neither, nothing. A command with no `clone` starts in an empty
+// folder: that is `worktree: false`, and it is `files` with no `pin`.
+
+/** The most entries of `files`. */
+export const MAX_COMMAND_FILES = 64;
+/** The most bytes of a whole `stdout` that an answer has: what an `output` schema reads. */
+export const MAX_COMMAND_STDOUT_BYTES = 1 << 20;
+/** The most characters of a tail. */
+export const MAX_COMMAND_TAIL = 65_536;
+/** The most parts of one `text` file, and the most bytes of its literal text: the limits of `FillFile`. */
+export const MAX_FILE_PARTS = 1024;
+export const MAX_FILE_TEXT_BYTES = 1 << 20;
+/** The word of a `from` file whose definition names no expected sha256. `sha256` is always on the wire, so that an
+ * expected value that was lost on the way is refused, and is never read as "no check". */
+export const NO_SHA256 = "none";
+
+const SECRET_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,252}$/;
+const SecretNameShape = z.string().regex(SECRET_NAME);
+/** A path with no empty part, `.`, `..` or NUL, relative to a folder. */
+const BeneathShape = z
+  .string()
+  .refine((p) => Buffer.byteLength(p, "utf8") <= 4096 && !p.includes("\0"), "a path is at most 4096 bytes")
+  .refine((p) => p.split("/").every((part) => part !== "" && part !== "." && part !== ".."), "a path is relative");
+/** The `to` of an entry of `files`: its full path goes there. */
+const FileAtShape = z.strictObject({ fileAt: BeneathShape });
+const PlainShape = z.string().refine((text) => !text.includes("\0"), "a text holds no NUL");
+const VariableShape = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+  .refine((name) => !["PATH", "HOME", "TMPDIR"].includes(name), "PATH, HOME and TMPDIR are the Effector's");
+
+/** One entry of `files`. `from`: a file of the Sandbox, which the Effector carries: the Worktree, relative to the work
+ * root (`.` is the work root), and the file beneath it. `text`: the parts, where a secret is a name. */
+export const CommandFileShape = z.union([
+  z.strictObject({
+    to: BeneathShape,
+    from: z.strictObject({ worktree: z.string().min(1), path: BeneathShape }),
+    /** The expected sha256, 64 lowercase hex characters, or `none`. */
+    sha256: z.string().regex(/^(?:[0-9a-f]{64}|none)$/),
   }),
-  timeoutMs: z.number().int(),
+  z.strictObject({
+    to: BeneathShape,
+    text: z
+      .array(z.union([z.strictObject({ text: PlainShape }), z.strictObject({ secret: SecretNameShape })]))
+      .max(MAX_FILE_PARTS)
+      .refine(
+        (parts) => parts.reduce((n, p) => n + ("text" in p ? Buffer.byteLength(p.text) : 0), 0) <= MAX_FILE_TEXT_BYTES,
+        "the literal text of a file is at most 1 MiB",
+      ),
+  }),
+]);
+export type CommandFile = z.infer<typeof CommandFileShape>;
+
+/** The commit that the pod holds: the tip of `branch`, or `pin`. */
+export const CommandCloneShape = z.strictObject({
+  repo: RepoRefShape,
+  /** The Repo Slot's Binding url, which the Command pod clones. */
+  url: z.string().min(1),
+  branch: z.string().min(1),
+  pin: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
 });
-export type CommandStartRequest = z.infer<typeof CommandStartShape>;
+
+export const CommandPodStartShape = z.strictObject({
+  kind: z.literal("command"),
+  command: z
+    .strictObject({
+      /** Each entry is one argument. The first one is a program of the image, never a file of `files`. */
+      argv: z.tuple([PlainShape.min(1)], z.union([PlainShape, FileAtShape])),
+      /** Plain variables. */
+      env: z.record(VariableShape, z.union([PlainShape, FileAtShape])).optional(),
+      /** Variables that hold the value of a secret, or with `path` the path of its file. */
+      secrets: z
+        .record(VariableShape, z.strictObject({ secret: SecretNameShape, path: z.boolean().optional() }))
+        .refine((secrets) => Object.keys(secrets).length > 0, "with no secret, `secrets` is omitted")
+        .optional(),
+      /** A literal. Absent: the program has no stdin. */
+      stdin: z.string().optional(),
+      clone: CommandCloneShape.optional(),
+      files: z.array(CommandFileShape).min(1).max(MAX_COMMAND_FILES).optional(),
+      /** The characters that the answer keeps from the end of each of `stdout` and `stderr`. 0 keeps none, and the
+       * Effector has no stream of the command. */
+      tail: z.number().int().min(0).max(MAX_COMMAND_TAIL),
+      /** Only for a command with an `output` schema: the answer of exit code 0 has the whole `stdout`, up to this many
+       * bytes, in place of its tail. A command that holds a secret never has it. */
+      maxOutput: z.number().int().min(1).max(MAX_COMMAND_STDOUT_BYTES).optional(),
+      /** The random value of the Command object, by which the Effector knows the pod. */
+      value: z.string().regex(COMMAND_VALUE_PATTERN),
+    })
+    .superRefine((c, ctx) => {
+      const refuse = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+      const files = c.files ?? [];
+      const names = new Set(files.map((file) => file.to));
+      const holdsSecret =
+        c.secrets !== undefined || files.some((file) => "text" in file && file.text.some((part) => "secret" in part));
+      if (names.size !== files.length) refuse("files", "two files have one `to`");
+      const named = [...c.argv, ...Object.values(c.env ?? {})].flatMap((v) =>
+        typeof v === "string" ? [] : [v.fileAt],
+      );
+      if (named.some((name) => !names.has(name))) refuse("files", "a `fileAt` names no `to` of `files`");
+      for (const name of Object.keys(c.env ?? {})) {
+        if (c.secrets !== undefined && Object.hasOwn(c.secrets, name)) refuse("env", `${name} is in \`secrets\` too`);
+      }
+      if (c.clone === undefined && c.secrets === undefined && c.files === undefined) {
+        refuse("clone", "a command with no secret, no commit and no file runs in the Sandbox");
+      }
+      if (c.clone !== undefined && c.clone.pin === undefined) {
+        if (c.secrets === undefined) refuse("clone", "only a command with a secret runs on the tip of a branch");
+        if (c.files !== undefined) refuse("clone", "a command with `files` and no `pin` holds no commit");
+      }
+      if (c.clone?.pin !== undefined && files.some((file) => "from" in file && file.sha256 === NO_SHA256)) {
+        refuse("files", "with a `pin`, a `from` file has an expected sha256");
+      }
+      if (holdsSecret && c.maxOutput !== undefined)
+        refuse("maxOutput", "a command that holds a secret has only a tail");
+    }),
+  timeoutMs: z.number().int().positive(),
+});
+export type CommandPodStart = z.infer<typeof CommandPodStartShape>;
+
+const commandRan = {
+  stdout: z.string(),
+  stderr: z.string(),
+  /** The sha256 of each `from` file, as the Effector carried it. */
+  files: z
+    .array(z.strictObject({ to: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }))
+    .max(MAX_COMMAND_FILES)
+    .optional(),
+  /** The Worktree held edits that the command did not see. */
+  dirty: z.boolean().optional(),
+};
+const Failed = z.literal(false);
+
+/**
+ * The output of a `command` in a Command pod. `stdout` and `stderr` are scrubbed, and then cut to the tail.
+ *
+ * - `exited` with `ok: true`: code 0. With `maxOutput`, `stdout` is whole, or `cut` is true, and the Orchestrator then
+ *   gives `invalid`.
+ * - `exited` with a `signal`: jr2 stopped it (`DELETE`), and `code` is there when the program caught the signal.
+ * - `not-started`: the program did not run (no commit, a wrong sha256, a hard link, no such program). The reason is
+ *   jr2's word. The Orchestrator gives it to the Machine as `exited` 127 with the reason in `stderr`, also with
+ *   `tail: 0`.
+ */
+export const CommandPodOutputShape = z.union([
+  z.strictObject({
+    outcome: z.literal("exited"),
+    ok: z.literal(true),
+    code: z.literal(0),
+    cut: z.boolean().optional(),
+    ...commandRan,
+  }),
+  z.strictObject({
+    outcome: z.literal("exited"),
+    ok: Failed,
+    code: z
+      .number()
+      .int()
+      .refine((code) => code !== 0),
+    ...commandRan,
+  }),
+  z.strictObject({
+    outcome: z.literal("exited"),
+    ok: Failed,
+    signal: z.string().min(1),
+    code: z.number().int().optional(),
+    ...commandRan,
+  }),
+  z.strictObject({ outcome: z.literal("timeout"), ok: Failed, ...commandRan }),
+  z.strictObject({ outcome: z.literal("killed"), ok: Failed, signal: z.string().min(1), ...commandRan }),
+  z.strictObject({ outcome: z.literal("not-started"), ok: Failed, reason: z.string() }),
+  z.strictObject({ outcome: z.literal("unknown"), reason: z.string() }),
+]);
+export type CommandPodOutput = z.infer<typeof CommandPodOutputShape>;
 
 /** A string the Effector builds, as parts (the `text` template's wire form). */
 export const TextShape = z.array(TextPartShape);
@@ -276,7 +436,8 @@ export const MCP_SERVER = /^[a-z][a-z0-9-]*$/;
  * name — the Effector reads its url and the name of its secret from `effector.json`, so neither is
  * on the wire — and one request: `call` a tool with its arguments, `read` a resource, or get a
  * `prompt` with its arguments. `timeoutMs` is the author's; absent, the server's `timeout` from
- * `effector.json` applies. `maxBody` bounds the answer's `text` and its `structured` value.
+ * `effector.json` applies. `maxBody` bounds the answer's `text` and its `structured` value, at most
+ * the bound of an http body.
  */
 export const McpStartShape = z.strictObject({
   kind: z.literal("mcp"),
@@ -292,15 +453,15 @@ export const McpStartShape = z.strictObject({
       "an mcp start carries exactly one of call, read, prompt",
     ),
   timeoutMs: z.number().int().positive().optional(),
-  maxBody: z.number().int().positive(),
+  maxBody: z.number().int().positive().max(MAX_HTTP_BODY_BYTES),
 });
 export type McpStartRequest = z.infer<typeof McpStartShape>;
 
-/** Every start: the http kinds, a push, a credentialed command, a dispatch, an mcp request. */
+/** Every start: the http kinds, a push, a command in a Command pod, a dispatch, an mcp request. */
 export const StartRequestShape = z.union([
   HttpStartShape,
   PushStartShape,
-  CommandStartShape,
+  CommandPodStartShape,
   DispatchStartShape,
   McpStartShape,
 ]);
@@ -313,7 +474,8 @@ export const MAX_START_BYTES = 4 << 20;
 // --- The answers ---------------------------------------------------------------------------------
 
 /** The `response` outcome: a status came back. The body is there when it is text, bounded and
- * scrubbed; a body that is not text is its size and content type only. */
+ * scrubbed; a body that is not text is its size and content type only. `sha256` is there for a file body: the
+ * sha256 of the bytes that were sent. */
 export const HttpResponseShape = z.strictObject({
   outcome: z.literal("response"),
   status: z.number().int(),
@@ -322,19 +484,29 @@ export const HttpResponseShape = z.strictObject({
   size: z.number().int().nonnegative(),
   body: z.string().optional(),
   truncated: z.boolean().optional(),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 export type HttpResponse = z.infer<typeof HttpResponseShape>;
 
 /**
- * An `http` Effect's output. Every outcome is output (ADR-0067): `response`; `unreachable` (nothing
- * was sent); `refused` (the Effector refused it and sent nothing — a path segment that is `.`, `..`
- * or empty, a host no Effect placed there names); `unknown` (it may have been sent, and no answer
+ * An `http` Effect's output on the wire. Every outcome is output (ADR-0067): `response`; `unreachable` (nothing
+ * was sent); `refused` (the Effector refused it and sent nothing — a path segment that is empty or has a part `.`
+ * or `..`, a query parameter that the url has, a file body with another sha256 than the expected one, a host no
+ * Effect placed there names); `unknown` (it may have been sent, and no answer
  * came — or jr2 cannot tell, after a restart or a state exit).
  */
 export const HttpOutputShape = z.union([
   HttpResponseShape,
   z.strictObject({ outcome: z.enum(["unreachable", "refused", "unknown"]), reason: z.string() }),
 ]);
+export type HttpWireOutput = z.infer<typeof HttpOutputShape>;
+
+/** The fields of each `http` output that has an answer, with an `output` schema and with none: all but the body. */
+type HttpAnswer = Omit<HttpResponse, "outcome" | "body" | "truncated">;
+
 /**
  * The output of an `http` Effect: what the `onDone` of its state gets as `event.output`. Every
  * outcome is output. A 4xx or 5xx status is output too. Route on `outcome`:
@@ -343,21 +515,29 @@ export const HttpOutputShape = z.union([
  *   `size` tell about the body. `body` is there when the body is text: at most `maxBody` bytes
  *   (`truncated` is `true` when jr2 cut it). A body that is not text gives only its size and
  *   content type. jr2 replaces each value of an Effect secret that the Effector holds, and its
- *   usual encodings, with `[secret:<name>]`, in the body and the headers.
+ *   usual encodings, with `[secret:<name>]`, in the body and the headers. `sha256` is there when
+ *   the call sent a file: the sha256 of the bytes that were sent. With an `output` schema, an
+ *   answer with a status of 200 to 299 has `value`, which the schema gave, and no `body`.
+ * - `invalid`: only with an `output` schema. The status is 200 to 299, but the schema refused the
+ *   body, the body is not JSON, or jr2 cut it. The call went out. The output has the status and the
+ *   headers, and `reason` tells why. It has no `body`.
  * - `unreachable`: the call did not go out, for example because the name did not resolve, or the
  *   connection or TLS failed. `reason` tells why.
  * - `refused`: jr2 or the Effector refused the call, and nothing was sent. For example, a path
- *   segment that is `.`, `..` or empty, or a request that is too large. `reason` tells why.
- * - `unknown`: the call can have gone out, but no answer came, or jr2 cannot tell after a restart.
+ *   segment that is empty or has a part `.` or `..` when it is split at each slash and each
+ *   backslash, or a request that is too large. `reason` tells why.
+ * - `unknown`: the call can have gone out, but no answer came, or the headers of the answer are longer
+ *   than 1 MiB, or jr2 cannot tell after a restart.
  *   `reason` tells why. jr2 does not send it again unless it is marked `idempotent`.
  *
- * The union is open (`LaterOutcome`): give the rest a last arm with no guard.
+ * `passed(output)` is true for a `response` with a status of 200 to 299. The union is open
+ * (`LaterOutcome`): give the rest a last arm with no guard.
+ *
+ * `T` is the type of `value`: what the `output` schema gives. It is `never` with no schema.
  *
  * @example
  * ```ts
- * import { fail, http, jr2Setup, type HttpOutput } from "@jr2/orchestrator";
- *
- * const ok = (output: HttpOutput): boolean => output.outcome === "response" && output.status < 300;
+ * import { fail, http, jr2Setup, passed } from "@jr2/orchestrator";
  *
  * export const machine = jr2Setup({
  *   actors: { health: http({ method: "GET", url: "https://app.example.com/healthz" }), fail: fail() },
@@ -369,7 +549,7 @@ export const HttpOutputShape = z.union([
  *       invoke: {
  *         src: "health",
  *         onDone: [
- *           { guard: ({ event }) => ok(event.output), target: "healthy" },
+ *           { guard: ({ event }) => passed(event.output), target: "healthy" },
  *           { target: "unhealthy" },
  *         ],
  *       },
@@ -385,7 +565,13 @@ export const HttpOutputShape = z.union([
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  */
-export type HttpOutput = z.infer<typeof HttpOutputShape> | LaterOutcome;
+export type HttpOutput<T = never> =
+  | ({ outcome: "response"; body?: string; truncated?: boolean } & HttpAnswer)
+  | ([T] extends [never]
+      ? never
+      : ({ outcome: "response"; value: T } & HttpAnswer) | ({ outcome: "invalid"; reason: string } & HttpAnswer))
+  | { outcome: "unreachable" | "refused" | "unknown"; reason: string }
+  | LaterOutcome;
 
 /**
  * A `push` Effect's output (ADR-0067). `pushed`: the published commit, its source (the Agent's
@@ -425,30 +611,6 @@ export const PushOutputShape = z.union([
 ]);
 /** @internal */
 export type PushWireOutput = z.infer<typeof PushOutputShape>;
-
-/** A credentialed command's output, as the command kind's (ADR-0067), and `dirty` when the
- * Worktree held uncommitted edits it did not see. A stopped command's (`DELETE`, ADR-0067) is
- * `exited` with the signal the stop sent last, and the code when the program caught SIGTERM and
- * exited with one. */
-export const CommandOutputShape = z.union([
-  z.strictObject({
-    outcome: z.literal("exited"),
-    code: z.number().int(),
-    tail: z.string(),
-    dirty: z.boolean().optional(),
-  }),
-  z.strictObject({
-    outcome: z.literal("exited"),
-    signal: z.string(),
-    code: z.number().int().optional(),
-    tail: z.string(),
-    dirty: z.boolean().optional(),
-  }),
-  z.strictObject({ outcome: z.literal("timeout"), tail: z.string(), dirty: z.boolean().optional() }),
-  z.strictObject({ outcome: z.literal("killed"), signal: z.string(), tail: z.string(), dirty: z.boolean().optional() }),
-  z.strictObject({ outcome: z.literal("unknown"), reason: z.string() }),
-]);
-export type CommandWireOutput = z.infer<typeof CommandOutputShape>;
 
 /**
  * A `dispatch` Effect's output on the wire (ADR-0071): its own outcome set. `settled.status` is the
@@ -494,6 +656,7 @@ export const McpOutputShape = z.union([
     reason: z.string(),
   }),
 ]);
+export type McpWireOutput = z.infer<typeof McpOutputShape>;
 
 /** The outcomes that an `mcp` Effect gives besides `returned`. Each one has a `reason` in words. */
 type McpNotReturned =
@@ -502,6 +665,12 @@ type McpNotReturned =
   | { outcome: "input-required"; reason: string }
   | { outcome: "unknown"; reason: string }
   | LaterOutcome;
+/** The text of an answer of an MCP server, as jr2 keeps it with no `output` schema. `structured` is the data of the
+ * answer, when it has some. `truncated` is `true` when jr2 cut the answer at `maxBody`. */
+type McpText = { text: string; structured?: unknown; truncated?: boolean };
+/** The outcome `invalid`: the server answered, and the `output` schema did not accept the answer. `reason` tells why. It is
+ * `never` for an Effect with no `output` schema. */
+type McpInvalid<T> = [T] extends [never] ? never : { outcome: "invalid"; reason: string };
 
 /**
  * The output of an `mcp.call` Effect: what the `onDone` of its state gets as `event.output`. Every
@@ -511,7 +680,10 @@ type McpNotReturned =
  *   and says that it failed. `text` joins the text of the result's content; a part that is not text
  *   is one line that names its type. `structured` is the result's `structuredContent`, when it has
  *   one. `text` and `structured` each have the byte bound of the Effect's `maxBody`: past it, jr2
- *   cuts `text`, drops `structured`, and sets `truncated`.
+ *   cuts `text`, drops `structured`, and sets `truncated`. With an `output` schema, a result that
+ *   is not an error has `value`, which the schema gave, and no `text` and no `structured`.
+ * - `invalid`: only with an `output` schema. The tool ran and gave a result that is not an error,
+ *   but the schema refused it, its text is not JSON, or jr2 cut it. `reason` tells why.
  * - `refused`: the request did not run. The server answered an HTTP 3xx or 4xx status (a 401 or a
  *   403 included) at any step, the handshake too; it refused the handshake; or it answered the
  *   request with the JSON-RPC error `-32700`, `-32600`, `-32601` or `-32602`: a request that it
@@ -530,14 +702,20 @@ type McpNotReturned =
  *   jr2 does not send it again unless it is marked `idempotent`.
  *
  * jr2 replaces each value of an Effect secret that the Effector holds with `[secret:<name>]`, in
- * every string of the output. The union is open ({@link LaterOutcome}): give the rest a last arm
- * with no guard.
+ * every string of the output. `passed(output)` is true for a result that is not an error. The union
+ * is open ({@link LaterOutcome}): give the rest a last arm with no guard.
+ *
+ * `T` is the type of `value`: what the `output` schema gives. It is `never` with no schema.
  *
  * @see docs/concepts/effects.md
  * @see docs/reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md
  */
-export type McpCallOutput =
-  | { outcome: "returned"; isError: boolean; text: string; structured?: unknown; truncated?: boolean }
+export type McpCallOutput<T = never> =
+  | ([T] extends [never]
+      ? { outcome: "returned"; isError: false } & McpText
+      : { outcome: "returned"; isError: false; value: T })
+  | ({ outcome: "returned"; isError: true } & McpText)
+  | McpInvalid<T>
   | McpNotReturned;
 
 /**
@@ -547,38 +725,183 @@ export type McpCallOutput =
  * size. For a prompt, `text` joins the text of the prompt's messages, and `structured` is the
  * `messages` list. Past the bound, `structured` is dropped and `truncated` is set.
  *
+ * With an `output` schema, which only a read takes, `returned` has `value` and no `text` and no
+ * `structured`. An answer that the schema refused, that is not JSON, or that was cut is `invalid`.
+ *
+ * `T` is the type of `value`: what the `output` schema gives. It is `never` with no schema.
+ *
  * @see docs/concepts/effects.md
  */
-export type McpReadOutput =
-  | { outcome: "returned"; text: string; structured?: unknown; truncated?: boolean }
+export type McpReadOutput<T = never> =
+  | ([T] extends [never] ? { outcome: "returned" } & McpText : { outcome: "returned"; value: T })
+  | McpInvalid<T>
   | McpNotReturned;
 
 /** The output of any `mcp` Effect: a call's, a read's or a prompt's. */
-export type McpOutput = McpCallOutput | McpReadOutput;
+export type McpOutput<T = never> = McpCallOutput<T> | McpReadOutput<T>;
 
 /** The replica that holds an Effect, and where to poll it. */
 export const ReplicaShape = z.strictObject({ name: z.string(), address: z.string() });
 export type Replica = z.infer<typeof ReplicaShape>;
 
-/** Every answer of `POST` and `GET /effects/<id>`. */
+/** Every answer of `/effects/<id>`. `dropped` answers `DELETE /effects/<id>/outcome`
+ * alone: the outcome of an http or an mcp Effect is gone. */
 export const EffectStateShape = z.strictObject({
   effect: z.string(),
   replica: ReplicaShape,
-  state: z.enum(["running", "settled", "unknown"]),
-  /** The commit a push or a credentialed command runs against, read when it started: the
+  state: z.enum(["running", "settled", "unknown", "dropped"]),
+  /** The commit a push or a command runs against, read when it started: the
    * Orchestrator writes it to the ledger's intent row. */
   pinned: z.string().optional(),
   /** The run a dispatch started, once the door answered and while its wait runs: the Orchestrator
    * writes it to the ledger's intent row, so the caller names its callee during the wait (ADR-0071). */
   run: z.string().optional(),
   output: z
-    .union([HttpOutputShape, PushOutputShape, CommandOutputShape, DispatchOutputShape, McpOutputShape])
+    .union([HttpOutputShape, PushOutputShape, CommandPodOutputShape, DispatchOutputShape, McpOutputShape])
     .optional(),
 });
 export type EffectState = z.infer<typeof EffectStateShape>;
 
 /** A refusal's body: the reason, and the replica when it names one. */
 export const RefusalShape = z.strictObject({ error: z.string(), replica: ReplicaShape.optional() });
+
+// --- The routes of a pinned Script (ADR-0068, ADR-0090) ------------------------------------------
+//
+// Each program and each file call of a pinned Script runs in one Command pod with no secret, which the
+// Effector of the Workspace drives. The routes are apart from `/effects/<id>`: the function of the
+// Script runs in a script pod, so the Script itself is no Effect of the Effector.
+//
+//   POST   /scripts/<id>            ScriptOpenShape: take the Command pod and check out the commit
+//   GET    /scripts/<id>            ScriptStateShape, a long poll
+//   DELETE /scripts/<id>            the Script ended: kill each program and forget each call
+//   POST   /scripts/<id>/calls/<n>  ScriptCallShape as a head, and bytes; a second one starts nothing
+//   GET    /scripts/<id>/calls/<n>  ScriptCallStateShape as a head, and bytes, a long poll
+//   DELETE /scripts/<id>/calls/<n>  forget the call; a program that still runs is killed first
+//   GET    /scripts/<id>/calls/<n>/stream  what a program writes, while it runs (StreamShape)
+//
+// Each DELETE leaves a mark: a POST that comes after it starts nothing, and its answer is `unknown`. A call that is
+// deleted holds none of the Effector's memory, so delete each one that was read. <n> is the number of the request on
+// the wire of the function's pod (function-wire.ts), which has the same shapes for a program and a file call.
+//
+// <id> names ONE run of the Script, and it opens one time: a POST of an id that ended gives `ended`, also with the value
+// of another Command object. So the first run has the id of the Effect, and each further run of an `idempotent` Script
+// (ADR-0090) has the id of the Effect, a dot and the number of the run: `<effect>.2`, with a Command object of its own.
+//
+// A POST of a call gets 429, a refusal as JSON, above the bounds of one Script: MAX_PROGRAMS_AT_ONCE programs that did
+// not end, and MAX_IN_FLIGHT_BYTES (function-wire.ts). Nothing starts and no number is taken, so send the same POST
+// again later. A program counts for two times its `maxOutput` and a read for its `maxOutput`, with the bytes of the
+// request, until they end; then a call counts for the bytes of its answer, until it is deleted. A call that is alone
+// is never above. An id or a number that the Effector does not hold gets 404 with `unknown`.
+//
+// A HEAD AND BYTES: 4 bytes, the length of the head as an unsigned big-endian number; the head, which is
+// JSON; and raw bytes to the end. The bytes of a program's request are its stdin, and those of a write the
+// content. The bytes of a program's answer are its stdout and then its stderr, and those of a read's answer
+// the content. So a program's output is never base64 and is no part of a JSON text, and the 4 MiB of
+// MAX_START_BYTES stays the bound of each other route.
+//
+// The Go side is packages/custodian/internal/wire/script.go, and the fixtures are `script.*.json`.
+
+/** The clone of a pinned Script in its Command pod, which is `$.cwd` there. packages/custodian/testdata/script-clone.json
+ * holds the two sides equal. */
+export const SCRIPT_CLONE = "/work/checkout";
+/** The path of the routes of a pinned Script, before the id of its run. */
+export const SCRIPTS_PATH = "/scripts/";
+/** The most bytes of a head. */
+export const MAX_SCRIPT_HEAD_BYTES = 1 << 20;
+/** The bound of each of `stdout` and `stderr` of a program, and of a file, when a call states none. */
+export const DEFAULT_PROGRAM_OUTPUT_BYTES = 1 << 20;
+/** The most that one call can raise that bound to. It is also the most bytes of a stdin. */
+export const MAX_PROGRAM_OUTPUT_BYTES = 16 << 20;
+/** How many programs of one Script run at one time. */
+export const MAX_PROGRAMS_AT_ONCE = 8;
+/** The largest number of a call: the most requests of one Script. */
+export const MAX_SCRIPT_CALLS = 10_000;
+/** The most bytes of a path. */
+export const MAX_SCRIPT_PATH_BYTES = 4096;
+
+const noNul = (text: string): boolean => !text.includes("\0");
+const ScriptPathShape = z
+  .string()
+  .min(1)
+  .refine((p) => noNul(p) && Buffer.byteLength(p, "utf8") <= MAX_SCRIPT_PATH_BYTES, "a path is at most 4096 bytes");
+const OutputBoundShape = z.number().int().min(1).max(MAX_PROGRAM_OUTPUT_BYTES);
+const TimeoutShape = z.number().int().positive();
+
+/** The body of `POST /scripts/<id>`: the Repo and the commit as a `command` start names them, and the
+ * random value of the Command object. */
+export const ScriptOpenShape = z.strictObject({
+  repo: RepoRefShape,
+  url: z.string().min(1),
+  pin: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+  value: z.string().regex(COMMAND_VALUE_PATTERN),
+  /** The bound on the wait for the pod and the checkout. */
+  timeoutMs: TimeoutShape,
+});
+export type ScriptOpen = z.infer<typeof ScriptOpenShape>;
+
+/** The state of a pinned Script at its Effector. `ended` and `unknown` have a reason. */
+export const ScriptStateShape = z.strictObject({
+  script: z.string(),
+  state: z.enum(["opening", "ready", "ended", "unknown"]),
+  reason: z.string().optional(),
+});
+export type ScriptState = z.infer<typeof ScriptStateShape>;
+
+/** A program that a Script starts: the request of `$`. `cwd` is relative to the working directory of the
+ * Script, or absolute; absent, it is that directory. `stdin`: the bytes are the stdin. In a Command pod, `cwd` and the
+ * `path` of a file call are in the clone, in the `TMPDIR` of the programs or in `/tmp`, with their links resolved. */
+export const ProgramCallShape = z.strictObject({
+  call: z.literal("program"),
+  argv: z
+    .array(z.string().refine(noNul))
+    .min(1)
+    .refine((argv) => argv[0] !== "", "argv names a program"),
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().refine(noNul)).optional(),
+  cwd: ScriptPathShape.optional(),
+  stdin: z.boolean().optional(),
+  timeoutMs: TimeoutShape,
+  /** The bound of each of `stdout` and `stderr`. */
+  maxOutput: OutputBoundShape,
+});
+export type ProgramCall = z.infer<typeof ProgramCallShape>;
+
+/** A program or a file call of a Script. */
+export const ScriptCallShape = z.discriminatedUnion("call", [
+  ProgramCallShape,
+  z.strictObject({ call: z.literal("read"), path: ScriptPathShape, maxOutput: OutputBoundShape }),
+  z.strictObject({ call: z.literal("write"), path: ScriptPathShape }),
+  z.strictObject({ call: z.literal("exists"), path: ScriptPathShape }),
+]);
+export type ScriptCall = z.infer<typeof ScriptCallShape>;
+
+const CountShape = z.number().int().min(0).max(MAX_PROGRAM_OUTPUT_BYTES);
+/** The bytes after the head are `stdout` bytes of the one and `stderr` bytes of the other. `cut`: one of
+ * the two was longer than the bound, and it has only its first half and its last half of the bound. */
+const written = { stdout: CountShape, stderr: CountShape, cut: z.boolean() };
+
+/** How a program or a file call ended. `not-started`: the program did not start (it is not found, or its
+ * folder is not there). Its reason is jr2's word, so it is apart from what a program wrote, and `$` gives it as
+ * `exited` 127 with the reason in `stderr`. `failed` is a file call that could not be done: the code, such as `ENOENT`, and the words. */
+export const ScriptAnswerShape = z.union([
+  z.strictObject({ call: z.literal("program"), outcome: z.literal("exited"), code: z.number().int(), ...written }),
+  z.strictObject({ call: z.literal("program"), outcome: z.literal("timeout"), ...written }),
+  z.strictObject({ call: z.literal("program"), outcome: z.literal("killed"), signal: z.string(), ...written }),
+  z.strictObject({ call: z.literal("program"), outcome: z.literal("not-started"), reason: z.string() }),
+  z.strictObject({ call: z.literal("read"), size: CountShape }),
+  z.strictObject({ call: z.literal("write") }),
+  z.strictObject({ call: z.literal("exists"), exists: z.boolean() }),
+  z.strictObject({ call: z.literal("failed"), error: z.string(), reason: z.string() }),
+]);
+export type ScriptAnswer = z.infer<typeof ScriptAnswerShape>;
+
+/** The head of the answer of a call's routes. `unknown`: jr2 cannot tell how the call ended, so the Script
+ * ends `unknown`. */
+export const ScriptCallStateShape = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("running") }),
+  z.strictObject({ state: z.literal("settled"), answer: ScriptAnswerShape }),
+  z.strictObject({ state: z.literal("unknown"), reason: z.string() }),
+]);
+export type ScriptCallState = z.infer<typeof ScriptCallStateShape>;
 
 // --- The `mac` check (POST /mac, ADR-0068, ADR-0078) ---------------------------------------------
 //
@@ -701,6 +1024,15 @@ export interface EffectorTransport {
     body: string,
     signal?: AbortSignal,
   ): Promise<RawAnswer>;
+  /** The same for a body and an answer that are bytes: the calls of a pinned Script. */
+  sendBytes(
+    address: string,
+    method: "POST" | "GET" | "DELETE",
+    path: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array<ArrayBuffer>,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; bytes: Uint8Array }>;
 }
 
 /** The request certainly never reached a replica (no address, the connection was refused, the name
@@ -708,8 +1040,33 @@ export interface EffectorTransport {
  * it again starts it at most once. */
 export class EffectorNotSent extends Error {}
 
+/** The Effector started nothing, because the answers that it holds and reads are at their bound (429, ADR-0068). The same
+ * start can go out later. */
+export class EffectorFull extends EffectorNotSent {}
+
 /** The Effector refused the request as malformed (400): a jr2 or config defect, never retried. */
 export class EffectorRefused extends Error {}
+
+/** The client of jr2 threw before it dialed, because a value that jr2 gave it is wrong. Nothing left, and no Effector read
+ * it. It is the same defect as a refusal, so each reader of `EffectorRefused` treats it so: never retried, never "may have
+ * reached its Effector" (ADR-0067). */
+export class EffectorCallDefect extends EffectorRefused {}
+
+/** What the client throws in place of `err` when no Effector read the request, or `err`. */
+export function effectorFault(err: unknown, address: string, what: string): unknown {
+  // A peer that proves another key, or that refuses this side's key, is not the Effector:
+  // nothing it sends is an outcome, and no retry changes the key it is checked with (ADR-0068).
+  if (isKeyRefusal(err)) {
+    return new EffectorForged(
+      `the peer at ${address} did not prove the Effector's key, or refused the placement's key, on ${what}: ${(err as Error).message}`,
+      { cause: err },
+    );
+  }
+  if (isCallDefect(err)) {
+    return new EffectorCallDefect(`jr2 could not make the request ${what}: ${(err as Error).message}`, { cause: err });
+  }
+  return err;
+}
 
 /** An answer that is not the Effector's: a peer that did not prove the Effector's key, or refused
  * the placement's. No retry changes the key it is checked with, so the Effect that gets one settles
@@ -730,14 +1087,71 @@ export interface EffectorPort {
   /** Ask every replica: the state of the one that holds it, or undefined when every replica
    * answered that it holds no such Effect. Rejects when a replica could not answer. */
   find(id: string, signal: AbortSignal): Promise<EffectState | undefined>;
-  /** DELETE: stop a credentialed command whose state exited (ADR-0067), on the replica that holds
+  /** DELETE: stop a command of a Command pod whose state exited (ADR-0067), on the replica that holds
    * it — its state once stopped, or undefined when no replica holds it. Sent once to each replica,
-   * on the mutual TLS like every request. A push and an http Effect have no stop. */
+   * on the mutual TLS like every request. A push, an http and an mcp Effect have no stop. */
   stop(id: string, signal: AbortSignal): Promise<EffectState | undefined>;
+  /** DELETE of `/effects/<id>/outcome`: drop the outcome of an http, an mcp or a dispatch Effect that settled (ADR-0068). True: no
+   * replica holds this id. False: it is in flight, and a replica keeps what it settles to. */
+  drop(id: string, signal: AbortSignal): Promise<boolean>;
+  /** The part of a command's stream at a position, after the long poll, on the replica that holds the command. `offset`
+   * undefined: at the last position that a reader gave. Undefined: the replica does not hold it. */
+  stream(
+    replica: Replica,
+    id: string,
+    offset: number | undefined,
+    signal: AbortSignal,
+  ): Promise<StreamPart | undefined>;
+}
+
+// --- The stream of a program of a Command pod (ADR-0067, ADR-0068) ----------------------------------
+//
+//   GET /effects/<id>/stream?offset=<p>            that of a command, but not of one with `tail: 0`: 404
+//   GET /scripts/<id>/calls/<n>/stream?offset=<p>  that of a program of a pinned Script
+//
+// The answer is a HEAD AND BYTES: StreamShape, and the scrubbed text of stdout and stderr in the order that they came.
+// A position is a count of bytes of that text. An ask says that its reader has each byte before its position; one with no
+// position gets the text from the largest position that a reader gave. The rules are in
+// packages/custodian/internal/wire/stream.go, and the fixtures are `stream.*.json`.
+
+/** The head of an answer of a stream. */
+export const StreamShape = z
+  .strictObject({
+    next: z.number().int().nonnegative(),
+    dropped: z.number().int().nonnegative().optional(),
+    ended: z.boolean(),
+  })
+  .refine(({ next, dropped = 0 }) => dropped <= next, "dropped is a part of the bytes before next");
+
+/** One part of a stream: its text, the position after it, how many bytes before it are lost, and whether it is the last. */
+export type StreamPart = {
+  readonly text: string;
+  readonly next: number;
+  readonly dropped: number;
+  readonly ended: boolean;
+};
+
+/** The path of a stream, beneath the path of its command or of its call. */
+export const streamPath = (of: string, offset: number | undefined): string =>
+  `${of}/stream${offset === undefined ? "" : `?offset=${offset}`}`;
+
+/** The part in the body of an answer to an ask at `offset`. */
+export function streamPartOf(body: Uint8Array, offset: number | undefined): StreamPart {
+  const read = readHeadAndBytes(body, MAX_SCRIPT_HEAD_BYTES);
+  const parsed = "fault" in read ? undefined : StreamShape.safeParse(read.head);
+  if ("fault" in read || parsed?.success !== true) {
+    throw new EffectorMalformed("the Effector's part of a stream is not the wire's shape");
+  }
+  const { next, dropped = 0, ended } = parsed.data;
+  if (offset !== undefined && next !== offset + dropped + read.bytes.length) {
+    throw new EffectorMalformed("the Effector's part of a stream does not go on at the position of the ask");
+  }
+  const text = Buffer.from(read.bytes.buffer, read.bytes.byteOffset, read.bytes.length).toString("utf8");
+  return { text, next, dropped, ended };
 }
 
 /** A transport that proves both keys, or a refusal: no Effector is reached by any other (ADR-0058). */
-function provenTransport(transport: EffectorTransport): EffectorTransport {
+export function provenTransport(transport: EffectorTransport): EffectorTransport {
   if ((transport as { proven?: unknown }).proven !== true) {
     throw new Error("an Effector is reached only over a transport that proves both keys (ADR-0058, ADR-0068)");
   }
@@ -754,20 +1168,13 @@ export function createEffectorClient(opts: { transport: EffectorTransport }): Ef
     id: string,
     body: string,
     signal: AbortSignal,
+    beneath = "",
   ): Promise<RawAnswer> => {
-    const path = `/effects/${encodeURIComponent(id)}`;
+    const path = `/effects/${encodeURIComponent(id)}${beneath}`;
     try {
       return await transport.send(address, method, path, { "content-type": "application/json" }, body, signal);
     } catch (err) {
-      // A peer that proves another key, or that refuses this side's key, is not the Effector:
-      // nothing it sends is an outcome, and no retry changes the key it is checked with (ADR-0068).
-      if (isKeyRefusal(err)) {
-        throw new EffectorForged(
-          `the peer at ${address} did not prove the Effector's key, or refused the placement's key, on ${method} ${path}: ${(err as Error).message}`,
-          { cause: err },
-        );
-      }
-      throw err;
+      throw effectorFault(err, address, `${method} ${path}`);
     }
   };
   const state = (answer: RawAnswer, what: string): EffectState => {
@@ -816,6 +1223,10 @@ export function createEffectorClient(opts: { transport: EffectorTransport }): Ef
           last = new EffectorNotSent(`the Effector replica at ${address} is stopping`);
           continue;
         }
+        if (answer.status === 429) {
+          last = new EffectorFull(refusal(answer));
+          continue;
+        }
         if (answer.status === 400) throw new EffectorRefused(`the Effector refused the request: ${refusal(answer)}`);
         throw new Error(`the Effector answered a start with ${answer.status}: ${refusal(answer)}`);
       }
@@ -837,6 +1248,29 @@ export function createEffectorClient(opts: { transport: EffectorTransport }): Ef
         throw new Error(`the Effector at ${address} answered a stop with ${answer.status}: ${refusal(answer)}`);
       }
       return undefined;
+    },
+    drop: async (id, signal) => {
+      for (const address of await transport.replicas(signal)) {
+        const answer = await exchange(address, "DELETE", id, "", signal, "/outcome");
+        if (answer.status === 404) continue;
+        if (answer.status === 405) return false;
+        if (answer.status === 200 && state(answer, "a drop").state === "dropped") return true;
+        throw new Error(`the Effector at ${address} answered a drop with ${answer.status}: ${refusal(answer)}`);
+      }
+      return true;
+    },
+    stream: async ({ address }, id, offset, signal) => {
+      const path = streamPath(`/effects/${encodeURIComponent(id)}`, offset);
+      const answer = await transport
+        .sendBytes(address, "GET", path, { "content-type": "application/json" }, "", signal)
+        .catch((err: unknown) => {
+          throw effectorFault(err, address, `GET ${path}`);
+        });
+      if (answer.status === 200) return streamPartOf(answer.bytes, offset);
+      if (answer.status === 404) return undefined;
+      const said = `answered GET ${path} with ${answer.status}`;
+      if (answer.status === 400) throw new EffectorRefused(`the Effector ${said}`);
+      throw new Error(`the Effector at ${address} ${said}`);
     },
   };
 }
@@ -865,7 +1299,7 @@ export function neverReached(err: unknown, depth = 0): boolean {
   return neverReached(cause, depth + 1);
 }
 
-function parseJson(body: string): unknown {
+export function parseJson(body: string): unknown {
   try {
     return JSON.parse(body);
   } catch {
@@ -920,6 +1354,7 @@ export function pinnedEffectorTransport(opts: PinnedEffectorOptions): EffectorTr
     pinnedFetch({
       own: opts.own,
       peerKey: () => opts.effectorKey() ?? "",
+      noTicket: true,
       ...(opts.connect ? { connect: opts.connect } : {}),
     });
   const where = (): string => {
@@ -931,43 +1366,62 @@ export function pinnedEffectorTransport(opts: PinnedEffectorOptions): EffectorTr
     }
     return `${address.includes(":") ? `[${address}]` : address}:${EFFECTOR_TLS_PORT}`;
   };
-  return {
-    proven: true,
-    replicas: async () => [where()],
-    send: async (_address, method, path, headers, body, signal) => {
-      const res = await fetchImpl(`https://${where()}${path}`, {
-        method,
-        headers,
-        ...(method === "POST" ? { body } : {}),
-        ...(signal ? { signal } : {}),
-      });
-      const text = await boundedText(res, MAX_EFFECTOR_ANSWER_BYTES);
-      const out: Record<string, string> = {};
-      res.headers.forEach((value, name) => {
-        out[name.toLowerCase()] = value;
-      });
-      return { status: res.status, headers: out, body: text };
-    },
-  };
+  // The address of an answer is never read: each request goes to the one that the status gives now.
+  return transportOver(
+    async () => [where()],
+    (_address, path) => fetchTo(fetchImpl, `https://${where()}${path}`),
+  );
 }
 
-/** The body of a response, read up to `max` bytes. A longer one is not the wire's shape. */
-async function boundedText(res: Response, max: number): Promise<string> {
-  if (res.body === null) return "";
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => undefined);
-      throw new EffectorMalformed(`the Effector's answer is longer than ${max} bytes`);
+type Send = (init: RequestInit) => Promise<Response>;
+const fetchTo =
+  (fetchImpl: typeof globalThis.fetch, url: string): Send =>
+  (init) =>
+    fetchImpl(url, init);
+
+/** The two forms of a request on one way to a replica. */
+function transportOver(
+  replicas: () => Promise<string[]>,
+  to: (address: string, path: string) => Send,
+): EffectorTransport {
+  const request = async (
+    ...[address, method, path, headers, body, signal]: Parameters<EffectorTransport["sendBytes"]>
+  ): Promise<{ res: Response; bytes: Uint8Array }> => {
+    const res = await to(
+      address,
+      path,
+    )({
+      method,
+      headers,
+      ...(method === "POST" ? { body } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    const bytes = await readAnswer(res.body, MAX_EFFECTOR_ANSWER_BYTES, signal ? { signal } : {});
+    if (bytes === undefined) {
+      throw new EffectorMalformed(`the Effector's answer is longer than ${MAX_EFFECTOR_ANSWER_BYTES} bytes`);
     }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
+    return { res, bytes };
+  };
+  return {
+    proven: true,
+    replicas,
+    send: async (...args) => {
+      const { res, bytes } = await request(...args);
+      const headers: Record<string, string> = {};
+      res.headers.forEach((value, name) => {
+        headers[name.toLowerCase()] = value;
+      });
+      return {
+        status: res.status,
+        headers,
+        body: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString(),
+      };
+    },
+    sendBytes: async (...args) => {
+      const { res, bytes } = await request(...args);
+      return { status: res.status, bytes };
+    },
+  };
 }
 
 export type InstanceEffectorOptions = {
@@ -1011,30 +1465,23 @@ export function instanceEffectorTransport(opts: InstanceEffectorOptions): Effect
   const address = `${host}:${port}`;
   const fetchImpl =
     opts.fetch ??
-    pinnedFetch({ own: opts.own, peerKey: opts.effectorKey, ...(opts.connect ? { connect: opts.connect } : {}) });
-  return {
-    proven: true,
-    replicas: async () => [address],
-    send: async (to, method, path, headers, body, signal) => {
+    pinnedFetch({
+      own: opts.own,
+      peerKey: opts.effectorKey,
+      noTicket: true,
+      ...(opts.connect ? { connect: opts.connect } : {}),
+    });
+  return transportOver(
+    async () => [address],
+    (to, path) => {
       if (to !== address) {
         throw Object.assign(new Error(`${to} is not the Instance Effector's address ${address}`), {
           syscall: "connect",
         });
       }
-      const res = await fetchImpl(`https://${address}${path}`, {
-        method,
-        headers,
-        ...(method === "POST" ? { body } : {}),
-        ...(signal ? { signal } : {}),
-      });
-      const text = await boundedText(res, MAX_EFFECTOR_ANSWER_BYTES);
-      const out: Record<string, string> = {};
-      res.headers.forEach((value, name) => {
-        out[name.toLowerCase()] = value;
-      });
-      return { status: res.status, headers: out, body: text };
+      return fetchTo(fetchImpl, `https://${address}${path}`);
     },
-  };
+  );
 }
 
 // --- Where a placement's Effector is, and its client ---------------------------------------------
@@ -1061,18 +1508,16 @@ export type EffectorTarget = {
   missing?: string;
   unknown?: string;
 };
-/** The client of a target, over its mutual TLS. A target with no transport can send nothing: each
- * call rejects, before any connection, with why. */
+/** The mutual TLS of a target. One with no transport can send nothing: each request rejects, before any connection, with
+ * why. */
+export function transportOf(target: EffectorTarget): EffectorTransport {
+  if (target.transport !== undefined) return target.transport;
+  const none = async (): Promise<never> => {
+    throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+  };
+  return { proven: true, replicas: none, send: none, sendBytes: none };
+}
+/** The client of a target, over its mutual TLS. */
 export const effectorClientOf = (target: EffectorTarget): EffectorPort =>
-  createEffectorClient({
-    transport: target.transport ?? {
-      proven: true,
-      replicas: async () => {
-        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
-      },
-      send: async () => {
-        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
-      },
-    },
-  });
+  createEffectorClient({ transport: transportOf(target) });
 export type EffectorPortFactory = (target: EffectorTarget) => EffectorPort;

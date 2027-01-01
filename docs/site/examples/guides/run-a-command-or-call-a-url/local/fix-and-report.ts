@@ -11,10 +11,10 @@ import {
   http,
   isReady,
   jr2Setup,
+  passed,
   secret,
   workspace,
   worktree,
-  type CommandOutput,
   type Workspaced,
 } from "@jr2/orchestrator";
 
@@ -34,8 +34,6 @@ type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
 
 // The Worktree that the coder and the command name.
 const fixTree = (context: BodyInput) => `${context.workspace.repos.app}/fix` as const;
-
-const passed = (output: CommandOutput): boolean => output.outcome === "exited" && output.code === 0;
 
 const body = jr2Setup({
   types: {} as { input: BodyInput; context: BodyInput },
@@ -98,7 +96,7 @@ const body = jr2Setup({
               actions: answer(({ event }) =>
                 passed(event.output)
                   ? "The test passes."
-                  : `The test fails:\n${"tail" in event.output ? event.output.tail : event.output.reason}`,
+                  : `The test fails:\n${"stdout" in event.output ? event.output.stdout + event.output.stderr : event.output.reason}`,
               ),
             },
           },
@@ -110,10 +108,7 @@ const body = jr2Setup({
         src: "report",
         // The Agent gives `summary`. The Machine gives `branch`.
         input: fromPick(finished, ({ context }) => ({ branch: context.branch })),
-        onDone: [
-          { guard: ({ event }) => event.output.outcome === "response" && event.output.status < 300, target: "done" },
-          { target: "notReported" },
-        ],
+        onDone: [{ guard: ({ event }) => passed(event.output), target: "done" }, { target: "notReported" }],
       },
     },
     done: { type: "final" },

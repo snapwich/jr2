@@ -15,7 +15,7 @@ import { answer, fromPick, isAnswer, isPickMapper, paramsOf, seatsOfAnswer } fro
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { loadWarningsOf } from "../../src/turns/vocabulary.ts";
-import { fakeWorkspace, FakeHarnessExec, handles } from "../_effects.ts";
+import { fakeWorkspace, FakeHarnessExec, handles, ran } from "../_effects.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 
 const lint = defineEvent({ name: "lint", input: z.object({ path: z.string() }) });
@@ -122,7 +122,7 @@ test("`answer` on rest's entry: the Agent reads the chain — the build's output
   assert.deepEqual(answered?.answer, {
     kind: "answer",
     value: [
-      { kind: "output", src: "build", output: { outcome: "exited", code: 2, tail: "type error" } },
+      { kind: "output", src: "build", output: ran(2, "type error") },
       { kind: "event", event: { type: "skip", why: "known flake", sender: { party: "gate", id: "review" } } },
     ],
   });
@@ -140,8 +140,8 @@ test("the green path: build then deploy — two outputs in the chain; no `answer
   assert.deepEqual(answered?.answer, {
     kind: "answer",
     value: [
-      { kind: "output", src: "build", output: { outcome: "exited", code: 0, tail: "built" } },
-      { kind: "output", src: "deployer", output: { outcome: "exited", code: 0, tail: "https://p.example/1" } },
+      { kind: "output", src: "build", output: ran(0, "built") },
+      { kind: "output", src: "deployer", output: ran(0, "https://p.example/1") },
     ],
   });
 });

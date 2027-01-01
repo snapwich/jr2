@@ -148,6 +148,8 @@ message ToGuest {
     Remove remove = 23;
     // Opens a call: set the default ACL of ADR-0005 on a folder beneath a root.
     DefaultAcl default_acl = 24;
+    // Opens a call, in a Command pod alone: make a file whose text can hold secrets.
+    FillFile fill_file = 25;
   }
 }
 
@@ -268,11 +270,22 @@ message Spawn {
     }
   }];
   // The folder that the process starts in, absolute.
-  string cwd = 3 [(limit) = {
-    min_bytes: 1
-    max_bytes: 65536
-    kind: TEXT_KIND_ABSOLUTE_PATH
-  }];
+  oneof folder {
+    // This one. The guest agent follows each link of the path.
+    string cwd = 3 [(limit) = {
+      min_bytes: 1
+      max_bytes: 65536
+      kind: TEXT_KIND_ABSOLUTE_PATH
+    }];
+    // This one, and no part of the path is a link. The guest agent opens the folder with openat2(2), and the process
+    // starts in the folder that it opened, so a link that a program puts there later has no effect. A link is ELOOP,
+    // and a kernel with no openat2 is ENOSYS. The peer names a folder in this way after it judged the path.
+    string cwd_no_link = 10 [(limit) = {
+      min_bytes: 1
+      max_bytes: 4096
+      kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+    }];
+  }
   // True: its stdin is a pipe, which Stdin and StdinEnd use. False: its stdin is /dev/null.
   bool stdin = 4;
   // What becomes of the process group when the connection ends.
@@ -865,6 +878,50 @@ message DefaultAcl {
     max_bytes: 4096
     kind: TEXT_KIND_RELATIVE_PATH
   }];
+}
+
+// FillFile makes one new file of `files` of a command: one of the form `{ to, text }`, whose text the author wrote
+// and which can hold secrets (ADR-0068). The text comes in parts, and a secret is a name and never a value. The guest
+// agent reads each value from the pod's secret files, as for `value_of` of a SecretRef, and writes the parts one after
+// the other with nothing between them. The file has the mode 0644, whatever the umask is. The folder of the file is
+// there, and a name that is there, also a link, is EEXIST. A FillFile that fails leaves no file. EINVAL where the pod
+// is not a Command pod, and when the parts hold more than 1 MiB of literal text in all. The answer: Done or Error. No
+// answer says the size or a hash of the file, and no Error holds a value, because each one tells something about a
+// secret.
+// A `from` file of a command needs no request of its own. The Effector reads it from the Sandbox's guest agent with a
+// StreamRead, where ReadOpened gives the count of its hard links, and writes it here with a StreamWrite of the mode
+// 0644. It makes the sha256 of the bytes on the way and compares it before it sends a Spawn.
+message FillFile {
+  // The root of the path: the folder that the guest agent's peer made for the files of the command.
+  string root = 1 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_CLEAN_ABSOLUTE_PATH
+  }];
+  // The file, beneath the root: the `to` of the entry.
+  string path = 2 [(limit) = {
+    min_bytes: 1
+    max_bytes: 4096
+    kind: TEXT_KIND_RELATIVE_PATH
+  }];
+  // The text, in its order. None makes an empty file.
+  repeated FillPart parts = 3 [(limit) = {max_items: 1024}];
+}
+
+// FillPart is one part of the text of a FillFile.
+message FillPart {
+  // What the part is.
+  oneof part {
+    // Literal text of the author.
+    string text = 1 [(limit) = {max_bytes: 1048576}];
+    // The value of the secret of this name, with one newline at its end taken off. A secret that is not there is
+    // ENOENT.
+    string secret = 2 [(limit) = {
+      min_bytes: 1
+      max_bytes: 253
+      kind: TEXT_KIND_SECRET_NAME
+    }];
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------

@@ -1,5 +1,7 @@
-// The Command pods as a credentialed `command` Effect drives them (ADR-0001, ADR-0068): the port that
-// asks for one, the view of its Command object, and what that view tells the Settlement of the Effect.
+// The Command pods as a `command` Effect drives them (ADR-0001, ADR-0068): the port that asks for one, the
+// view of its Command object, and what that view tells the Settlement of the Effect. A `command` with a secret, a
+// `pin` or `files` runs in one. The object, its watch and the verdict are the same for each: whether the pod
+// holds a secret is a fact of the converged ConfigMap, which the Command object does not state.
 // cluster/command-kube.ts is the port on Kubernetes, and cluster/command-object.ts reads the view.
 //
 // The verdict (`commandVerdict`) is what the status tells the Settlement: a pod that could not start
@@ -7,6 +9,8 @@
 // while the command ran (ADR-0067, ADR-0068).
 
 import type { PodView } from "../cluster/workspace-object.ts";
+import type { PlacementRoute } from "../config/held-secrets.ts";
+import type { Waits } from "./effect-waits.ts";
 
 /** The operator's one word for a Command pod (command_types.go). */
 export type CommandPhase = "Pending" | "Running" | "Succeeded" | "Failed" | "Lost" | "Refused";
@@ -23,7 +27,7 @@ export type CommandView = {
   created?: number;
   run?: string;
   effect?: string;
-  spec: { workspace?: string; slot?: string };
+  spec: { workspace?: string; command?: string };
   phase?: CommandPhase;
   message?: string;
   pod?: PodView;
@@ -105,17 +109,42 @@ export function commandVerdict(
   return undefined;
 }
 
+/** Why the pod of a Command object does not run yet, in the words of the operator or of the scheduler, or undefined when
+ * there is nothing to say: it runs, it ended, or no status is there. Above the bound of the Command pods of its Workspace the
+ * operator says so (ADR-0001). */
+export function commandWait(view: CommandView | undefined): string | undefined {
+  if (view === undefined || view.deleting || view.phase !== "Pending" || commandStarted(view)) return undefined;
+  const scheduled = view.pod?.scheduled;
+  if (scheduled?.status === "False") return `no node: ${scheduled.message ?? scheduled.reason ?? "no reason given"}`;
+  return view.message;
+}
+
+/** How often {@link followCommandWait} reads the view: it is in the memory of this process. */
+const WAIT_READ_MS = 500;
+
+/** Tell `waits` why a Command pod does not run yet, until the function that it gives is called. The Effector holds a poll for
+ * many seconds, so the wait for the Effector's word does not tell it. */
+export function followCommandWait(view: () => CommandView | undefined, waits: Waits): () => void {
+  const timer = setInterval(() => waits(commandWait(view())), WAIT_READ_MS);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    waits(undefined);
+  };
+}
+
 /** One ask for a Command pod. */
 export type CommandAsk = {
   /** The name of the Command's Workspace object. */
   workspace: string;
-  /** The Effect's slot in the Assembly. */
+  /** The placement route to the Machine of the Effect, and the Effect's slot there. */
+  route: PlacementRoute;
   slot: string;
   run: string;
   effect: string;
 };
 
-/** The port of the Command pods, as a credentialed `command` Effect drives it (ADR-0068). */
+/** The port of the Command pods, as a `command` Effect with a secret, a `pin` or `files` drives it (ADR-0068). */
 export interface CommandPods {
   /** Write one Command object; answers its name and its random value. */
   create(ask: CommandAsk): Promise<{ name: string; value: string }>;

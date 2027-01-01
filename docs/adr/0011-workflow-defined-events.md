@@ -77,10 +77,10 @@ below), which is why `meta` exists. Generalizing beyond humans also closes a hol
 seam like "a Hook brings an item" is a Pool's `source` Gate ([ADR-0017](0017-pool-over-a-source-port.md)). The cross-run
 inbox is `GET /gates`: the open Gates of every live run that the Caller may answer, oldest first, with a `workflow`
 filter, each entry `{ runId, workflow, gate, path, accepts, acceptsNow, meta, openedAt, hook? }` (`hook` names the Hook
-kinds that the Gate hears, when it hears one) and never the run's `context`
-([ADR-0014](0014-observation-is-open-run-state-is-not.md)). A Gate that takes no event from a Caller, as a Pool's
-`source` Gate that hears only Hooks, is not in it: no person can answer it. `jr2 gates [--workflow]` prints it, and the
-Console's Gate cards read it. A stream of it is a later addition. CLI segment-matching over derived gate ids
+kinds that the Gate hears, when it hears one), with the last read of the Gate's look (below), and never the run's
+`context` ([ADR-0014](0014-observation-is-open-run-state-is-not.md)). A Gate that takes no event from a Caller, as a
+Pool's `source` Gate that hears only Hooks, is not in it: no person can answer it. `jr2 gates [--workflow]` prints it,
+and the Console's Gate cards read it. A stream of it is a later addition. CLI segment-matching over derived gate ids
 (`--gate F-12` resolving an unambiguous segment, git-style like run-id prefixes) is deferred.
 
 **The `answer` scope can name single Gates**, in the form of
@@ -138,10 +138,10 @@ does with it is ADR-0015's.
 ## A Gate hears a Hook, and looks before it waits
 
 A Hook ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)) is a door for one
-outside service. Its delivery is not an event of any Machine: a Gate makes one of it, or ignores it. So a hooked Gate is
-an extension of the Gate, not a second concept. It has the same derived id, accepted set, Sender, Console card and
-`jr2 send` path as any Gate. The Hook checks the delivery and decides nothing; only a Gate's handler or its look makes
-an event for a run.
+outside service. Its delivery is not an event of any Machine: a Gate makes one of it, reads its fact again because of
+it, or ignores it. So a hooked Gate is an extension of the Gate, not a second concept. It has the same derived id,
+accepted set, Sender, Console card and `jr2 send` path as any Gate. The Hook checks the delivery and decides nothing;
+only a Gate's handler or its look makes an event for a run.
 
 - **A Gate slot declares what it hears.** `actors: { review: gate({ meta, delivers, hooks, look, reply }) }`, and the
   state invokes it by its key:
@@ -168,28 +168,53 @@ an event for a run.
   parsed it (below). Its type is the schema's output, so a handler reads only the fields that the schema names. It is
   pure and synchronous, as a guard is: no I/O, no Promise, no clock. It matches the payload against the Gate's `meta`
   (for a review, the PR's url and the pushed commit) and gives one plain event of `delivers`, such as
-  `{ type: "approve", by }`, typed by that list, or `undefined` to ignore the delivery. The Orchestrator parses the
-  event with its def's schema and asks the run whether it takes it from this Gate now, as it does for `jr2 send`
-  (ADR-0013). There are no correlation keys: each delivery calls every open handler of its kind and event key.
+  `{ type: "approve", by }`, typed by that list, `relook()` to make the look read again now (below), or `undefined` to
+  ignore the delivery. The Orchestrator parses the event with its def's schema and asks the run whether it takes it from
+  this Gate now, as it does for `jr2 send` (ADR-0013). There are no correlation keys: each delivery calls every open
+  handler of its kind and event key.
 - **A look reads the fact that the Gate waits for.** `look: { read, input, every?, until }`. `read` is an `http` Effect
-  marked `idempotent: true`, or a promise actor, which a Machine can invoke anyway; `gate()` refuses another Effect
-  ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)). The promise is for
-  the default test tier, which has no Instance Effector, and for a fact inside the Instance. A read of a service outside
-  the Instance is an `http` read, because the Orchestrator makes no call out of the Instance for a run. The read is a
-  child of the Gate in the run's actor system, so an `http` read goes through the run's Instance Effector and its
+  marked `idempotent: true`, a Query
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)), or a promise actor, which
+  a Machine can invoke anyway; `gate()` refuses another Effect
+  ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)). It refuses a Script
+  too, also one marked `idempotent: true`: a Script needs a Workspace, and a look often waits when none is open. The
+  promise is for the default test tier, which has no Instance Effector, and for a fact inside the Instance. A read of a
+  service outside the Instance is an `http` Effect or a Query, because the Orchestrator makes no call out of the
+  Instance for a run: the calls of a Query run in the Instance Effector, and its function runs in a query pod. The read
+  is a child of the Gate in the run's actor system, so an `http` read goes through the run's Instance Effector and its
   ledger, and `jr2 up` places it as it places an Effect slot. The look runs once after the Gate registers: a change
   before the read is in its answer, and a change after the Gate registered reaches the Gate as a delivery. It runs again
-  after each restore, and every `every` (10 minutes by default) while the Gate is open. `until` gives an event of
-  `delivers`, or `undefined` for "not yet". So a delivery that came before the Gate opened, a delivery lost while the
-  Orchestrator was down, and a restart all come to the same read, and the author writes no idiom for them. The run takes
-  a looked event only when it takes it from this Gate now, as for `jr2 send`. A read that fails, an `until` that throws,
-  and an event that the run does not take now are each a line in the Orchestrator's log, and the look reads again at the
-  next `every`: a look never faults the run. A looked event has the Gate as its Sender and no `answeredBy`: the look is
-  the Machine's own read, not a Caller. The per-run feed marks it `looked`, behind the token as a Turn marker is, before
-  the delivery, because a delivery can end the run in its own send. The look stops after the run takes its event, until
-  the Gate opens again, because a look reads a level: a Gate that stays open after its event would get the same event
-  every `every`. So a state that goes back to its own Gate must change the `meta` (a new `sha`), or it loops. A restore
-  opens the Gate again, so a Gate that stayed open after its event looks one more time after a restore.
+  after each restore, and every `every` (10 minutes by default) while the Gate is open. It has one read at a time. A
+  restore does not go on with a read that was in flight: it can be older than a delivery that was lost while the
+  Orchestrator was down. So the look ends it (its row says `aborted`, and the query pod of a Query is deleted), and
+  reads anew. A read also ends with its Gate: a Gate that closes in a read, by an answer, an `after` or the end of the
+  run, ends that read as the exit of a state ends its Effect, and a read that waits for a query pod then starts none.
+  `until` gives an event of `delivers`, or `undefined` for "not yet". So a delivery that came before the Gate opened, a
+  delivery lost while the Orchestrator was down, and a restart all come to the same read, and the author writes no idiom
+  for them. The run takes a looked event only when it takes it from this Gate now, as for `jr2 send`. `jr2 gates` and
+  the Console show the last read of each look: when it ended, why the look read, if it passed or failed, the reason of a
+  failed one, and how many reads in a row failed, so a look whose read always fails is not silent. The Orchestrator
+  holds this in its memory, so it starts again at a restore, which reads at once. A read failed when its promise
+  rejects, or when its output is one for which `passed(output)` is false (ADR-0067): a Query that did not return, or an
+  `http` call that got no status from 200 to 299. `until` still gets each output, so an author can read a 404 as an
+  answer. A read that fails, an `until` that throws, and an event that the run does not take now are each a line in the
+  Orchestrator's log, and the look reads again at the next `every`: a look never faults the run. A looked event has the
+  Gate as its Sender and no `answeredBy`: the look is the Machine's own read, not a Caller. The per-run feed marks it
+  `looked`, behind the token as a Turn marker is, before the delivery, because a delivery can end the run in its own
+  send. The look stops after the run takes its event, until the Gate opens again, because a look reads a level: a Gate
+  that stays open after its event would get the same event every `every`. So a state that goes back to its own Gate must
+  change the `meta` (a new `sha`), or it loops. A restore opens the Gate again, so a Gate that stayed open after its
+  event looks one more time after a restore.
+- **A Hook can make the look read again.** A handler of the Gate gives `relook()`, as a Source's handler gives
+  `reread()` ([ADR-0017](0017-pool-over-a-source-port.md)): the delivery only says "read again", and the read decides. A
+  `relook()` that comes during a read makes the look read once more after that read, so no change is lost. More than one
+  of them make one more read, and a read in a query pod gets no second one beside it. The door's answer names the Gate
+  in `relooked`. The Gate refuses a `relook()`, with the reason, when it has no look that is bound, and when the run
+  took the event of its look, because that look reads no more until the Gate opens again. Prefer it to a short `every`:
+  `every` can then be long, and the answer comes faster than a short `every` gives it. Each read of a look that is a
+  Query starts a pod, which costs a node about 1.3 CPU seconds (measured on kind, ADR-0090). An Instance also bounds how
+  many query pods exist at one time and how many start in one second (ADR-0090). A read above a bound waits, and
+  `jr2 gates` shows that it waits. The wait is not in the Query's timeout and is no failed read.
 - **`look: "none"` for a Gate that hears a command.** A `/retry` comment is an edge, not a level, so there is no fact to
   read. A lost delivery of a command stays lost.
 - **`jr2 up` warns about a hooked Gate with no look and no `after` on its state**, and does not refuse: a delivery lost
@@ -200,14 +225,14 @@ an event for a run.
   with the reason as its message.
 - **`reply` gives the text that the person who acted reads**, for a kind whose answer a person reads (`slack`,
   `discord`; not `github`, and not a Slack event). `reply(outcome, { meta, caller })` is pure and synchronous, as a
-  handler is. `outcome` is that Gate's own: `delivered` with the event, or `refused` with the reason. It gives plain
-  text or `undefined`, never a service's JSON, and the kind escapes the text and puts it in its envelope (below). It
-  runs after the run answers, because only then is `refused` known, so the text is not in the handler's return. A Gate
-  whose handler gave `undefined` was not a target, and its `reply` does not run: a click on one message does not make
-  the other open Gates of that key speak. A throw gives no text, and the hook log keeps the error. Only the person who
-  acted sees the text. A message that everyone sees is a change of shared state, so it is an Effect of the Machine. So
-  is the reply after the work: a plain `http` Effect with a bot token, such as Slack's `chat.postMessage`, never the
-  delivery's `response_url`, which takes 5 posts in 30 minutes.
+  handler is. `outcome` is that Gate's own: `delivered` with the event, `refused` with the reason, or `relooked`. It
+  gives plain text or `undefined`, never a service's JSON, and the kind escapes the text and puts it in its envelope
+  (below). It runs after the run answers, because only then is `refused` known, so the text is not in the handler's
+  return. A Gate whose handler gave `undefined` was not a target, and its `reply` does not run: a click on one message
+  does not make the other open Gates of that key speak. A throw gives no text, and the hook log keeps the error. Only
+  the person who acted sees the text. A message that everyone sees is a change of shared state, so it is an Effect of
+  the Machine. So is the reply after the work: a plain `http` Effect with a bot token, such as Slack's
+  `chat.postMessage`, never the delivery's `response_url`, which takes 5 posts in 30 minutes.
 - **A packaged Machine writes its handlers and leaves its look Open.** A forge's payload is public, so a package writes
   the handlers for each forge that it supports, and handlers are never Open. It imports the kinds that it hears, so
   their payload types are in scope where it is compiled. A look needs a url and a token, so a package leaves
@@ -260,16 +285,17 @@ an event for a run.
   them ([ADR-0017](0017-pool-over-a-source-port.md)). So a Hook answers a Gate of a run, or brings items to a Source. It
   never starts a run, and it never names one.
 - **The answer is the outcome.** 200 with
-  `{ delivery, seen, delivered: [{ run, workflow, gate, event }], refused: [{ run, gate, event?, reason }], ignored, sources, payloadRefused? }`:
-  `ignored` counts the open Gates whose handler gave nothing, and `sources` holds each Source's verdict (ADR-0017). A
-  delivery that reached nothing gets 200 with `delivered: []`. After the verifier, the fan-out always runs first. Then
-  the answer is 429 when every Source's verdict is `hold-full`, and 503 only in two cases: a standing Pool that hears
-  this kind and event key has no live run and is not paused, or the delivery followed a standing Pool's hand-overs to
-  the new run's Source 3 times and the Pool handed its run over again (ADR-0017). In the second case the Pool can have a
-  live run: the delivery stops following it, so that it cannot follow without end. Neither 503 claims the delivery's id,
-  so the service's send again is heard. The 503s that come before the verifier are in the door's rule above. So a Pool
-  in back-off does not stop the review Gates of other runs. This is the answer of a kind whose answer no person reads: a
-  forge, or a Slack event, which keeps its 429 and 503 so that Slack sends it again.
+  `{ delivery, seen, delivered: [{ run, workflow, gate, event }], relooked?: [{ run, workflow, gate }], refused: [{ run, gate, event?, reason }], ignored, sources, payloadRefused? }`:
+  `relooked` names the open Gates whose look reads again because of the delivery, `ignored` counts the open Gates whose
+  handler gave nothing, and `sources` holds each Source's verdict (ADR-0017). A delivery that reached nothing gets 200
+  with `delivered: []`. After the verifier, the fan-out always runs first. Then the answer is 429 when every Source's
+  verdict is `hold-full`, and 503 only in two cases: a standing Pool that hears this kind and event key has no live run
+  and is not paused, or the delivery followed a standing Pool's hand-overs to the new run's Source 3 times and the Pool
+  handed its run over again (ADR-0017). In the second case the Pool can have a live run: the delivery stops following
+  it, so that it cannot follow without end. Neither 503 claims the delivery's id, so the service's send again is heard.
+  The 503s that come before the verifier are in the door's rule above. So a Pool in back-off does not stop the review
+  Gates of other runs. This is the answer of a kind whose answer no person reads: a forge, or a Slack event, which keeps
+  its 429 and 503 so that Slack sends it again.
 - **A person reads the answer to a chat command or click.** For a Slack command or click and a Discord interaction, the
   kind's envelope takes the place of the outcome, and the hook log keeps the outcome. The text joins the `reply` of
   every target: Sources first (what the act brought), then Gates (what the act answered), and in each by Workflow name,
@@ -344,7 +370,8 @@ Tests mock by `machine.provide()` at the layer under test.
   third party of Sender, outside the position rule of ADR-0015.
 - **A Lookout**: a delivery only wakes an Effect slot, which reads the fact with an idempotent read and settles on it,
   so the payload never decides. Rejected as the only form: it is the soundest, and the hardest to write. Each wait needs
-  a read and a schema, and a service with nothing to read needs a second form. Its read is the Gate's `look`.
+  a read and a schema, and a service with nothing to read needs a second form. Its read is the Gate's `look`, and a
+  handler that gives `relook()` is its wake.
 - **Payloads typed only**: a kind gives a TypeScript type for each event key, and the door parses nothing. Rejected: the
   type then promises what nothing checks, and a fault in it shows in the handler of every Workflow, as a `hook-refused`
   mark far from its cause, instead of at the kind.

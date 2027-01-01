@@ -1,0 +1,18 @@
+{
+  "kind": "command",
+  "command": {
+    "argv": ["npm", "test"],
+    "tail": 4096,
+    "clone": {
+      "repo": {
+        "gitDir": "app/default/.git",
+        "worktree": "app/jr2-run-1"
+      },
+      "url": "https://github.com/ourorg/app.git",
+      "branch": "jr2/run-1",
+      "pin": "3f1c2b7a9d4e4f60a1b2c3d4e5f6071829304a5b"
+    },
+    "value": "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0"
+  },
+  "timeoutMs": 0
+}

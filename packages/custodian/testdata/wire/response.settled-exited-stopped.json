@@ -7,7 +7,9 @@
   "state": "settled",
   "output": {
     "outcome": "exited",
+    "ok": false,
     "signal": "SIGKILL",
-    "tail": "Applying...\n"
+    "stdout": "Applying...\n",
+    "stderr": ""
   }
 }

@@ -20,9 +20,15 @@ as another, whatever it writes.
 
 - **The boundary.** A credential that lets a request act for an Agent lives only where no Workspace code runs.
   **Workspace code** is each process whose program or input comes from `/work`: the Working tools, tests, builds, git
-  (its hooks, its filters, fsmonitor, textconv and each repository-local config), a `command` Effect, a stdio MCP
-  server, and each container that a Docker daemon of the Sandbox starts for them. All of it runs in the Sandbox, or in a
-  Command pod ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
+  (its hooks, its filters, fsmonitor, textconv and each repository-local config), a `command` Effect, each program that
+  a Script starts, a stdio MCP server, and each container that a Docker daemon of the Sandbox starts for them. All of it
+  runs in the Sandbox, or in a Command pod
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
+- **The function of a Script or of a Query is not Workspace code, and each program that a Script starts is.** The
+  function is the author's code, from the Assembly, and it runs in a script pod or a query pod
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). A Script reads what a
+  program printed and what a file holds, as the Harness does: that is the Sandbox's word, and it does not make the
+  function Workspace code. No credential that acts for an Agent is in a script pod or a query pod.
 - **The Harness is not in the Sandbox.** It is a container of the Sandbox's Custodian, which is a pod of its own
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). One
   Harness serves every workspace-ful Agent below the `workspace()`. A Menu-only Agent has no Sandbox, and it runs on the
@@ -41,7 +47,7 @@ as another, whatever it writes.
     ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md), ADR-0075,
     [ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)), because a smudge filter or a textconv in the
     shared `.git/config` runs in git's process;
-  - each `command` Effect that names no secret;
+  - each `command` Effect with no secret, no `pin` and no `files`;
   - each stdio MCP server of an Agent
     ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)).
 

@@ -338,3 +338,17 @@ test("dropProofs takes off each Proof and each label of a RuntimeClass that is n
   late.node = undefined;
   assert.equal(await dropProofs(late, { node: "n1", kept: [] }), "gone");
 });
+
+test("the Proof of a query pod goes with query_pod alone, and no other Proof does (ADR-0089)", async () => {
+  const query = { ...p("kernel", "own"), requirement: "query", level: "full", runtimeClass: "query_pod" } as const;
+  const k = fake();
+  await writeProofs(k as never, change({ proven: [query] }), {});
+  assert.equal(k.node!.metadata.labels["query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod"], "full");
+  for (const wrong of [
+    { ...query, runtimeClass: KATA },
+    { ...query, runtimeClass: "no_runtime_class" },
+    p("fence", "full", "query_pod"),
+  ]) {
+    await assert.rejects(writeProofs(k as never, change({ proven: [wrong] }), {}), /is no Proof for/);
+  }
+});

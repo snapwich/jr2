@@ -1,6 +1,7 @@
 package httpkind
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -216,12 +217,14 @@ func TestAPathSegmentIsEncodedAndADotSegmentIsRefusedWithNoSend(t *testing.T) {
 	defer srv.Close()
 	r := runner(t, srv)
 	req := request(srv.URL + "/base/")
-	req.Path = []string{"a/b?c", "d e", "%2e%2e"}
+	req.Path = []string{"a/b?c", "d e", "%2e%2e", "...", "a..b/.c"}
 	out := r.Run(context.Background(), req)
-	if out.Outcome != wire.OutcomeResponse || *out.Response.Body != "/base/a%2Fb%3Fc/d%20e/%252e%252e" {
+	if out.Outcome != wire.OutcomeResponse || *out.Response.Body != "/base/a%2Fb%3Fc/d%20e/%252e%252e/.../a..b%2F.c" {
 		t.Fatalf("got %+v %q", out, *out.Response.Body)
 	}
-	for _, bad := range []string{"", ".", ".."} {
+	// A proxy that decodes `..%2F` would leave the definition's url with the Effect's secret, so a part
+	// `.` or `..` between `/` or `\` is refused too.
+	for _, bad := range []string{"", ".", "..", "../../admin", "a/../b", "a/..", "./a", `..\admin`, `a\.\b`, `a/..\b`} {
 		req := request(srv.URL)
 		req.Path = []string{"ok", bad}
 		before := sends.Load()
@@ -232,6 +235,13 @@ func TestAPathSegmentIsEncodedAndADotSegmentIsRefusedWithNoSend(t *testing.T) {
 		if sends.Load() != before {
 			t.Fatalf("segment %q was sent", bad)
 		}
+	}
+	// The settled row keeps a reason for the life of the run, so the reason does not repeat a long segment.
+	req = request(srv.URL)
+	req.Path = []string{"../" + strings.Repeat("a", 3<<20)}
+	out = r.Run(context.Background(), req)
+	if out.Outcome != wire.OutcomeRefused || len(out.Reason) > 1024 || !strings.Contains(out.Reason, `path segment 0 is "../aaa`) {
+		t.Fatalf("a long segment: got %s with a reason of %d bytes", out.Outcome, len(out.Reason))
 	}
 }
 
@@ -412,5 +422,169 @@ func TestTheDialGuardRefusesALoopbackTarget(t *testing.T) {
 	out := r.Run(t.Context(), request(srv.URL+"/x"))
 	if out.Outcome != wire.OutcomeUnreachable || !strings.Contains(out.Reason, "dial guard") || hits.Load() != 0 {
 		t.Fatalf("got %+v; the server saw %d requests", out, hits.Load())
+	}
+}
+
+// Query parameters (ADR-0067): each key and each value is percent-encoded and follows the definition's
+// own query. A key that the definition's url has is refused, in each spelling of it, with nothing sent.
+func TestAQueryParameterIsEncodedAndAKeyOfTheDefinitionIsRefused(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		_, _ = io.WriteString(w, r.RequestURI)
+	}))
+	defer srv.Close()
+	r := runner(t, srv)
+	cases := []struct {
+		url   string
+		path  []string
+		query map[string]string
+		want  string
+	}{
+		{"/s", nil, map[string]string{"q": "a b&c=d#e+f/é", "k&=": ""}, "/s?k%26%3D=&q=a%20b%26c%3Dd%23e%2Bf%2F%C3%A9"},
+		{"/s?v=1", []string{"x"}, map[string]string{"q": "%26"}, "/s/x?v=1&q=%2526"},
+		{"/s?v=1", nil, map[string]string{}, "/s?v=1"},
+		{"", nil, map[string]string{"V": "\r\nHost: x"}, "/?V=%0D%0AHost%3A%20x"},
+	}
+	for _, c := range cases {
+		req := request(srv.URL + c.url)
+		req.Path, req.Query = c.path, c.query
+		if out := r.Run(t.Context(), req); out.Outcome != wire.OutcomeResponse || *out.Response.Body != c.want {
+			t.Errorf("%q with %q: got %+v, want %q", c.url, c.query, out, c.want)
+		}
+	}
+	before := sends.Load()
+	for _, defined := range []string{"?role=user", "?a=1&role", "?a=1;role=user", "?%72ole=user", "?role=%zz"} {
+		req := request(srv.URL + "/s" + defined)
+		req.Query = map[string]string{"role": "admin"}
+		out := r.Run(t.Context(), req)
+		if out.Outcome != wire.OutcomeRefused || !strings.Contains(out.Reason, `"role"`) ||
+			!strings.Contains(out.Reason, "nothing was sent") {
+			t.Errorf("%s: got %+v", defined, out)
+		}
+	}
+	if sends.Load() != before {
+		t.Fatal("a refused query parameter was sent")
+	}
+}
+
+// The caller can raise the bound of the body to 16 MiB (ADR-0067). A body of that size comes back whole.
+func TestABodyOfTheLargestBoundComesBackWhole(t *testing.T) {
+	line := "a line of text\n"
+	whole := strings.Repeat(line, wire.MaxHTTPBody/len(line)+1)[:wire.MaxHTTPBody]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, whole)
+	}))
+	defer srv.Close()
+	req := request(srv.URL)
+	req.MaxBody, req.TimeoutMs = wire.MaxHTTPBody, 60000
+	if err := req.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out := runner(t, srv).Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeResponse || out.Response.Truncated || *out.Response.Body != whole {
+		t.Fatalf("got %s, %d bytes", out.Outcome, len(*out.Response.Body))
+	}
+}
+
+// The Orchestrator reads at most 64 MiB of an answer. A body whose JSON is much longer than its bytes is
+// cut before that, so the status and the headers of a call that went out always come back.
+func TestABodyThatGrowsInJSONIsCutAndKeepsItsStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write(make([]byte, wire.MaxHTTPBody))
+	}))
+	defer srv.Close()
+	req := request(srv.URL)
+	req.MaxBody, req.TimeoutMs = wire.MaxHTTPBody, 60000
+	out := runner(t, srv).Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeResponse || out.Response.Status != 429 || out.Response.Headers["retry-after"] != "7" ||
+		!out.Response.Truncated || out.Response.Size != wire.MaxHTTPBody {
+		t.Fatalf("got %s, %d", out.Outcome, out.Response.Status)
+	}
+	raw, err := wire.Encode(out)
+	if err != nil || len(raw) > 50<<20 || len(raw) < 40<<20 {
+		t.Fatalf("the answer is %d bytes of JSON (%v)", len(raw), err)
+	}
+}
+
+// fits counts what the encoder writes: for each kind of character, the JSON of what fits is the bound.
+func TestFitsCountsTheJSONOfEachCharacter(t *testing.T) {
+	for _, c := range []string{"a", "é", "\u20ac", "\U0001f600", `"`, `\`, "\n", "\t", "\b", "\f", "\r", "\x01", "\x7f", "\u2028", "<", "&"} {
+		raw, err := wire.Encode(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := len(raw) - 2
+		if fits(c+c, 2*cost) != 2*len(c) || fits(c+c, 2*cost-1) != len(c) {
+			t.Errorf("%q takes %d bytes of JSON, and fits counts another number", c, cost)
+		}
+	}
+}
+
+// The encoder writes `<`, `>` and `&` of an output as they are, which fits counts: written as \u003c, 16 MiB of them
+// are an answer of 96 MiB that the Orchestrator does not read, and the status is lost.
+func TestTheLargestBodyOfHTMLIsAnAnswerThatTheOrchestratorReads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(bytes.Repeat([]byte("<&>\n"), wire.MaxHTTPBody/4))
+	}))
+	defer srv.Close()
+	req := request(srv.URL)
+	req.MaxBody = wire.MaxHTTPBody
+	out := runner(t, srv).Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeResponse || out.Response.Truncated {
+		t.Fatalf("got %s, truncated", out.Outcome)
+	}
+	raw, err := wire.Encode(wire.EffectState{Output: &out})
+	if err != nil || len(raw) > maxEncodedBody {
+		t.Fatalf("the answer is %d bytes of JSON (%v)", len(raw), err)
+	}
+}
+
+// The headers of an answer have a bound too (ADR-0067): with headers near it and the body that takes the most JSON, the
+// Orchestrator still reads the answer. Headers above it are `unknown`, which is output: the request went out.
+func TestTheHeadersOfAnAnswerAreBoundedSoTheOrchestratorReadsIt(t *testing.T) {
+	const orchestratorReads = 64 << 20 // MAX_EFFECTOR_ANSWER_BYTES in effector-wire.ts
+	answer := func(headerBytes int) wire.Output {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// An invalid byte is six characters of JSON, and the content type is in the answer two times.
+			w.Header().Set("Content-Type", `text/plain; a="`+strings.Repeat("\xff", headerBytes)+`"`)
+			_, _ = w.Write(make([]byte, wire.MaxHTTPBody))
+		}))
+		defer srv.Close()
+		req := request(srv.URL)
+		req.MaxBody, req.TimeoutMs = wire.MaxHTTPBody, 60000
+		out := runner(t, srv).Run(t.Context(), req)
+		raw, err := wire.Encode(wire.EffectState{Output: &out})
+		if err != nil || len(raw) >= orchestratorReads {
+			t.Errorf("%d bytes of headers: the answer is %d bytes of JSON (%v)", headerBytes, len(raw), err)
+		}
+		return out
+	}
+	if out := answer(1<<20 - 1024); out.Outcome != wire.OutcomeResponse || out.Response.Status != 200 || out.Response.Body == nil {
+		t.Errorf("headers below the bound: got %s", out.Outcome)
+	}
+	if out := answer(9 << 20); out.Outcome != wire.OutcomeUnknown {
+		t.Errorf("headers above the bound: got %s", out.Outcome)
+	}
+}
+
+// An answer that stops in its body keeps its status, its headers and what came, marked as cut.
+func TestAnAnswerThatStopsInItsBodyKeepsItsStatusAndItsHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, "the start")
+	}))
+	defer srv.Close()
+	out := runner(t, srv).Run(t.Context(), request(srv.URL))
+	if out.Outcome != wire.OutcomeResponse || out.Response.Status != 409 || out.Response.Headers["content-length"] != "100" ||
+		!out.Response.Truncated || *out.Response.Body != "the start" {
+		t.Fatalf("got %+v", out.Response)
 	}
 }

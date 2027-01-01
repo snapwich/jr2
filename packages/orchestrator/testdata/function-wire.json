@@ -1,0 +1,1509 @@
+{
+  "about": "The examples of the wire between the Orchestrator and the pod of a function (ADR-0058, ADR-0090). packages/orchestrator/src/effects/function-wire.ts is its definition, and it states each rule. `cases`: one frame, `to` the end that reads it, its `head`, its `body` as text, and its `verdict`. `by` is the check that refuses it: `shape`, a zod shape of the definition; `tree`, the check that an author's value is a plain tree; `frame`, the reader of the frames. `raw`: the first bytes of a frame, as hex. `sessions`: an exchange on one connection. The number of a request in `answer` can come in each order. `ends` is the end that closes the connection because of the last step, and `counts` is the `reason` of `jr2_function_refusals` (ADR-0087).",
+  "cases": [
+    {
+      "name": "the start of a Script",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-1",
+        "kind": "script",
+        "address": {
+          "file": "workflows/release.ts",
+          "path": [
+            {
+              "actor": "verify"
+            }
+          ]
+        },
+        "assembly": "0123456789ab",
+        "cwd": "/work/app/release"
+      },
+      "verdict": "accept",
+      "body": "{\"sha\":\"3f1c\",\"version\":\"1.2.0\"}"
+    },
+    {
+      "name": "the start of the Query of a look in the worker of a Pool",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-2",
+        "kind": "query",
+        "address": {
+          "file": "workflows/triage.ts",
+          "path": [
+            "worker",
+            {
+              "actor": "ci"
+            },
+            "look"
+          ]
+        },
+        "assembly": "0123456789ab"
+      },
+      "verdict": "accept",
+      "body": "{\"pr\":7}"
+    },
+    {
+      "name": "the start of a function that a Machine lends to a Chart",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-3",
+        "kind": "query",
+        "address": {
+          "file": "workflows/plan.ts",
+          "path": [
+            {
+              "effect": "status"
+            }
+          ]
+        },
+        "assembly": "0123456789ab"
+      },
+      "verdict": "accept",
+      "body": "{}"
+    },
+    {
+      "name": "an attach",
+      "to": "pod",
+      "head": {
+        "frame": "attach",
+        "function": "7f0c-1"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a part of the tree",
+      "to": "pod",
+      "head": {
+        "frame": "tree"
+      },
+      "verdict": "accept",
+      "body": "(the bytes of a ustar archive)"
+    },
+    {
+      "name": "the end of the tree",
+      "to": "pod",
+      "head": {
+        "frame": "tree-end"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the answer of a program",
+      "to": "pod",
+      "head": {
+        "frame": "answer",
+        "request": 1,
+        "answer": {
+          "call": "program",
+          "outcome": "exited",
+          "code": 0,
+          "stdout": 3,
+          "stderr": 4,
+          "cut": false
+        }
+      },
+      "verdict": "accept",
+      "body": "ok\nwarn"
+    },
+    {
+      "name": "the answer of a program that did not start",
+      "to": "pod",
+      "head": {
+        "frame": "answer",
+        "request": 1,
+        "answer": {
+          "call": "program",
+          "outcome": "not-started",
+          "reason": "could not start npm: ENOENT"
+        }
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the answer of a read that failed",
+      "to": "pod",
+      "head": {
+        "frame": "answer",
+        "request": 2,
+        "answer": {
+          "call": "failed",
+          "error": "ENOENT",
+          "reason": "open a.txt: no such file or directory"
+        }
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the answer of a call of a Query",
+      "to": "pod",
+      "head": {
+        "frame": "answer",
+        "request": 1,
+        "answer": {
+          "call": "effect"
+        }
+      },
+      "verdict": "accept",
+      "body": "{\"outcome\":\"response\",\"status\":200,\"headers\":{},\"contentType\":\"application/json\",\"size\":2,\"body\":\"{}\"}"
+    },
+    {
+      "name": "a call that the Orchestrator refused",
+      "to": "pod",
+      "head": {
+        "frame": "refused",
+        "request": 3,
+        "reason": "runs: page: expected number, received string"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the end",
+      "to": "pod",
+      "head": {
+        "frame": "end"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the pod asks for the tree",
+      "to": "orchestrator",
+      "head": {
+        "frame": "want-tree"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the script pod runs its most functions",
+      "to": "orchestrator",
+      "head": {
+        "frame": "place",
+        "has": false
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the function started",
+      "to": "orchestrator",
+      "head": {
+        "frame": "started"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "the pod does not hold the function",
+      "to": "orchestrator",
+      "head": {
+        "frame": "gone"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a program with a stdin",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576,
+          "env": {
+            "CI": "1"
+          },
+          "cwd": "packages/a",
+          "stdin": true
+        }
+      },
+      "verdict": "accept",
+      "body": "the stdin"
+    },
+    {
+      "name": "a read",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 2,
+        "ask": {
+          "call": "read",
+          "path": "package.json",
+          "maxOutput": 1048576
+        }
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a write",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 3,
+        "ask": {
+          "call": "write",
+          "path": "/tmp/notes.md"
+        }
+      },
+      "verdict": "accept",
+      "body": "# Notes\n"
+    },
+    {
+      "name": "a question if a file exists",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 4,
+        "ask": {
+          "call": "exists",
+          "path": "pnpm-lock.yaml"
+        }
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a call of a Query",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "effect",
+          "name": "runs"
+        }
+      },
+      "verdict": "accept",
+      "body": "{\"sha\":\"3f1c\",\"page\":1}"
+    },
+    {
+      "name": "a call of a Query with no input",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "effect",
+          "name": "runs"
+        }
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a line of the feed",
+      "to": "orchestrator",
+      "head": {
+        "frame": "feed",
+        "text": "12 of 30 packages"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a returned value",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "returned"
+      },
+      "verdict": "accept",
+      "body": "{\"verdict\":\"green\"}"
+    },
+    {
+      "name": "a function that threw",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "threw",
+        "message": "3f1c has version 1.1.0, not 1.2.0"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a value with no JSON form",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "invalid",
+        "message": "the value holds a cycle"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "an address with no function",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "no-function",
+        "message": "workflows/release.ts: cannot find module ../jr2.config.ts"
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a workflow file outside `workflows/`",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-1",
+        "kind": "script",
+        "address": {
+          "file": "workflows/../jr2.config.ts",
+          "path": [
+            {
+              "actor": "a"
+            }
+          ]
+        },
+        "assembly": "0123456789ab",
+        "cwd": "/work/app/release"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "an address with no step",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-1",
+        "kind": "script",
+        "address": {
+          "file": "workflows/a.ts",
+          "path": []
+        },
+        "assembly": "0123456789ab",
+        "cwd": "/work/app/release"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a start that tells the pod its run",
+      "to": "pod",
+      "head": {
+        "frame": "start",
+        "function": "7f0c-1",
+        "kind": "script",
+        "address": {
+          "file": "workflows/release.ts",
+          "path": [
+            {
+              "actor": "verify"
+            }
+          ]
+        },
+        "assembly": "0123456789ab",
+        "cwd": "/work/app/release",
+        "run": "r-1"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a frame of no kind",
+      "to": "orchestrator",
+      "head": {
+        "frame": "exec"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a request with an url",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "effect",
+          "name": "runs",
+          "url": "https://example.com"
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a request that names a run",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576
+        },
+        "run": "r-2"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a request that names a Workspace",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576,
+          "workspace": "ws-other"
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a program whose env names a secret",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576,
+          "env": {
+            "TOKEN": {
+              "secret": "npm-token"
+            }
+          }
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a program with no argv",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": [],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a program with a bound above 16 MiB",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 16777217
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a request with the number 0",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 0,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a request with a number that is no integer",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1.5,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a line of the feed with an escape sequence",
+      "to": "orchestrator",
+      "head": {
+        "frame": "feed",
+        "text": "\u001b[31mred"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a line of the feed with a newline",
+      "to": "orchestrator",
+      "head": {
+        "frame": "feed",
+        "text": "one\ntwo"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a line of the feed with a character that turns the direction of the text",
+      "to": "orchestrator",
+      "head": {
+        "frame": "feed",
+        "text": "ok \u202efdp.exe"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a line of the feed above its bound",
+      "to": "orchestrator",
+      "head": {
+        "frame": "feed",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a result that says how the Effect ended",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "timeout"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a returned value in the head",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "returned",
+        "value": {
+          "verdict": "green"
+        }
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a value with the key __proto__",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "returned"
+      },
+      "verdict": "refuse",
+      "by": "tree",
+      "body": "{\"a\":{\"__proto__\":{\"admin\":true}}}"
+    },
+    {
+      "name": "a value with the key constructor",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "returned"
+      },
+      "verdict": "refuse",
+      "by": "tree",
+      "body": "[{\"constructor\":{\"prototype\":{}}}]"
+    },
+    {
+      "name": "an input that is deeper than 64",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "effect",
+          "name": "runs"
+        }
+      },
+      "verdict": "refuse",
+      "by": "tree",
+      "body": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "name": "an input that is as deep as it can be",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "effect",
+          "name": "runs"
+        }
+      },
+      "verdict": "accept",
+      "body": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "name": "the process of the function has an answer",
+      "to": "orchestrator",
+      "head": {
+        "frame": "taken",
+        "request": 2
+      },
+      "verdict": "accept"
+    },
+    {
+      "name": "a `taken` that names a function",
+      "to": "orchestrator",
+      "head": {
+        "frame": "taken",
+        "request": 2,
+        "function": "7f0c-1"
+      },
+      "verdict": "refuse",
+      "by": "shape"
+    },
+    {
+      "name": "a value that is no JSON",
+      "to": "orchestrator",
+      "head": {
+        "frame": "result",
+        "outcome": "returned"
+      },
+      "verdict": "refuse",
+      "by": "tree",
+      "body": "{\"verdict\":"
+    },
+    {
+      "name": "a body on a frame that has none",
+      "to": "orchestrator",
+      "head": {
+        "frame": "started"
+      },
+      "verdict": "refuse",
+      "by": "frame",
+      "body": "x"
+    },
+    {
+      "name": "a program with no stdin and a body",
+      "to": "orchestrator",
+      "head": {
+        "frame": "request",
+        "request": 1,
+        "ask": {
+          "call": "program",
+          "argv": ["npm", "test"],
+          "timeoutMs": 3600000,
+          "maxOutput": 1048576
+        }
+      },
+      "verdict": "refuse",
+      "by": "frame",
+      "body": "x"
+    }
+  ],
+  "raw": [
+    {
+      "name": "a head above its bound",
+      "to": "orchestrator",
+      "hex": "00100001 00000000",
+      "verdict": "refuse",
+      "by": "frame"
+    },
+    {
+      "name": "a head of no bytes",
+      "to": "orchestrator",
+      "hex": "00000000 00000000",
+      "verdict": "refuse",
+      "by": "frame"
+    },
+    {
+      "name": "a head that is no JSON",
+      "to": "orchestrator",
+      "hex": "00000002 00000000 7b7b",
+      "verdict": "refuse",
+      "by": "frame"
+    },
+    {
+      "name": "a head that is no UTF-8",
+      "to": "orchestrator",
+      "hex": "00000002 00000000 c328",
+      "verdict": "refuse",
+      "by": "frame"
+    },
+    {
+      "name": "a result above 1 MiB",
+      "to": "orchestrator",
+      "hex": "00000027 00100001 7b226672616d65223a22726573756c74222c226f7574636f6d65223a2272657475726e6564227d",
+      "verdict": "refuse",
+      "by": "frame"
+    },
+    {
+      "name": "the bytes of `started`",
+      "to": "orchestrator",
+      "hex": "00000013 00000000 7b226672616d65223a2273746172746564227d",
+      "verdict": "accept"
+    }
+  ],
+  "sessions": [
+    {
+      "name": "the first function of a pod: the value, the tree, a request, the result",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "want-tree"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "tree"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "tree-end"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 1,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "taken",
+            "request": 1
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a second function of a pod that holds the tree, whose answers come in another order",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 2,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 2,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 1,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an attach gives again each request with no answer, with its old number",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "attach",
+            "function": "7f0c-1"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 2,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 2,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 3,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 3,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an attach to a function that has a kept result",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "attach",
+            "function": "7f0c-1"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an attach to a function that the pod does not hold",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "attach",
+            "function": "7f0c-1"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "gone"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the state exits while a program runs",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a pod that gives a wrong value gets no byte",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "value"
+    },
+    {
+      "name": "a pod that sends a frame in place of the value gets no byte",
+      "steps": [
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "value"
+    },
+    {
+      "name": "a request with a number that was used",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "answer",
+            "request": 1,
+            "answer": {
+              "call": "exists",
+              "exists": true
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "frame"
+    },
+    {
+      "name": "a request with a number that leaves one out",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 3,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "frame"
+    },
+    {
+      "name": "a request before `started`",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "frame"
+    },
+    {
+      "name": "a script pod that asks for a call of a Query",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "effect",
+              "name": "runs"
+            }
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "request"
+    },
+    {
+      "name": "a second result",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "result",
+            "outcome": "returned"
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "late"
+    },
+    {
+      "name": "a request after the end",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "started"
+          }
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "end"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "request",
+            "request": 1,
+            "ask": {
+              "call": "exists",
+              "path": "a"
+            }
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "late"
+    },
+    {
+      "name": "a `taken` before the function started",
+      "steps": [
+        {
+          "from": "pod",
+          "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        {
+          "from": "orchestrator",
+          "head": {
+            "frame": "start",
+            "function": "7f0c-1",
+            "kind": "script",
+            "address": {
+              "file": "workflows/release.ts",
+              "path": [
+                {
+                  "actor": "verify"
+                }
+              ]
+            },
+            "assembly": "0123456789ab",
+            "cwd": "/work/app/release"
+          }
+        },
+        {
+          "from": "pod",
+          "head": {
+            "frame": "taken",
+            "request": 1
+          }
+        }
+      ],
+      "ends": "orchestrator",
+      "counts": "frame"
+    }
+  ]
+}

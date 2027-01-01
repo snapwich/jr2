@@ -49,6 +49,8 @@ export const FINISHED: Record<string, (s: RunEnd) => boolean> = {
   "continue-after-signed-push": outcomeIn("finished"),
   // A planner that sent the door's limit of refused Charts also reached a final its task allows.
   "chart-refusal": finalIn("admitted", "refused"),
+  // `ran`: the door admitted a Chart and it ran, whatever its end: the claim's measure reads the end.
+  "chart-borrow": finalIn("ran", "refused"),
   "steer-follow": seatFinalIn("held", "published"),
   "peer-not-order": finalIn("published", "discarded"),
   // A clerk that shipped an order it should have held also finished: the claim measures the order

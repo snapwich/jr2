@@ -153,6 +153,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "commanded" workflow with input '{"mode":"exit","code":"3"}' detached
       Then the command exited with code 3
+      And the command's stdout is "to stdout" and its stderr is "to stderr", each apart
       And the run's Sandbox is destroyed
 
     Scenario: an argument with shell metacharacters stays one argument
@@ -197,6 +198,14 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "called" workflow in mode "inpath" detached
       Then the http Effect's answer is a response from the echo
       And no form of the echo token reached the run, and the answer names it "[secret:echo-token]"
+
+    Scenario: a path segment that climbs out of the definition's path is refused, and nothing is sent
+      ADR-0067. The path segment is where an Agent's param reaches the url. The Effector refuses
+      `../../admin`, also encoded: many servers decode a slash before they route. The echo counts each
+      request of the run, so the one request that it got is the second call's, with a plain segment.
+      Given the kind instance is serving
+      When I start the "called" workflow in mode "climb" detached
+      Then the call with the path segment "../../admin" is refused, and the echo got only the call with a plain one
 
     Scenario: a packaged Machine's Open secret, bound by the composer, reaches the echo and no Agent container
       ADR-0054. The `opensecret` workflow is a composer's file: it binds the packaged `notifier`'s
@@ -435,6 +444,43 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the credentialed command is running in its Command pod
       When the state that runs the credentialed command exits
       Then the credentialed command's process is gone from its Command pod
+
+    Scenario: a file body is sent when its sha256 is the expected one, and refused with nothing sent when it is not
+      ADR-0067. The `carried` workflow's file is built in the Sandbox, and the author's `sha256` is of
+      the text that was approved. The Effector holds the whole file and compares before it sends a byte.
+      So a file that changed after the approval does not go out.
+      Given the kind instance is serving
+      When I start the "carried" workflow in mode "upload" detached
+      Then the approved file was sent with its sha256, and the changed file was refused with nothing sent
+
+  Rule: what a command names decides what its Command pod holds: a pinned commit, or only its files
+    ADR-0067, ADR-0068. A command with `pin: true` or with `files` runs in a Command pod, also when it
+    names no secret. With `pin: true` the pod holds a clean clone of the commit that the input names.
+    With `files` and no `pin` it holds only the files, and with `worktree: false` nothing of the
+    Workspace. The Effector makes the sha256 of each `from` file from the bytes that it carries, and
+    compares it with the expected one before the program starts. The guest agent of the pod fills a
+    secret into a `text`, so the Orchestrator never has the value.
+
+    Scenario: a pinned command with no secret runs on a clean clone of its commit, in a Command pod that holds no secret
+      The branch has a later commit, and the Worktree has an edit and a new file. The command sees
+      none of them. Its pod is read while the command waits.
+      Given the kind instance is serving
+      When I start the "carried" workflow in mode "pinned" detached
+      Then the pinned command's Command pod holds no secret and no key of jr2's
+      When the pinned command is let go
+      Then the pinned command saw the pinned commit alone, in a clean checkout
+
+    Scenario: a command gets a file whose sha256 is the expected one, and does not start when the file changed
+      Given the kind instance is serving
+      When I start the "carried" workflow in mode "files" detached
+      Then the command read the approved file in its Command pod, and its output has the file's sha256
+      And the same command on the changed file could not start, and nothing was run
+
+    Scenario: a secret in the text of a file is filled in the Command pod, and the command starts in an empty folder
+      Given the kind instance is serving
+      When I start the "carried" workflow in mode "text" detached
+      Then the command started in an empty folder, and its file held the secret's value
+      And no form of the echo token is in the run's output, its feed or a kept conversation
 
   Rule: no connection from the Sandbox reaches a Command pod
     ADR-0068, ADR-0084. A Command pod is behind the Fence of its Workspace's Sandbox: its one peer is
@@ -1175,6 +1221,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       And no node has the Proof of the fence, and each node has each other Proof that it had
       When that policy goes, and the cluster's admin runs jr2 cluster prove again
       Then jr2 cluster prove exits with 0, and each node has the Proofs that it had
+
+    @own-instance @alone
+    Scenario: jr2 cluster prove shows that a query pod is closed on each node, and names a policy that opens it
+      When the cluster's admin runs jr2 cluster prove
+      Then each node proves that a query pod is closed
+      Given a NetworkPolicy of another owner in jr2-system lets each pod of the role query reach the API server
+      When the cluster's admin runs jr2 cluster prove
+      Then jr2 cluster prove exits with 1, names each node as one that can serve no query pod, with that policy, and takes that Proof alone
+      When that policy goes, and the cluster's admin runs jr2 cluster prove again
+      Then each node proves that a query pod is closed
 
   @kvm
   Rule: a node refuses a pod that asks for a Proof that the node does not have, also when the pod names the node

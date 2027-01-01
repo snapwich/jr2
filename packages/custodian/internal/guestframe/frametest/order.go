@@ -178,7 +178,8 @@ func (c *state) answer(body proto.Message) (last, ok bool) {
 		case *guestpb.Exit:
 			return true, c.started
 		}
-	case *guestpb.Write, *guestpb.Unlink, *guestpb.Mkdir, *guestpb.Rename, *guestpb.DefaultAcl:
+	case *guestpb.Write, *guestpb.Unlink, *guestpb.Mkdir, *guestpb.Rename, *guestpb.DefaultAcl,
+		*guestpb.FillFile:
 		_, ok = body.(*guestpb.Done)
 	case *guestpb.Read:
 		a, is := body.(*guestpb.ReadResult)

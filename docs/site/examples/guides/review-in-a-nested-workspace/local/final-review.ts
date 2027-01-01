@@ -8,6 +8,7 @@ import {
   handoff,
   isReady,
   jr2Setup,
+  passed,
   push,
   readyOf,
   workspace,
@@ -175,7 +176,7 @@ const body = jr2Setup({
       invoke: {
         src: "publish",
         input: ({ context }) => ({ worktree: coderTree(context), sha: context.handoff!.head }),
-        onDone: [{ guard: ({ event }) => event.output.outcome === "pushed", target: "done" }, { target: "notPushed" }],
+        onDone: [{ guard: ({ event }) => passed(event.output), target: "done" }, { target: "notPushed" }],
       },
     },
     // #endregion publishing

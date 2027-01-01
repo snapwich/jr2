@@ -660,6 +660,7 @@ export const isAnswer = (action: unknown): boolean =>
  *   fail,
  *   isReady,
  *   jr2Setup,
+ *   passed,
  *   workspace,
  *   worktree,
  *   type Workspaced,
@@ -723,9 +724,9 @@ export const isAnswer = (action: unknown): boolean =>
  *               target: "ready",
  *               // The Agent reads this string, not the whole output of the command.
  *               actions: answer(({ event }) =>
- *                 event.output.outcome === "exited" && event.output.code === 0
+ *                 passed(event.output)
  *                   ? "The tests pass."
- *                   : `The tests fail:\n${"tail" in event.output ? event.output.tail : event.output.reason}`,
+ *                   : `The tests fail:\n${"stdout" in event.output ? event.output.stdout + event.output.stderr : event.output.reason}`,
  *               ),
  *             },
  *           },

@@ -14,9 +14,9 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
 
 - **One in-process client on Node's built-in `fetch`, with no new dependency.** The Orchestrator is always in-cluster
   (ADR-0019). The Deployment sets `NODE_EXTRA_CA_CERTS` to the ServiceAccount's `ca.crt` (concatenated with the ADR-0020
-  bundle if the Orchestrator ever needs both). The client does plain REST for the two kinds it uses, the Workspace
-  object and the Command object, including server-side apply, and one watch loop. Its rules, each observed on a real
-  cluster (2026-09-29):
+  bundle if the Orchestrator ever needs both). The client does plain REST for the kinds it uses, the Workspace object,
+  the Command object and the object that asks for the pod of a function (ADR-0001), including server-side apply, and one
+  watch loop. Its rules, each observed on a real cluster (2026-09-29):
   - The token is read from its file on every request, never cached: the kubelet replaced a 10-minute token only about 50
     seconds before it expired. A `401` re-reads the file and retries once.
   - A watch asks for bookmarks and `timeoutSeconds=240`. Built-in `fetch` aborts a response body that sends nothing for
@@ -27,8 +27,8 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   - A resume that is too old arrives as an `ERROR` event with code 410 **inside an HTTP 200**. Any `ERROR` event
     re-lists.
   - Concurrent writes are capped (8–16). 200 parallel writes each opened a TLS connection and cost about 130% CPU.
-- **The Orchestrator watches its own two kinds**, the Workspace objects and the Command objects of the Instance's
-  namespace
+- **The Orchestrator watches its own kinds**, the Workspace objects, the Command objects and the objects that ask for
+  the pod of a function, of the Instance's namespace
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)), and
   reads no pod. The namespace is the Instance's identity (ADR-0019), and `jr2 up` refuses one that another Instance
   owns. The operator makes the two pods of a pair, so it watches them already, and it writes each fact that the
@@ -72,9 +72,11 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
     guard's read in the guest is the source there
     ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)).
 
-  The status of a Command object holds its pod's phase, its scheduling words and its last end, copied the same way.
+  The status of a Command object holds its pod's phase, its scheduling words and its last end, copied the same way. The
+  status of a Function object, which asks for the pod of a function, holds the same, the pod's address (ADR-0058), the
+  Levels of its node, and the UID of the Workspace object whose take the operator accepted (ADR-0001).
 
-  The Orchestrator's Role has `create`, `get`, `list`, `watch`, `patch` and `delete` on the two kinds in its own
+  The Orchestrator's Role has `create`, `get`, `list`, `watch`, `patch` and `delete` on those kinds in its own
   namespace, and no right on a pod, on `pods/exec`, on `pods/log` or on a Secret (ADR-0001).
 
 - **The watch drives everything that polled.**
@@ -105,8 +107,11 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   - Continuity: a gone Workspace object, or a pod of the pair that ADR-0021 judges `Lost`, is `workspace.lost` within
     seconds, and a Harness restart ends the Turns waiting on it (ADR-0021). A dropped watch is unknown, never loss; the
     loop re-lists and reconciles.
-  - A credentialed command waits for its Command pod on the watch of its Command object
-    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
+  - Each command that runs in a Command pod (one with a secret, a `pin` or `files`) and each pinned Script wait for that
+    pod on the watch of its Command object
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A Script and a Query wait
+    for the pod of their function on the watch of the object that asks for it
+    ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)).
   - Restore (ADR-0012): the first list after start is the reconcile.
 - **The Lease stays a write.** It is still the assertion that keeps a Sandbox from its end (ADR-0001): one merge patch
   of the Workspace object's `shutdownTime` per Workspace every 5 minutes, ±20% jitter so Leases never renew in lockstep

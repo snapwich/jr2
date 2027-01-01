@@ -97,7 +97,7 @@ const credentialed = (fake: FakeEffector) =>
   commandWith(
     new FakeHarnessExec().factory,
     ["sleep", "300"],
-    { env: { TOKEN: secret("deploy-token") } },
+    { secrets: { TOKEN: secret("deploy-token") } },
     port(fake),
   ) as AnyEffect;
 
@@ -151,7 +151,7 @@ test("a cancelled run stops its credentialed command; a parked run does not", as
 test("a settled credentialed command sends no DELETE when its state exits", async () => {
   const fake = new FakeEffector(["sandbox"]);
   const { host, runId } = await running(credentialed(fake), fake);
-  fake.settle({ outcome: "exited", code: 0, tail: "done\n" });
+  fake.settle({ outcome: "exited", ok: true, code: 0, stdout: "done\n", stderr: "" });
   await waitFor(() => host.status(runId)?.value === "done");
   await settleTicks();
   assert.equal(deletes(fake).length, 0);

@@ -26,9 +26,9 @@ import (
 	ws "github.com/snapwich/jr2/packages/operator/internal/workspace"
 )
 
-// MaxCommandPods bounds the Command pods of one pair that live at one time. The Orchestrator runs
-// Machine code, and each Command object would be a pod with the Workspace's Size: past the bound a
-// Command object waits.
+// MaxCommandPods bounds the Command pods of one pair that live at one time, those of commands and of pinned Scripts
+// together (ADR-0001). The Orchestrator runs Machine code, and each Command object would be a pod with the Workspace's
+// Size: past the bound a Command object waits. It is the one bound on them: the Effector has none.
 const MaxCommandPods = 8
 
 // CommandReconciler makes one Command pod, one time, from each Command object (ADR-0001,
@@ -288,9 +288,9 @@ func (r *CommandReconciler) make(ctx context.Context, cmd *jr2v1alpha1.Command, 
 		cmdRefuse(cmd, "the Assembly %s has no Workspace %q", obj.Spec.Assembly, obj.Spec.Workspace)
 		return ctrl.Result{}, nil
 	}
-	cf, ok := facts.Commands[cmd.Spec.Slot]
+	cf, ok := facts.Commands[cmd.Spec.Command]
 	if !ok {
-		cmdRefuse(cmd, "the Workspace %q of the Assembly %s has no command at the slot %q", obj.Spec.Workspace, obj.Spec.Assembly, cmd.Spec.Slot)
+		cmdRefuse(cmd, "the Workspace %q of the Assembly %s has no command %s", obj.Spec.Workspace, obj.Spec.Assembly, cmd.Spec.Command)
 		return ctrl.Result{}, nil
 	}
 	in := ws.Input{WS: &obj, Pair: pair, C: conv, F: &facts}

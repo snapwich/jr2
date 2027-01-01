@@ -10,8 +10,8 @@ or in `jr2.config.ts`, and no other names.
 - **Agents:** `agent()`, and the types `AgentDefinition` and `ThinkingLevel`.
 - **Workspaces and Repos:** `workspace()`, and the types `Workspaced`, `RepoSlot` and `Binding`.
 - **Effects:** `command()`, `arg()`, `http()`, `secret()`, `bearer()`, `basic()`, `text()`, `file()`, `push()`,
-  `dispatch()`, `fromPick()`, `paramsOf()`, `answer()`, and the types `CommandOutput`, `HttpOutput`, `PushOutput` and
-  `DispatchOutput`.
+  `dispatch()`, `mcp`, `passed()`, `returnedOf()`, `faultOf()`, `fromPick()`, `paramsOf()`, `answer()`, and the types
+  `CommandOutput`, `HttpOutput`, `McpOutput`, `PushOutput` and `DispatchOutput`.
 - **Composition:** `open`, `customize()`, `pool()`, `source()`, and the types `Customize`, `EffectBinding`, `Size` and
   `UserContainer`.
 - **Charts:** `openBody()`, `chartSchema`, `chartSchemaFor()`, and the types `OpenBodyDeclaration` and `OpenBodyOutput`.

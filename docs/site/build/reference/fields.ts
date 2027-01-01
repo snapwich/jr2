@@ -128,6 +128,16 @@ function basedFields(ctx: RefContext, node: ts.TypeNode): Fields | undefined {
 const isObject = (t: ts.Type): boolean =>
   !!(t.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) && !t.getCallSignatures().length;
 
+/** The types that a member of a union can be: both branches of a conditional member, such as the forms that an Effect's
+ * output has with an `output` schema and with none. */
+function branchesOf(ctx: RefContext, t: ts.Type): ts.Type[] {
+  if (t.flags & ts.TypeFlags.Never) return [];
+  if (t.isUnion()) return t.types.flatMap((x) => branchesOf(ctx, x));
+  if (!(t.flags & ts.TypeFlags.Conditional)) return [t];
+  const { trueType, falseType } = (t as ts.ConditionalType).root.node;
+  return [trueType, falseType].flatMap((n) => branchesOf(ctx, ctx.program.checker.getTypeFromTypeNode(n)));
+}
+
 /** The fields of a named type: from the literals its declaration writes, or else from the type
  * the compiler resolves. `undefined` for a type that is not an object, or not only the kit's. */
 export function fieldsOf(
@@ -148,11 +158,12 @@ export function fieldsOf(
   if (based) return based;
   const type = ctx.program.checker.getDeclaredTypeOfSymbol(sym);
   if (type.isUnion()) {
-    if (!type.types.every(isObject)) return undefined;
+    const types = type.types.flatMap((t) => branchesOf(ctx, t));
+    if (!types.every(isObject)) return undefined;
     // The compiler's order is not the source's, and `LaterOutcome` is not an outcome to route on,
     // so the stand-in comes after each real form.
     const standIn = (t: ts.Type) => (t.aliasSymbol?.name === "LaterOutcome" ? 1 : 0);
-    const sorted = [...type.types].sort((a, b) => standIn(a) - standIn(b));
+    const sorted = types.sort((a, b) => standIn(a) - standIn(b));
     const forms = sorted.map((t) => propertyFields(ctx, t));
     return forms.every(Boolean) ? { forms: forms as Field[][] } : undefined;
   }

@@ -18,6 +18,7 @@ import { liveUnproven } from "./live-sandboxes.ts";
 import type { NodeRead } from "./node-read.ts";
 import { excludedBecause, type NodeObject, type NodeSet, type SetMember } from "./nodes.ts";
 import { needsOf, unmetNeeds, type WorkspaceKind } from "./proofs.ts";
+import { trialFunctionPods } from "./query-trial.ts";
 import {
   ACL_WORKSPACE,
   afterAccept,
@@ -28,6 +29,7 @@ import {
   reportLines,
   wasTried,
   type NodeState,
+  type QueryReport,
   type TrialResult,
   type Verdict,
 } from "./requirements.ts";
@@ -79,14 +81,102 @@ export function placeWords(place: Place, first: Place): string {
   return first.kind.noAcl && !place.kind.noAcl ? `Docker access of ${ACL_WORKSPACE}` : "Docker access";
 }
 
-/** How many nodes of one selection the Fence's Trial in the Instance's namespace tries at most when none gives a result:
- * after some, the cause is of the namespace or of the cluster, and each one more waits for the same cause. */
-const FENCE_THERE_NODES = 3;
+/** How many nodes of one selection a Trial in the Instance's namespace tries at most when none gives a result: after some,
+ * the cause is of the namespace or of the cluster, and each one more waits for the same cause. */
+const THERE_NODES = 3;
 
-type Kube = Pick<
+/** The proven nodes of one selection for one RuntimeClass. */
+export type ProvenPlace = { runtimeClass: string; nodes: readonly string[] };
+
+/**
+ * Run a Trial in the Instance's namespace on one proven node of each place (ADR-0084). The node has the Proof, so a failure
+ * is of the namespace. A Trial with no result can be a fault of its node alone, so the next node is tried, up to
+ * {@link THERE_NODES}. Gives the lines of the refusal, each with the node and the clause, and no line when it passed.
+ */
+export async function tryOnProven(opts: {
+  places: readonly ProvenPlace[];
+  namespace: string;
+  log: (line: string) => void;
+  /** The start of each line. */
+  word: string;
+  /** The Trial, and what it shows, in the words of the refusal. */
+  trial: string;
+  holds: string;
+  adrs: string;
+  passed?: (node: string) => void;
+  run: (runtimeClass: string, nodes: readonly string[]) => Promise<ReadonlyMap<string, Verdict>>;
+}): Promise<string[]> {
+  const { namespace, log, word } = opts;
+  let open = opts.places
+    .filter((p) => p.nodes.length > 0)
+    .map(({ runtimeClass, nodes }) => ({ runtimeClass, left: nodes.slice(0, THERE_NODES), unread: [] as string[] }));
+  const verdicts = new Map<string, Verdict>();
+  const at = (runtimeClass: string, node: string) => `${node}, with ${saidClass(runtimeClass)}`;
+  const broken = new Set<string>();
+  const untold = new Set<string>();
+  while (open.length > 0) {
+    for (const runtimeClass of new Set(open.map((a) => a.runtimeClass))) {
+      const next = open.filter((a) => a.runtimeClass === runtimeClass).map((a) => a.left[0]!);
+      const names = [...new Set(next)].filter((node) => !verdicts.has(at(runtimeClass, node)));
+      if (names.length === 0) continue;
+      log(`${word}: a Trial in the namespace ${namespace}, on ${names.join(", ")}, with ${saidClass(runtimeClass)}`);
+      const said = await opts.run(runtimeClass, names);
+      for (const node of names) {
+        verdicts.set(at(runtimeClass, node), said.get(node) ?? { cause: "unread", why: "the Trial gave no result" });
+      }
+    }
+    open = open.filter((a) => {
+      const node = a.left.shift()!;
+      const where = at(a.runtimeClass, node);
+      const v = verdicts.get(where)!;
+      if ("level" in v) {
+        opts.passed?.(node);
+        return false;
+      }
+      const line = `  ${where}: ${v.why}`;
+      if (v.cause !== "unread") {
+        broken.add(line);
+        return false;
+      }
+      a.unread.push(line);
+      if (a.left.length > 0) {
+        log(`${word}: the Trial gave no result, so jr2 tries the next node:${line}`);
+        return true;
+      }
+      for (const l of a.unread) untold.add(l);
+      return false;
+    });
+  }
+  if (broken.size === 0 && untold.size === 0) return [];
+  return [
+    ...(broken.size > 0
+      ? [`refusing: ${opts.holds} does not hold in the namespace ${namespace} (${opts.adrs}):`, ...broken]
+      : []),
+    ...(untold.size > 0
+      ? [
+          `refusing: ${opts.trial} gave no result in the namespace ${namespace}, so jr2 cannot tell whether ` +
+            `${opts.holds} holds there (${opts.adrs}):`,
+          ...untold,
+        ]
+      : []),
+    "  Fix the cause, then run `jr2 up` again.",
+  ];
+}
+
+export type RequirementsKube = Pick<
   KubeAdmin,
-  "apply" | "create" | "createObject" | "getJson" | "listJson" | "deleteObject" | "logs" | "patchMeta" | "dryRunCreate"
+  | "apply"
+  | "create"
+  | "createObject"
+  | "getJson"
+  | "listJson"
+  | "deleteObject"
+  | "logs"
+  | "execIn"
+  | "patchMeta"
+  | "dryRunCreate"
 >;
+type Kube = RequirementsKube;
 
 export type InstanceRequirementsOpts = {
   record: ClusterRecord;
@@ -181,28 +271,20 @@ export class InstanceRequirements {
 
   /** The second point, in the Instance's namespace, whose policies are there: the Fence on one node of each selection where
    * a Sandbox lands, for each RuntimeClass that one uses there. The node has the Proof of the Fence, so a failure is of the
-   * namespace, and refuses the converge. A Trial with no result can be a fault of its node alone, so the next node is
-   * tried, up to {@link FENCE_THERE_NODES}. */
+   * namespace, and refuses the converge. */
   async tryFenceThere(image: string): Promise<string[]> {
     const { nodes, namespace, instance, log } = this.opts;
-    let open = this.landings().flatMap(({ places }) =>
-      places.flatMap(({ runtimeClass, nodes: on }, i) =>
-        runtimeClass === undefined || places.findIndex((p) => p.runtimeClass === runtimeClass) < i
-          ? []
-          : [{ runtimeClass, left: on.slice(0, FENCE_THERE_NODES), unread: [] as string[] }],
-      ),
-    );
-    const verdicts = new Map<string, Verdict>();
-    const at = (runtimeClass: string, node: string) => `${node}, with ${saidClass(runtimeClass)}`;
-    const broken = new Set<string>();
-    const untold = new Set<string>();
-    while (open.length > 0) {
-      for (const runtimeClass of new Set(open.map((a) => a.runtimeClass))) {
-        const next = open.filter((a) => a.runtimeClass === runtimeClass).map((a) => a.left[0]!);
-        const names = [...new Set(next)].filter((node) => !verdicts.has(at(runtimeClass, node)));
-        if (names.length === 0) continue;
-        log(`fence: a Trial in the namespace ${namespace}, on ${names.join(", ")}, with ${saidClass(runtimeClass)}`);
-        const said = await fenceOn(this.kube, {
+    return await tryOnProven({
+      places: this.places(),
+      namespace,
+      log,
+      word: "fence",
+      trial: "the Fence's Trial",
+      holds: "the Fence",
+      adrs: "ADR-0084, ADR-0089",
+      passed: (node) => this.held.add(node),
+      run: (runtimeClass, names) =>
+        fenceOn(this.kube, {
           ...this.ctx,
           ...this.poll,
           nodes: nodes.filter((n) => names.includes(n.metadata.name)),
@@ -211,47 +293,45 @@ export class InstanceRequirements {
           instance,
           image,
           proven: true,
-        });
-        for (const node of names) {
-          verdicts.set(at(runtimeClass, node), said.get(node) ?? { cause: "unread", why: "the Trial gave no result" });
-        }
-      }
-      open = open.filter((a) => {
-        const node = a.left.shift()!;
-        const where = at(a.runtimeClass, node);
-        const v = verdicts.get(where)!;
-        if ("level" in v) {
-          this.held.add(node);
-          return false;
-        }
-        const line = `  ${where}: ${v.why}`;
-        if (v.cause !== "unread") {
-          broken.add(line);
-          return false;
-        }
-        a.unread.push(line);
-        if (a.left.length > 0) {
-          log(`fence: the Trial gave no result, so jr2 tries the next node:${line}`);
-          return true;
-        }
-        for (const l of a.unread) untold.add(l);
-        return false;
-      });
-    }
-    if (broken.size === 0 && untold.size === 0) return [];
-    return [
-      ...(broken.size > 0
-        ? [`refusing: the Fence does not hold in the namespace ${namespace} (ADR-0084, ADR-0089):`, ...broken]
-        : []),
-      ...(untold.size > 0
-        ? [
-            `refusing: the Fence's Trial gave no result in the namespace ${namespace}, so jr2 cannot tell whether the ` +
-              "Fence holds there (ADR-0084, ADR-0089):",
-            ...untold,
-          ]
-        : []),
-      "  Fix the cause, then run `jr2 up` again.",
-    ];
+        }),
+    });
+  }
+
+  /** The second point for an Instance with a Script (ADR-0084): a pod with the role and the RuntimeClass of a script pod,
+   * on one proven node of each selection, reaches nothing. Its ingress is not tried: the key of the wire guards it. */
+  async tryScriptThere(image: string): Promise<string[]> {
+    const { nodes, namespace, instance, log } = this.opts;
+    return await tryOnProven({
+      places: this.places(),
+      namespace,
+      log,
+      word: "script pod",
+      trial: "the Trial of a script pod",
+      holds: "the policy that closes a script pod",
+      adrs: "ADR-0084, ADR-0090",
+      run: (runtimeClass, names) =>
+        functionOn(this.kube, {
+          ...this.ctx,
+          ...this.poll,
+          nodes: nodes.filter((n) => names.includes(n.metadata.name)),
+          kind: "script",
+          runtimeClass,
+          namespace,
+          instance,
+          image,
+        }),
+    });
+  }
+
+  /** The proven nodes of each selection, for each RuntimeClass that a Sandbox uses there, each RuntimeClass one time. */
+  private places(): ProvenPlace[] {
+    return this.landings().flatMap(({ places }) =>
+      places.flatMap(({ runtimeClass, nodes }, i) =>
+        runtimeClass === undefined || places.findIndex((p) => p.runtimeClass === runtimeClass) < i
+          ? []
+          : [{ runtimeClass, nodes }],
+      ),
+    );
   }
 
   /** The second point for an Instance with no Docker access: the cluster must refuse a privileged pod on the node's kernel
@@ -377,8 +457,8 @@ export class InstanceRequirements {
     return lines;
   }
 
-  /** The report. `also` are the lines of the Requirements that no node proves. */
-  report(also: ReadonlyArray<{ name: string; state: string; text?: string }>): string[] {
+  /** The report. `also` are the lines of the Requirements that no node proves, and `query` what holds for a query pod. */
+  report(also: ReadonlyArray<{ name: string; state: string; text?: string }>, query?: QueryReport): string[] {
     return [
       ...(this.states.length === 0 ? ["requirements: no Sandbox node right now, so no Trial ran"] : []),
       ...reportLines({
@@ -391,6 +471,7 @@ export class InstanceRequirements {
           this.opts.sets.flatMap((s) =>
             s.nodeClass !== undefined && s.nodes.some((n) => n.metadata.name === node) ? [s.nodeClass] : [],
           ),
+        ...(query !== undefined ? { query } : {}),
         also,
       }),
     ];
@@ -418,6 +499,19 @@ type FenceOn = {
   proven?: boolean;
   context?: string;
 } & PollOpts;
+
+/** The Trial of a pod of a function in the namespace of an Instance, on nodes that have the Proof: its network alone. It
+ * gives no Proof. */
+export const functionOn = (
+  kube: Kube,
+  opts: Omit<Parameters<typeof trialFunctionPods>[1], "ownPolicy" | "proven">,
+): Promise<Map<string, Verdict>> =>
+  withRetry<Verdict>(
+    opts.nodes,
+    (of) => trialFunctionPods(kube, { ...opts, nodes: of, proven: true }),
+    isUnread,
+    (why) => ({ cause: "unread", why }),
+  );
 
 /** The Fence's Trial in the namespace of an Instance. It gives no Proof. */
 const fenceOn = (kube: Kube, opts: FenceOn): Promise<Map<string, Verdict>> =>

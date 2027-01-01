@@ -104,7 +104,7 @@ func TestAProxyVariableIsRefusedInAnyCase(t *testing.T) {
 				coder(m)["env"] = []any{map[string]any{"name": name, "value": "x"}}
 			},
 			"a Command's env": func(m map[string]any) {
-				coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] =
+				coder(m)["commands"].(map[string]any)[deployID].(map[string]any)["env"] =
 					[]any{map[string]any{"name": name, "value": "x"}}
 			},
 			"a Held secret's name": func(m map[string]any) {

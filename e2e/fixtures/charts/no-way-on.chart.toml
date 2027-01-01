@@ -1,0 +1,22 @@
+# The pick has an edge with no `target`, so the Chart stays in `draft` and never ends: the door refuses it.
+
+initial = "draft"
+
+[events.submit]
+description = "The draft is complete."
+
+[events.submit.input]
+type = "object"
+properties = {}
+
+[states.draft.invoke]
+src = "coder"
+
+[states.draft.invoke.input]
+prompt = "Draft {{input.task}}"
+
+[[states.draft.on.submit]]
+actions = [{ type = "set", path = "drafted", from = true }]
+
+[states.done]
+type = "final"

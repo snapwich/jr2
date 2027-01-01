@@ -161,7 +161,7 @@ test("a bound url meets every check a written one meets: a literal host, no secr
   assert.throws(() => customize(notifier(), { effects: { deploy: { argv: [] } } }), /argv is a non-empty list/);
 });
 
-test("an Open Effect's other parts are checked when it is built, as a written one's are: the method, a header, the env, pin", () => {
+test("an Open Effect's other parts are checked when it is built, as a written one's are: the method, a header, the secrets, idempotent", () => {
   // ADR-0054: everything else the definition says stays the package's and is checked at build. The
   // Open form must refuse each with the very message the written form gives — not later, at bind.
   const url = "https://t.example.com/api";
@@ -183,9 +183,9 @@ test("an Open Effect's other parts are checked when it is built, as a written on
     ],
     [
       "a command env name the Effector owns",
-      (a) => commandWith(execs.factory, a as never, { env: { PATH: secret("path-secret") } }),
+      (a) => commandWith(execs.factory, a as never, { secrets: { PATH: secret("path-secret") } }),
     ],
-    ["a command `pin` with no secret", (a) => commandWith(execs.factory, a as never, { pin: true })],
+    ["a command `idempotent` in the Sandbox", (a) => commandWith(execs.factory, a as never, { idempotent: true })],
   ];
   for (const [what, build] of cases) {
     const written = what.startsWith("a command") ? ["make", "deploy"] : url;
@@ -333,7 +333,7 @@ test("jr2 up places what a bound part names: the Instance Effector's fence is th
     events: [],
     actors: {
       comment: comment(),
-      release: commandWith(execs.factory, open, { env: { TOKEN: secret("release-token") } }),
+      release: commandWith(execs.factory, open, { secrets: { TOKEN: secret("release-token") } }),
     },
   }).createMachine({ on: { "workspace.lost": {} }, id: "body", initial: "idle", states: { idle: {} } });
   const bound = customize(workspace(body, { repos }), {

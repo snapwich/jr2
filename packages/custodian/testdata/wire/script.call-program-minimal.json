@@ -1,0 +1,6 @@
+{
+  "call": "program",
+  "argv": ["git", "status"],
+  "timeoutMs": 60000,
+  "maxOutput": 16777216
+}

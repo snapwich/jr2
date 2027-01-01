@@ -6,6 +6,7 @@ import {
   fail,
   isReady,
   jr2Setup,
+  passed,
   push,
   workspace,
   worktree,
@@ -73,7 +74,7 @@ const body = jr2Setup({
         src: "publish",
         input: ({ context }) => ({ worktree: fixTree(context) }),
         onDone: [
-          { guard: ({ event }) => event.output.outcome === "pushed", target: "done" },
+          { guard: ({ event }) => passed(event.output), target: "done" },
           // rejected, diverged or unknown: the run waits, so that the Sandbox and its commits stay.
           { target: "notPushed", actions: assign({ pushed: ({ event }) => event.output }) },
         ],

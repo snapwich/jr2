@@ -80,7 +80,10 @@ NetworkPolicy that permits the pod one peer: the pod of its own Custodian, on th
 where the [guest agent](../reference/glossary.md#guest-agent) connects. It permits no other egress and no ingress. The
 policy selects the Custodian by a label, never by an address. `jr2 up` writes a NetworkPolicy in the namespace of the
 Instance that denies all traffic of each pod with the role of a Sandbox or of a Command pod, before the first such pod.
-The operator writes the policy of each pair before it makes a pod of the pair. Nothing on a node is part of the Fence.
+The operator writes the policy of each pair before it makes a pod of the pair. Nothing on a node is part of the Fence. A
+second policy, `jr2-close-function-pods`, closes the pods that run a [Script](../reference/glossary.md#script) or a
+[Query](../reference/glossary.md#query): such a pod can connect to nothing, and only the Orchestrator of the Instance
+can connect to it.
 
 Thus the Fence is as good as the enforcement of NetworkPolicy by the CNI of the cluster, from the first packet of a pod.
 It holds on Cilium. It does not hold on kindnet, the CNI of kind: a new pod there can connect for its first second. The
@@ -100,7 +103,8 @@ It dials these targets from its first instant and for 5 seconds, and each one mu
 - the Custodian of another pair
 
 The pod must reach the stand-in of its own Custodian. Then `jr2 up` does the same in the namespace of the Instance, on
-one node of each selection. When the Fence holds, the report of the converge says:
+one node of each selection. For a Script and for a Query, it also tries there that a pod of a function reaches nothing.
+When the Fence holds, the report of the converge says:
 
 ```text
 requirements: 1 Sandbox node, RuntimeClass kata-jr2
@@ -184,9 +188,18 @@ and the Proofs.
    To take a lower Level back, accept the full one: `jr2 cluster accept kernel own` or
    `jr2 cluster accept node-reach isolated`. Then run `jr2 cluster prove`.
 
-`jr2 up` runs the Trials again at each converge of an Instance with a Workspace. It names each node that it leaves out,
-and why. It refuses to converge only when no Sandbox node can serve a Workspace. A node that joins later gets no Sandbox
-until the next `jr2 up` or `jr2 cluster prove` tries it.
+A Query needs no Sandbox, and it has one Requirement of its own: a [query pod](../reference/glossary.md#query-pod) is
+closed. `jr2 cluster init` and `jr2 cluster prove` try it on each node, and give it the line `query pod` in the report.
+A node that fails is in a line `left out for a Query:`, and both commands then exit with the code 1. This Requirement
+needs a CNI that enforces NetworkPolicy from the first packet of a pod. jr2 puts a seccomp filter of its own on each
+query pod, so the seccomp profile of your container runtime does not decide. The kernel of the node must have seccomp
+filters. An admission webhook must not change the command of the pod. The Requirement has no lower Level. On a node that
+is not amd64, the command also prints a line `trials: of a query pod, on <node>: not tried: …`. It names the calls that
+only amd64 has.
+
+`jr2 up` runs the Trials again at each converge of an Instance with a Workspace or a Query. It names each node that it
+leaves out, and why. It refuses to converge only when no Sandbox node can serve a Workspace, or when no node proves that
+a query pod is closed. A node that joins later gets no Sandbox until the next `jr2 up` or `jr2 cluster prove` tries it.
 
 With `operator.manage: false`, `jr2 up` writes no Proof and makes no pod in `jr2-system`: it reads the Proofs that the
 nodes have. The cluster's admin runs `jr2 cluster prove` after a node changes. `jr2 up` also refuses to converge while
@@ -381,8 +394,9 @@ not add a label for jr2.
 To put the Sandboxes on a node pool of their own, set [`sandbox`](../reference/config.md#sandbox).
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) gives the labels that a Sandbox node must have.
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) gives the taints that a Sandbox tolerates. Both have
-the shapes of the Kubernetes pod spec. They select the nodes of the Sandboxes and the Command pods only. The other pods
-of the Instance, such as each Custodian and the Repo cache, run where an ordinary pod runs.
+the shapes of the Kubernetes pod spec. They select the nodes of the Sandboxes, the Command pods and the
+[script pods](../reference/glossary.md#script-pod) only. The other pods of the Instance, such as each Custodian, each
+query pod and the Repo cache, run where an ordinary pod runs.
 
 When you do not set `platforms` and a Workflow uses a Workspace, `jr2 up` gives the Sandbox nodes that it finds. In this
 output, the cluster has one node, `jr2-control-plane`:
@@ -443,8 +457,8 @@ node where an ordinary pod runs.
 ## Use the priority classes of the cluster
 
 `jr2 up` creates two PriorityClasses by default. `jr2-control` is for the Orchestrator, the operator, the Repo cache and
-the Instance Custodian. `jr2-sandbox` is for each Sandbox, its Custodian and its Command pods. An ordinary pod cannot
-preempt a Sandbox, and a Sandbox that waits for a node preempts no pod.
+the Instance Custodian. `jr2-sandbox` is for each Sandbox, its Custodian, its Command pods, and each script pod and
+query pod. An ordinary pod cannot preempt a Sandbox, and a Sandbox that waits for a node preempts no pod.
 
 When the cluster has its own priority scheme, set [`priorityClasses`](../reference/config.md#priorityclasses) to the
 names of its classes. `jr2 up` creates no class for a key that you set, and tells you which classes it uses:
@@ -470,7 +484,7 @@ jr2 writes no ResourceQuota, and it has no limit of its own on the number of Wor
 put a ResourceQuota on the namespace of the Instance. Each Sandbox requests its whole Size, so the quota counts the
 whole Size of each Sandbox. When the Sandbox runs on a kernel of its own, the quota also counts the overhead of its VM.
 The quota also counts the [Custodian](../reference/glossary.md#custodian) pod of each Workspace. This pod requests 150m
-of cpu and 768Mi of memory, and its memory limits are 2560Mi together. It has no cpu limit.
+of cpu and 1Gi of memory, and its memory limits are 2816Mi together. It has no cpu limit.
 
 When the quota refuses the pod of a Sandbox, the Workspace waits in Placing. It does the same when no node has room. jr2
 sets no time limit on this wait. `jr2 run` shows the reason, in the words of the quota. In this output, the quota
@@ -603,6 +617,8 @@ These things also change in a shared cluster:
 
 - [Converge](../concepts/converge.md)
 - [Workspaces](../concepts/workspaces.md): the Size, the Sandbox nodes, and Placing.
+- [Set the pods of Scripts and Queries](set-the-pods-of-scripts-and-queries.md): the ready script pods and the bounds of
+  the query pods.
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one command against the
   current context.
 - [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):

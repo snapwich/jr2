@@ -60,12 +60,14 @@ import {
   argvText,
   isEffect,
   placementOf,
+  runsOnCommit,
   type EffectParts,
   type EffectSlot,
   type Placement,
 } from "../effects/effect.ts";
 import { isGateSlot } from "./gate.ts";
 import { effectBindingLine, openPartsOf, type OpenEffectPart } from "../effects/open-effect.ts";
+import type { QueryParts } from "../effects/query-effect.ts";
 import { isFailSlot } from "../turns/fail.ts";
 import { isImageContext } from "../config/images.ts";
 import { isOpenBody, openBodyDeclarationOf, type OpenBodyDeclaration } from "./open-body.ts";
@@ -528,12 +530,14 @@ export function actorSlotPath(actor: AnyActorRef | undefined): string[] | undefi
  * down to `actor`, read off the live actor tree. A child invoked by a slot key adds that key, as
  * {@link actorSlotPath} does; a plain Machine invoked inline adds xstate's generated src as an
  * inline hop, which the walk computes from the state node — so `jr2 up` and the provision derive
- * one pod key. Never undefined: an actor the walk cannot see — a Machine object handed to
+ * one pod key. An Open body is no hop: what its Chart runs is lent, and the walk reaches a lent Part
+ * at the Machine that lends it (ADR-0070). Never undefined: an actor the walk cannot see — a Machine object handed to
  * `spawnChild`, whose `src` is the logic itself — is refused with the slot form.
  */
 export function actorRoute(actor: AnyActorRef | undefined): RouteHop[] {
   const route: RouteHop[] = [];
   for (let node = actor; node?._parent; node = node._parent) {
+    if (isOpenBody((node as { logic?: unknown }).logic)) continue;
     const src = (node as { src?: unknown }).src;
     const parent = asMachine((node._parent as { logic?: unknown }).logic);
     if (typeof src === "string" && (!parent || Object.hasOwn(parent.implementations.actors, src))) {
@@ -599,7 +603,7 @@ export type CarriedSize = {
  * Machine, with the plain data `jr2 up` prints: the kind, where it runs, a command's argv (an argv
  * slot reads `<name>`), its timeout, and the Repo Slot whose Worktree is its cwd, when it names one.
  * `open` names the parts a package left Open (ADR-0054) — an http url, which then has no target
- * yet, or a command's argv, which reads `<open>`, and a secret its auth, a header or its env names
+ * yet, or a command's argv, which reads `<open>`, and a secret its auth, a header or `secrets` names
  * as `secret(open)`, which names no secret yet — and the walk reports them for `jr2 up` to refuse;
  * once `customize()` binds them, the slot carries the bound Effect and `open` is absent. */
 export type CarriedEffect = {
@@ -610,12 +614,18 @@ export type CarriedEffect = {
   placement: Placement;
   timeoutMs: number;
 } &
-  /** A command; one whose env names a secret runs in the Workspace's Effector (ADR-0067). */
+  /** A command. Its `placement` is `"sandbox"` when it runs in a Command pod: it names a secret, has a `pin`, or
+   * has `files` (ADR-0067, ADR-0068). `secrets` holds each secret that it names, in its options `secrets` or in the
+   * `text` of a file. `commit`: it runs there on a clone of one commit, so it needs a Repo Slot (ADR-0051).
+   * `files`: the `to` of each entry. `worktree: false`: it starts in an empty folder. */
   (| {
         kind: "command";
         argv: string[];
         secrets?: string[];
         pin?: true;
+        commit?: true;
+        files?: string[];
+        worktree?: false;
         open?: Array<"argv" | "secret">;
         /** A `worktree()`: its `expect`. A report prints it in place of the kit program's argv. */
         cut?: { expect?: "new" | "existing" };
@@ -668,7 +678,18 @@ export type CarriedEffect = {
         idempotent: boolean;
         open?: Array<"server" | "tool">;
       }
+    /** A Script (ADR-0090): its programs run in the Sandbox of its Workspace, or with `pin` on a commit in a Command
+     * pod. It names no secret. */
+    | { kind: "script"; pin: boolean; idempotent: boolean; secrets: string[] }
+    /** A Query (ADR-0090): the plain data of each call in `uses`, by name, which has its host, its method and its
+     * secrets. `secrets` is empty: the Query holds none, and `jr2 up` places those of `uses` in the Instance Effector
+     * ({@link withCallsOf}). */
+    | { kind: "query"; uses: QueryParts["uses"]; maxCalls: number; secrets: string[] }
   );
+
+/** A Script slot, and a Query slot or the Query that a look or a Source reads with (ADR-0090). */
+export type CarriedScript = Extract<CarriedEffect, { kind: "script" }>;
+export type CarriedQuery = Extract<CarriedEffect, { kind: "query" }>;
 
 /** One state that can fail the run (ADR-0073): it invokes a `fail()` slot. `state` is the state's
  * id, `machine` the id of its Machine, `slot` the slot key it invokes, and `path` the `customize()`
@@ -937,11 +958,11 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
       } else if (isEffect(logic)) {
         const effect = carriedEffectOf(name, path, route, logic.effect);
         effects.push(effect);
-        if (effect.kind !== "push" && effect.open !== undefined)
+        if ("open" in effect && effect.open !== undefined)
           openEffects.push({ slot: name, path, parts: [...effect.open] });
       } else if (lookReadOf(logic)) {
-        // A Gate slot's look reads with an http Effect (ADR-0011): the Instance Effector runs it, so
-        // `jr2 up` converges the Effector and places its secrets as for any Effect slot.
+        // A Gate slot's look reads with an http Effect or a Query (ADR-0011): the Instance Effector runs
+        // the call or the calls, so `jr2 up` converges it and places the secrets as for any Effect slot.
         effects.push(carriedEffectOf(`${name}.look`, path, route, lookReadOf(logic)!.effect));
       } else {
         const child = asMachine(logic);
@@ -1184,7 +1205,15 @@ export function carriedEffectOf(
       ...(slot !== undefined ? { slot } : {}),
     };
   }
-  const { argv, timeoutMs, secrets, pin } = parts;
+  if (parts.kind === "script") {
+    const { pin, idempotent, timeoutMs } = parts;
+    return { name, path, route, kind: "script", placement, pin, idempotent, secrets: [], timeoutMs };
+  }
+  if (parts.kind === "query") {
+    const { uses, maxCalls, timeoutMs } = parts;
+    return { name, path, route, kind: "query", placement, uses, maxCalls, secrets: [], timeoutMs };
+  }
+  const { argv, timeoutMs, secrets, pin, files, worktree } = parts;
   return {
     name,
     path,
@@ -1195,9 +1224,25 @@ export function carriedEffectOf(
     timeoutMs,
     ...(secrets?.length ? { secrets: [...secrets] } : {}),
     ...(pin ? { pin } : {}),
+    ...(runsOnCommit(parts) ? { commit: true as const } : {}),
+    ...(files?.length ? { files: files.map((file) => file.to) } : {}),
+    ...(worktree === false ? { worktree } : {}),
     ...(openParts.length ? { open: openParts as Array<"argv" | "secret"> } : {}),
     ...(parts.cut ? { cut: { ...parts.cut } } : {}),
   };
+}
+
+/** These Effects, and after each Query the calls of its `uses` (ADR-0090) as Effects of their own, each by the name
+ * `<slot>.<call>`: a call names its host, its secret and its MCP server as the same Effect in a state does. */
+export function withCallsOf(effects: readonly CarriedEffect[]): CarriedEffect[] {
+  return effects.flatMap((effect) => [
+    effect,
+    ...(effect.kind === "query"
+      ? Object.entries(effect.uses).map(([call, parts]) =>
+          carriedEffectOf(`${effect.name}.${call}`, effect.path, effect.route, parts),
+        )
+      : []),
+  ]);
 }
 
 /** The key a dispatch's slot schema rides its parts under (dispatch-effect.ts): `Symbol.for`, so this
@@ -1238,9 +1283,13 @@ export type WorkspacePod = {
    * allowlist rule reads. Absent when none names one. */
   mcp?: Array<{ slot: string; path: OpenSlot["path"]; entry: AgentMcpServer }>;
   /** The Effects placed in this Workspace's Effector (ADR-0068): every `push`, file-body `http` and
-   * credentialed `command` slot below the `workspace()`, down to the next `workspace()` — read off
+   * `command` slot of a Command pod below the `workspace()`, down to the next `workspace()` — read off
    * their plain data, statically. Empty → the Workspace's Effector gets no Secret. */
   effects: CarriedEffect[];
+  /** Each Script below the `workspace()`, down to the next `workspace()` (ADR-0090): its programs run in this
+   * Workspace, and with `pin` in a Command pod of it. Its function runs in a script pod, so `effects` does not hold it.
+   * Absent when there is none. */
+  scripts?: CarriedScript[];
   /** The slot of each `worktree()` below the `workspace()`, down to the next `workspace()`. A cut runs
    * in the Harness container, so `effects` does not hold it. Absent when there is none. */
   cuts?: string[];
@@ -1255,6 +1304,9 @@ export type WorkspacePod = {
   /** The `workspace()` declares no Repo Slot (ADR-0051): it has only `/work`, which its steps
    * share. Absent for one with slots, and for an Open map, whose slots the composer names. */
   noSlot?: true;
+  /** The Node class it names (ADR-0052): the ready script pods of its selection are held by this name. Absent when it
+   * names none. */
+  nodeClass?: string;
 };
 
 /**
@@ -1273,6 +1325,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
     on: Set<AnyStateMachine>,
     effects: Map<string, CarriedEffect>,
     cuts: Set<string>,
+    scripts: CarriedScript[],
     mcp: NonNullable<WorkspacePod["mcp"]>,
     path: OpenSlot["path"],
     route: PlacementRoute,
@@ -1281,7 +1334,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
     on.add(machine);
     const body = wrapperBodyOf(machine);
     const visit = (child: AnyStateMachine, at: OpenSlot["path"], to: PlacementRoute) => {
-      if (!composesSandbox(child)) modelsIn(child, models, on, effects, cuts, mcp, at, to);
+      if (!composesSandbox(child)) modelsIn(child, models, on, effects, cuts, scripts, mcp, at, to);
     };
     for (const [name, logic] of Object.entries(machine.implementations.actors as Record<string, unknown>)) {
       if (isAgent(logic)) {
@@ -1301,6 +1354,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
       }
       if (isEffect(logic)) {
         const effect = carriedEffectOf(name, path, route, logic.effect);
+        if (effect.kind === "script") scripts.push(effect);
         if (effect.placement === "sandbox") effects.set(JSON.stringify([route, name]), effect);
         if (logic.effect.kind === "command" && logic.effect.cut) cuts.add(name);
         continue;
@@ -1323,8 +1377,9 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
       const models = new Set<string>();
       const effects = new Map<string, CarriedEffect>();
       const cuts = new Set<string>();
+      const scripts: CarriedScript[] = [];
       const mcp: NonNullable<WorkspacePod["mcp"]> = [];
-      modelsIn(machine, models, new Set(), effects, cuts, mcp, path, route);
+      modelsIn(machine, models, new Set(), effects, cuts, scripts, mcp, path, route);
       const parts = sandboxPartsOf(machine);
       const bindings: Record<string, string | undefined> = {};
       if (parts.repos !== open) {
@@ -1341,11 +1396,13 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
         models: [...models].sort(),
         effects: [...effects.values()],
         ...(cuts.size ? { cuts: [...cuts] } : {}),
+        ...(scripts.length ? { scripts } : {}),
         ...(mcp.length ? { mcp } : {}),
         ...(parts.effector ? { effector: { ...parts.effector } } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
         bindings,
         ...(hasNoSlot(parts) ? { noSlot: true as const } : {}),
+        ...(parts.nodeClass !== undefined ? { nodeClass: parts.nodeClass } : {}),
       });
     }
     const body = wrapperBodyOf(machine);

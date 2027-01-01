@@ -15,7 +15,7 @@ func TestTheTailBufferIsBounded(t *testing.T) {
 	tb := newTailBuffer(100, sc.Stream())
 	chunk := bytes.Repeat([]byte("x"), 64<<10)
 	for range 64 {
-		_, _ = tb.Write(chunk)
+		tb.write(chunk)
 	}
 	if len(tb.buf) > 400 {
 		t.Fatalf("the tail holds %d bytes", len(tb.buf))
@@ -23,7 +23,7 @@ func TestTheTailBufferIsBounded(t *testing.T) {
 	for _, n := range []int{0, -1, wire.MaxCommandTail + 1, 1 << 61} {
 		tb := newTailBuffer(n, sc.Stream())
 		for range 64 {
-			_, _ = tb.Write(chunk)
+			tb.write(chunk)
 		}
 		if len(tb.buf) != 0 {
 			t.Fatalf("tail %d: the buffer holds %d bytes", n, len(tb.buf))

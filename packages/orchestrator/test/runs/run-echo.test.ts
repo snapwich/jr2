@@ -9,11 +9,12 @@
 import { test } from "node:test";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import assert from "node:assert/strict";
-import { emit } from "xstate";
+import { emit, fromPromise } from "xstate";
 import type { EchoEvent } from "@jr2/agent-protocol/wire";
 import { doneEvent, requestReviewEvent } from "../_example-events.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { agentActorWith, type AgentRunInput, type MemoryKill } from "../../src/turns/actor.ts";
+import { boundRun } from "../../src/turns/registration.ts";
 import { workspace, type SandboxPort } from "../../src/authoring/workspace.ts";
 import { echoOutbox, RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
@@ -419,4 +420,34 @@ test("the replay is the story so far, then where the run stands now — not the 
   assert.equal(events.filter((e) => e.kind === "status").length, 1, "one status: the latest");
   assert.equal(events.at(-1)?.kind, "status", "…after the story, not interleaved with it");
   await host.stop(runId);
+});
+
+test("the lines of the run's Effects are not in the replay: an Emit before 1000 of them is there", async () => {
+  const { pushes, factory } = fakeEcho();
+  const host = new RunHost({ store: await mkStore(), sandbox: new EchoSandbox(), echo: factory });
+  const calls = fromPromise(async ({ system }) => {
+    for (let n = 0; n < 1000; n++) {
+      boundRun(system)!.marker!({ kind: "effect", slot: "page", effect: `e-${n}`, stage: "settled" });
+    }
+  });
+  const root = jr2Setup({
+    types: {} as { emitted: { type: "note"; message: string } },
+    events: [],
+    actors: { feature: echoDef(new MockFlueClient()).machine, calls },
+  }).createMachine({
+    id: "root",
+    initial: "opening",
+    states: {
+      opening: { entry: emit({ type: "note", message: "first" }), after: { 5: "calling" } },
+      calling: { invoke: { src: "calls", onDone: "working" } },
+      working: { invoke: { src: "feature" } },
+    },
+  });
+  host.register({ name: "calls", machine: root, provide: () => ({}) });
+  await host.start("calls");
+  await waitFor(() => pushes.length > 0);
+  assert.deepEqual(
+    pushes[0]!.events.flatMap((e) => (e.kind === "emit" ? [e.event.message] : [])),
+    ["first"],
+  );
 });

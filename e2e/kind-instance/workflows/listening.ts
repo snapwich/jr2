@@ -44,7 +44,7 @@ const body = jr2Setup({
     fail: fail(),
     listen: command(
       ["node", "-e", `require("net").createServer((s)=>s.end("jr2-command-pod\\n")).listen(${LISTEN_PORT},"0.0.0.0")`],
-      { env: { TOKEN: secret("echo-token") } },
+      { secrets: { TOKEN: secret("echo-token") } },
     ),
   },
 }).createMachine({

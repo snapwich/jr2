@@ -33,12 +33,20 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   re-enters `placing`: the apply is idempotent and the watch's first list answers at once (ADR-0063).
 - **The wait is visible; its reason is behind the token.**
   - The state is structure, so the Console lights `placing` and `observe()` carries it with no new field.
-  - The authenticated `RunStatus` has `waiting: [{ child, on: "node" | "quota" | "replacement", message, since }]`.
-    `message` is the scheduler's or the quota's own words, which can name nodes and taints, or the operator's for a
-    Proof that no node has. `jr2 status <run>` prints it. `replacement` is not a wait for capacity, and the metric of
-    the Workspaces that wait does not count it: the Workspace is in `provisioning`, and the operator makes its Sandbox
-    again, because its pod never started ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It has
-    one line of its own in the feed, `replacing`.
+  - The authenticated `RunStatus` has
+    `waiting: [{ child, on: "node" | "quota" | "replacement" | "function" | "effect", message, since }]`. `message` is
+    the scheduler's or the quota's own words, which can name nodes and taints, or the operator's for a Proof that no
+    node has. `jr2 status <run>` prints it. `replacement` is not a wait for capacity, and the metric of the Workspaces
+    that wait does not count it: the Workspace is in `provisioning`, and the operator makes its Sandbox again, because
+    its pod never started ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). It has one line of
+    its own in the feed, `replacing`. `function` is a Script or a Query that waits for its pod or for a bound, or that
+    has a request or an answer that waits, and it names its `slot` too
+    ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). It is no wait of a
+    Workspace, so it has no line in the feed, and a metric of its own counts it. `effect` is each other Effect that
+    waits before it runs, with its `slot`: a `command` for room in the Harness or for its Command pod, and an Effect of
+    an Effector for room there
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). It has no line in the
+    feed either.
   - The feed has two lines per wait: when it starts, with the reason, and when it ends ("placed after 3m12s"). The
     duration of a wait this Orchestrator process opened is read on the monotonic clock, so it is never negative. A wait
     opened before an Orchestrator restart has only its stored wall-clock start, so its duration is two wall-clock reads,

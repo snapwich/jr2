@@ -13,8 +13,10 @@ key. It is the same Gate as `src: "gate"`: it has the same id, the same events, 
 - `meta`: a zod object of the data that the state gives the Gate. The Gate checks the data when it opens.
 - `delivers`: the events that the Gate can give from a delivery or from its look.
 - `hooks`: a handler for each [Hook kind](../reference/glossary.md#hook-kind) and event key. A handler reads the payload
-  of a delivery, and gives one event of `delivers`, or `undefined` when the delivery is not for this Gate.
-- `look`: a read of the fact that the Gate waits for, with an `http` Effect that is marked `idempotent: true`.
+  of a delivery, and gives one event of `delivers`, `relook()` to make the look read again now, or `undefined` when the
+  delivery is not for this Gate.
+- `look`: a read of the fact that the Gate waits for. It is an `http` Effect that is marked `idempotent: true`, a
+  [Query](../reference/glossary.md#query), or a promise.
 
 The example is the [Workflow](../reference/glossary.md#workflow) `review`. A run waits for a review of one commit of one
 pull request. The `github` kind is `@jr2/orchestrator/hooks/github`, so your
@@ -34,6 +36,11 @@ A delivery of the kind and the event key goes to each open Gate whose handlers h
 payload with the Gate's `meta`. In the example, the handler gives `undefined` for a review of another pull request or of
 an older commit. A handler is pure and synchronous: it does no I/O and reads no clock.
 
+In the example, the delivery is the answer, so the handler gives the event. When a delivery says only that something
+changed, give [`relook()`](../reference/authoring-surface/relook.md), and the look reads the fact now.
+[Let the Gate read its own answer](answer-a-gate.md#let-the-gate-read-its-own-answer) has an example with the checks of
+a commit.
+
 The event of a handler has the Gate as its [Sender](../reference/glossary.md#sender), with the Hook as its
 [Caller](../reference/glossary.md#caller). The run takes the event only when it takes it from this Gate now, as for
 `jr2 send`.
@@ -46,7 +53,12 @@ read:
 
 - The look reads once after the Gate opens, again after each restart of the Orchestrator, and every `every` while the
   Gate is open. The default `every` is `"10m"`.
-- `until` gives one event of `delivers` from the read's output, or `undefined` for "not yet".
+- `until` gives one event of `delivers` from the read's output, or `undefined` for "not yet". In the example, the
+  `output` schema reads the JSON body, and [`returnedOf`](../reference/authoring-surface/returnedof.md) gives the list,
+  or `undefined` when the read did not pass.
+- When the read did not pass, for example with the status 401, the look reads again after `every`.
+  [`jr2 gates`](../reference/cli.md#gates) shows the error in `look.last.reason`, and `look.failed` counts the failures
+  in a row. The Orchestrator's log has a line `look-failed` with `reason=read-failed` and the error.
 - When the run takes the event, the look stops until the Gate opens again. The run's feed shows `looked`. A looked event
   has the Gate as its Sender and no Caller.
 - The `http` Effect of the look is an Effect, so the secret that it names is an entry of the `secrets` list, as
@@ -94,14 +106,16 @@ When a delivery comes, the door does these steps in this sequence:
 3. The kind reads the delivery. A handshake (a GitHub `ping`, a Discord `PING`, a Slack `url_verification`) gets the
    kind's answer and goes to no Gate.
 4. The kind's schema parses the payload.
-5. The door looks for a repeat: a delivery whose id or body this Hook got before.
+5. The door looks for a repeat: a delivery whose id or body this Hook got before. A repeat gets `seen: true` and goes to
+   no Gate, also when a handler would give `relook()`.
 6. The delivery goes to each open Gate, in each live run of a Workflow that the Hook may answer, whose handlers hear its
    kind and event key.
 
 The answer is the outcome:
-`{ delivery, seen, delivered: [{ run, workflow, gate, event }], refused: [{ run, gate, event?, reason }], ignored, sources }`.
-`ignored` counts the open Gates whose handler gave `undefined`. A Gate whose handler throws, or gives an event that the
-run does not take now, is in `refused`, and the run's feed shows `hook-refused`. The run continues.
+`{ delivery, seen, delivered: [{ run, workflow, gate, event }], relooked?: [{ run, workflow, gate }], refused: [{ run, gate, event?, reason }], ignored, sources }`.
+`relooked` is in the answer only when a handler gave `relook()`. `ignored` counts the open Gates whose handler gave
+`undefined`. A Gate whose handler throws, or gives an event that the run does not take now, is in `refused`, and the
+run's feed shows `hook-refused`. The run continues.
 
 To see what the door did, print the Hook's log. It keeps each delivery for `runs.retain` (30 days by default), newest
 first:
@@ -148,7 +162,9 @@ can add, replace or remove a handler by kind and event key, where `null` removes
   `gate(): "<key>" is not a part of a Gate slot (meta, delivers, hooks, look, reply) (ADR-0011)`
 - `gate()` refuses an empty `delivers`: `gate(): its delivers lists at least one event that defineEvent made (ADR-0011)`
 - `gate()` refuses a look whose read is a different Effect:
-  ``gate(): its look reads with <an http Effect that is not marked idempotent: true | a <kind> Effect> — a look reads again after each restore and every `every`, so its read is an http Effect marked idempotent: true, or a promise (ADR-0067) (ADR-0011)``
+  `gate(): its look's read is <an http Effect that is not marked idempotent: true | a <kind> Effect> — jr2 reads again after each restore and each time that it looks: the read is an http Effect marked idempotent: true, a Query, or a promise (fromPromise) (ADR-0067) (ADR-0011)`.
+  For a [Script](../reference/glossary.md#script), the text says that a Script needs a Workspace:
+  `gate(): its look's read is a Script, also not one marked idempotent: true — a Script needs a Workspace, and a read often runs when none is open: the read is an http Effect marked idempotent: true, a Query, or a promise (fromPromise) (ADR-0090) (ADR-0011)`
 - `gate()` refuses an `every` that is not a duration:
   `gate(): its look's every "<every>" is not a positive duration (like "90s", "10m", "2h") (ADR-0011)`
 - `createMachine` refuses an event of `delivers` that the Machine does not declare:

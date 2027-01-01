@@ -154,7 +154,55 @@ export function jsonOver(value: unknown, cap: number): boolean {
   return jsonSize(value, cap) > cap;
 }
 
-/** Run data past {@link MAX_CONTEXT_SIZE}: the body settles with the `size` ceiling. */
+/**
+ * How deep a Chart's run data may nest: its context, its output, and each value that a reference
+ * resolves in. Reaching it settles the body with the `size` ceiling. xstate and each reader of the
+ * run's snapshot walk it with a recursion, so a context 20,000 deep ended the process at the save of
+ * its run. A Chart's text (64) and a value that a function returned (64) fit in each other.
+ */
+export const MAX_CONTEXT_DEPTH = 256;
+
+/**
+ * Does `value` nest more than `max` deep? The walk goes at most `max` deep, so a cycle ends it, and
+ * it visits a shared object one time. `known` holds the depths of objects that are measured whole, as
+ * {@link jsonSize} holds their sizes.
+ */
+export function nestsDeeper(value: unknown, max: number, known: WeakMap<object, number> = new WeakMap()): boolean {
+  /** The depth of `v`, or a number above `room`. */
+  const depthOf = (v: unknown, room: number): number => {
+    if (typeof v !== "object" || v === null) return 0;
+    const seen = known.get(v);
+    if (seen !== undefined) return seen;
+    if (room <= 0) return 1;
+    let below = 0;
+    for (const x of Object.values(v)) {
+      below = Math.max(below, depthOf(x, room - 1));
+      if (below >= room) return below + 1;
+    }
+    known.set(v, below + 1);
+    return below + 1;
+  };
+  return depthOf(value, max) > max;
+}
+
+/** Why a value (`what`, as the detail names it) is more than run data may be, or undefined when it is not. `sizes`
+ * and `depths` hold what is measured whole. */
+export function boundFault(
+  what: string,
+  value: unknown,
+  sizes?: WeakMap<object, number>,
+  depths?: WeakMap<object, number>,
+): string | undefined {
+  // The size first: it bounds the length of each list that the walk of the depth visits.
+  if (jsonSize(value, MAX_CONTEXT_SIZE, sizes) > MAX_CONTEXT_SIZE) {
+    return `${what} is more than ${MAX_CONTEXT_SIZE} bytes of JSON; an Open body holds at most that`;
+  }
+  return nestsDeeper(value, MAX_CONTEXT_DEPTH, depths)
+    ? `${what} nests more than ${MAX_CONTEXT_DEPTH} deep; an Open body holds at most that`
+    : undefined;
+}
+
+/** Run data past {@link MAX_CONTEXT_SIZE} or {@link MAX_CONTEXT_DEPTH}: the body settles with the `size` ceiling. */
 export class ChartSizeFault extends Error {}
 
 /**

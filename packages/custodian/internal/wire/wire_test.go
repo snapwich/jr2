@@ -108,6 +108,39 @@ func TestSecretsListsEachNameOnce(t *testing.T) {
 	}
 }
 
+// ADR-0068: a secret in a `text` of `files` is one that the command names, so the Effector must hold it, to scrub it.
+func TestSecretsHasThoseOfACommandsTextFiles(t *testing.T) {
+	raw, _ := os.ReadFile(filepath.Join(fixtures, "command.start-files-and-secrets.json"))
+	var req StartRequest
+	if err := Decode(bytes.NewReader(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Secrets(); !reflect.DeepEqual(got, []string{"npm-token", "ghcr-auth"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Each output of a command in a Command pod is what the state of its Effect holds, as Go writes it. An output that
+// the Orchestrator would refuse is not written.
+func TestAnEffectStateHoldsEachOutputOfACommand(t *testing.T) {
+	for _, path := range fixtureNames(t, "command.output-") {
+		output, _ := os.ReadFile(path)
+		raw := []byte(`{"effect":"e","replica":{"name":"n","address":"a"},"state":"settled","output":` + string(output) + `}`)
+		var s EffectState
+		if err := Decode(bytes.NewReader(raw), &s); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		again, err := Encode(s)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		sameJSON(t, path, again, raw)
+	}
+	if raw, err := Encode(Output{Outcome: OutcomeExited, Command: &CommandPodOutput{Stdout: new(""), Stderr: new("")}}); err == nil {
+		t.Fatalf("an exited output with no code and no signal is written: %s", raw)
+	}
+}
+
 func TestEncodeDoesNotEscapeHTML(t *testing.T) {
 	out, _ := Encode(map[string]string{"a": "<&>"})
 	if string(out) != `{"a":"<&>"}` {
@@ -295,5 +328,27 @@ func TestAPinIsASha1OrASha256CommitID(t *testing.T) {
 	req.Push.Pairs[0].Published = strings.Repeat("b", 50)
 	if err := req.Validate(); err == nil {
 		t.Fatal("a pair of 50 hex is accepted")
+	}
+}
+
+// An expected sha256 that is no sha256 is a start to run, not a malformed one: an Agent's param can give it, so it
+// is output (ADR-0067). A start that lost the field is malformed.
+func TestAFileBodyAlwaysSaysItsExpectedSHA256(t *testing.T) {
+	read := func(name string) (*FileRef, error) {
+		raw, _ := os.ReadFile(filepath.Join(fixtures, name))
+		var req StartRequest
+		if err := Decode(bytes.NewReader(raw), &req); err != nil {
+			return nil, err
+		}
+		return req.Body.File, req.Validate()
+	}
+	if f, err := read("request.http-file-body.json"); err != nil || f.SHA256 != nil {
+		t.Fatalf("got %+v, %v", f, err)
+	}
+	if f, err := read("request.http-file-body-sha256-of-an-agent.json"); err != nil || f.SHA256 == nil || IsSHA256(*f.SHA256) {
+		t.Fatalf("got %+v, %v", f, err)
+	}
+	if _, err := read("reject.request-http-file-body-no-sha256.json"); err == nil || !strings.Contains(err.Error(), "no sha256") {
+		t.Fatalf("got %v", err)
 	}
 }

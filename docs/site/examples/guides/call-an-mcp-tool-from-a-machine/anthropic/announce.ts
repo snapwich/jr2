@@ -5,9 +5,11 @@ import {
   answer,
   defineEvent,
   fail,
+  faultOf,
   fromPick,
   jr2Setup,
   mcp,
+  passed,
   type McpCallOutput,
   type McpReadOutput,
 } from "@jr2/orchestrator";
@@ -46,7 +48,7 @@ type Ctx = Input & { rules?: string; brief?: string; channel?: string; text?: st
 const notReturned = (output: McpCallOutput): string =>
   output.outcome === "unknown"
     ? `jr2 cannot tell if the call acted: ${output.reason}. Do not call it again.`
-    : `The call did not run: ${"reason" in output ? output.reason : output.outcome}`;
+    : `The call did not run: ${faultOf(output)}`;
 
 // The text of a read or a prompt, or undefined when the server did not give it.
 const textOf = (output: McpReadOutput): string | undefined => (output.outcome === "returned" ? output.text : undefined);
@@ -63,8 +65,8 @@ export const machine = jr2Setup({
     // A resource and a prompt of the server: the Machine reads them before the writer starts.
     rules: mcp.read("slack-acme", "guide://announcements", { idempotent: true }),
     brief: mcp.prompt("slack-acme", "announcement", { input: z.object({ version: z.string() }), idempotent: true }),
-    // A search changes nothing, so it is safe to send two times.
-    search: mcp.call("slack-acme", "find_channel", { input: z.object({ query: z.string() }), idempotent: true }),
+    // A search changes nothing. The definition says so, and jr2 can send it two times.
+    search: mcp.call("slack-acme", "find_channel", { input: z.object({ query: z.string() }), reads: true }),
     // A post changes the channel, so jr2 sends it at most one time.
     post: mcp.call("slack-acme", "post_message", { input: z.object({ channel: z.string(), text: z.string() }) }),
     fail: fail(),
@@ -153,7 +155,7 @@ export const machine = jr2Setup({
             input: ({ context }) => ({ channel: context.channel!, text: context.text! }),
             onDone: [
               {
-                guard: ({ event }) => event.output.outcome === "returned" && !event.output.isError,
+                guard: ({ event }) => passed(event.output),
                 target: "ready",
                 actions: [assign({ posted: true }), answer(() => "The message went out.")],
               },

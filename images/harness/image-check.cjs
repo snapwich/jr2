@@ -11,7 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const allowed = [
-  /^\/usr\/local\/bin\/(node|tini|jr2-probe)$/,
+  /^\/usr\/local\/bin\/(node|tini|jr2-probe|jr2-launch)$/,
   /^\/opt\/jr2-harness\//,
   // The libraries that node links (`ldd`), and the dynamic loader, at their paths for each arch.
   /^\/(usr\/)?lib(64)?\/([^/]+-linux-gnu[^/]*\/)?[^/]+\.so(\.[0-9]+)*$/,

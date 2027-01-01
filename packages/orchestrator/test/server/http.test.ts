@@ -428,8 +428,13 @@ test("GET /workflows/:wrapper/chart-schema is the grammar narrowed to the Open b
   assert.deepEqual(agent.model?.enum, ["stub/model"]);
   assert.deepEqual(agent.workspace?.enum, ["none", "write"]);
   assert.ok(schema.$defs["jr2.ChartInvoke"].properties.src.anyOf[0]!.enum!.includes("coder"), "a lent src");
-  // The lent guard, and `jr2.failure` and `jr2.ready`, which every Chart has (ADR-0073, ADR-0075).
-  assert.deepEqual(schema.$defs["jr2.ChartGuard"].anyOf[0]!.enum, ["underLimit", "jr2.failure", "jr2.ready"]);
+  // The lent guard, and the guards of the kit that every Chart has (ADR-0070).
+  assert.deepEqual(schema.$defs["jr2.ChartGuard"].anyOf[0]!.enum, [
+    "underLimit",
+    "jr2.failure",
+    "jr2.ready",
+    "jr2.returned",
+  ]);
   // The arm of a lent guard with params.
   const withParams = schema.$defs["jr2.ChartGuard"].anyOf.find((g) => g.properties?.params && g.properties.type?.enum);
   assert.deepEqual(withParams?.properties?.type?.enum, ["underLimit"]);

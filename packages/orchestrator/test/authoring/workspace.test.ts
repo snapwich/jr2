@@ -35,6 +35,10 @@ import { observe, RunHost, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { fingerprintOf } from "../../src/runs/fingerprint.ts";
 import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
+import type { EffectRow } from "../../src/effects/effect.ts";
+import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
+import { FakeHarnessExec } from "../_effects.ts";
 import { approveDef, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 
 class FakeSandbox implements SandboxPort {
@@ -2760,6 +2764,63 @@ test("a delete that a crash cut short is done again by the restore (ADR-0012)", 
   await waitFor(() => destroyed(sandbox).length === 2);
   assert.deepEqual(destroyed(sandbox), [name, name]);
   await waitFor(() => savedDeleting(store, runId).length === 0);
+});
+
+test("the delete of a Sandbox ends the programs in it: the row of an aborted command says no more where they are (ADR-0067)", async () => {
+  // The Harness takes the start, and no kill gets to it.
+  const fake = new FakeHarnessExec();
+  const away = async () => {
+    throw new Error("socket hang up");
+  };
+  const deaf: ExecPortFactory = (endpoint) => ({ ...fake.port(endpoint), endCalls: away });
+  const body = jr2Setup({
+    events: [approveDef],
+    actors: { build: commandWith(deaf, ["sleep", "300"]) },
+  }).createMachine({
+    id: "builds",
+    on: { "workspace.lost": ".done" },
+    initial: "building",
+    states: {
+      building: {
+        invoke: [{ src: "build" }, { src: "gate", input: { gate: "hold", accepts: ["approve"] } }],
+        on: { approve: "done" },
+      },
+      done: { type: "final" },
+    },
+  });
+  // `leave`: the parent stops the Workspace, and the host deletes the Sandbox. `hold`: the body ends, and the Workspace does.
+  let starts = 0;
+  for (const gate of ["leave", "hold"]) {
+    starts += 1;
+    const store = await mkStore();
+    const sandbox = new FakeSandbox();
+    const host = new RunHost({ store, sandbox });
+    const machine = liveParent(workspace(body, {}), {});
+    host.register({ name: "leaves", machine, provide: () => ({}) });
+    const { runId } = await host.start("leaves");
+    await waitFor(() => host.gates(runId).length === 2 && fake.starts.length === starts);
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const destroy = sandbox.destroy.bind(sandbox);
+    sandbox.destroy = async (name) => {
+      await released;
+      await destroy(name);
+    };
+    host.sendToGate(runId, host.gates(runId).find((g) => g.gate.endsWith(gate))!.gate, { type: "approve" });
+    const row = async () =>
+      Object.values(((await store.load(runId))!.snapshot as { effects: Record<string, EffectRow> }).effects)[0]!;
+    const until = async (left: boolean) => {
+      for (const end = Date.now() + 5000; (await row()).state !== "aborted" || "left" in (await row()) !== left; ) {
+        assert.ok(Date.now() < end, `${gate}: ${JSON.stringify(await row())}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    await until(true);
+    release();
+    await until(false);
+    assert.equal(destroyed(sandbox).length, 1);
+    await host.stop(runId);
+  }
 });
 
 test("a Workspace that places a name the host is deleting waits for the delete (ADR-0012)", async () => {

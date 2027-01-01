@@ -120,7 +120,9 @@ type Runner struct {
 // Run sends the request in a session of its own and answers its outcome, scrubbed and bounded.
 func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	built := map[string]string{}
-	out := r.run(ctx, req, built)
+	large := &laneRead{lane: theLane}
+	defer large.release()
+	out := r.run(ctx, req, built, large)
 	s := r.Scrubber.With(built)
 	out.Reason = s.String(out.Reason)
 	if out.Mcp != nil {
@@ -138,7 +140,8 @@ func bound(m *wire.McpResult, s *scrub.Scrubber, maxBody int) {
 		for end > 0 && !utf8.RuneStart(m.Text[end]) {
 			end--
 		}
-		m.Text = m.Text[:end]
+		// A part of a string keeps the whole in the memory, and the Effector counts the part (ADR-0068).
+		m.Text = strings.Clone(m.Text[:end])
 		m.Truncated = true
 	}
 	if m.Structured != nil {
@@ -162,7 +165,8 @@ func (r *Runner) client() *http.Client {
 	return httpkind.NewClient(r.Roots, r.Guard)
 }
 
-func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string) wire.Output {
+func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[string]string,
+	large *laneRead) wire.Output {
 	m := req.Mcp
 	server, ok := r.Config.Mcp[m.Server]
 	if !ok {
@@ -211,7 +215,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	defer cancel()
 
 	s := &session{client: r.client(), url: target.String(), bearer: bearer, server: m.Server,
-		scrub: r.Scrubber.With(built)}
+		scrub: r.Scrubber.With(built), large: large}
 	// The session is deleted however the handshake ends, once initialize gave its id.
 	defer s.end()
 	if out, ok := s.handshake(ctx); !ok {
@@ -254,6 +258,8 @@ type session struct {
 	version string // the protocol version the server answered with
 	// scrub replaces each secret in the server's words before they are cut (ADR-0068).
 	scrub *scrub.Scrubber
+	// large counts what the Effect reads, for the one large answer at a time.
+	large *laneRead
 }
 
 // rpcError is a JSON-RPC error object.
@@ -426,7 +432,7 @@ func (s *session) exchange(ctx context.Context, id int, method string, params an
 	if media == "text/event-stream" {
 		answer, f = s.stream(ctx, resp.Body, want)
 	} else {
-		answer, f = readJSON(resp.Body, want)
+		answer, f = readJSON(s.large.reader(ctx, resp.Body), want)
 	}
 	if f != nil {
 		f.connected = true
@@ -460,8 +466,8 @@ func readJSON(body io.Reader, id string) (*message, *failure) {
 // that bring no new event id. The server then sends what follows that event; the request is not
 // sent again.
 func (s *session) stream(ctx context.Context, body io.Reader, id string) (*message, *failure) {
-	read := &streamRead{id: id}
-	answer, f := read.from(body)
+	read := &streamRead{id: id, passed: s.large.passed}
+	answer, f := read.from(s.large.reader(ctx, body))
 	for idle := 0; f != nil && f.ended && read.lastID != "" && idle < maxResumes; {
 		select {
 		case <-ctx.Done():
@@ -480,7 +486,7 @@ func (s *session) stream(ctx context.Context, body io.Reader, id string) (*messa
 			return nil, &failure{err: fmt.Errorf("the event stream ended before the answer, and the server "+
 				"answered its resume with HTTP %d", resp.StatusCode)}
 		}
-		answer, f = read.from(resp.Body)
+		answer, f = read.from(s.large.reader(ctx, resp.Body))
 		_ = resp.Body.Close()
 		if read.lastID == before {
 			idle++
@@ -510,6 +516,8 @@ type streamRead struct {
 	read   int
 	lastID string
 	retry  time.Duration
+	// passed is called after each event that is not the answer.
+	passed func()
 }
 
 // from reads server-sent events until the message that answers the id. A notification is passed
@@ -567,6 +575,7 @@ func (r *streamRead) from(body io.Reader) (*message, *failure) {
 			if m, f := dispatch(); m != nil || f != nil {
 				return m, f
 			}
+			r.passed()
 		}
 	}
 	if err := lines.Err(); err != nil {

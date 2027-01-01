@@ -27,6 +27,7 @@ rules:
   - delete
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - ""
@@ -52,6 +53,7 @@ rules:
   - jr2.dev
   resources:
   - commands
+  - functions
   verbs:
   - get
   - list
@@ -61,6 +63,7 @@ rules:
   - jr2.dev
   resources:
   - commands/finalizers
+  - functions/finalizers
   - workspaces/finalizers
   verbs:
   - update
@@ -68,6 +71,7 @@ rules:
   - jr2.dev
   resources:
   - commands/status
+  - functions/status
   - workspaces/status
   verbs:
   - get

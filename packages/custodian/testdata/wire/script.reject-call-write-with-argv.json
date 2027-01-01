@@ -1,0 +1,5 @@
+{
+  "call": "write",
+  "path": "a",
+  "argv": ["sh"]
+}

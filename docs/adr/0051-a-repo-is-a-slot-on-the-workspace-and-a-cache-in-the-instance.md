@@ -70,13 +70,15 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   "none" has one spelling and an empty map never reads as one somebody forgot to fill. An Open map still asks
   `customize` for at least one slot: Open says the composer names the slots, and a body that enumerates its checkouts
   (`task`) has nothing to do with none. Three Effects need a slot and are refused there, by `jr2 up` and at invoke, for
-  one reason: a `worktree()` cuts in a slot's clone, a `push` publishes a slot's branch, and a `command` with an Effect
-  secret runs against one commit of it (ADR-0067). A file-body `http` reads `/work` and stays. `/work` is an `emptyDir`,
-  so a Lost Sandbox takes everything with it — with a repository, pushed commits outlive the pod; here only what an
-  Effect sent out does, and the body hears `workspace.lost` as any body does. Storage that outlives the pod, the job's
-  "artifacts", is a decision of its own. Rejected: a placeholder repository bound to satisfy the rule — a clone nobody
-  uses, a Worktree that means nothing, a `cwd` that each Turn must then state, and a cache entry to warm. Rejected: a
-  new term for the repository-less Sandbox — the Glossary's Workspace never named a repository, so none was needed.
+  one reason: a `worktree()` cuts in a slot's clone, a `push` publishes a slot's branch, and a `command` with a `pin`,
+  or with an Effect secret and a clone, runs against one commit of it (ADR-0067). A file-body `http` reads `/work` and
+  stays, and so do a `command` with `files` and no `pin`, and one with secrets and `worktree: false`. `/work` is an
+  `emptyDir`, so a Lost Sandbox takes everything with it — with a repository, pushed commits outlive the pod; here only
+  what an Effect sent out does, and the body hears `workspace.lost` as any body does. Storage that outlives the pod, the
+  job's "artifacts", is a decision of its own. Rejected: a placeholder repository bound to satisfy the rule — a clone
+  nobody uses, a Worktree that means nothing, a `cwd` that each Turn must then state, and a cache entry to warm.
+  Rejected: a new term for the repository-less Sandbox — the Glossary's Workspace never named a repository, so none was
+  needed.
 
 - **The consumer binds with `customize`**, in the same call as Agents and the image, nested through `actors` like every
   other part: `customize(codeReview, { repos: { target: "git@github.com:ourorg/app.git" } })`. Any of the three forms is

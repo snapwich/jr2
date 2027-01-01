@@ -1022,6 +1022,151 @@
       },
       "id": 13,
       "panels": [],
+      "title": "Scripts and Queries",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The Scripts and the Queries that wait now, for all Workflows: for a pod or for a bound, or one of their programs, files, calls or answers waits for room. `jr2 status <run>` says for what each one waits. When this stays above 0, the cluster has too little capacity, or a bound is too low: those of Queries are in the config key functions.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind) (jr2_functions_waiting{namespace=\"$namespace\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Functions waiting",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The script pods and the query pods of the Instance now, for all Workflows. ready: a script pod of the pool that no Workspace has. serving: a script pod of a Workspace, or a pod of a Query. With no ready pod, the next Script of a new Workspace waits for one: see 'Script pods taken' on the Reliability dashboard.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 15,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, state) (jr2_function_pods{namespace=\"$namespace\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}: {{state}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Pods of functions",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "id": 16,
+      "panels": [],
       "title": "Gates",
       "type": "row"
     },
@@ -1058,9 +1203,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 24
+        "y": 33
       },
-      "id": 14,
+      "id": 17,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1106,9 +1251,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 24
+        "y": 33
       },
-      "id": 15,
+      "id": 18,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1172,9 +1317,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 41
       },
-      "id": 16,
+      "id": 19,
       "panels": [],
       "title": "Hooks and standing Workflows",
       "type": "row"
@@ -1258,9 +1403,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 42
       },
-      "id": 17,
+      "id": 20,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1372,9 +1517,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 42
       },
-      "id": 18,
+      "id": 21,
       "options": {
         "legend": {
           "calcs": [],
@@ -1410,9 +1555,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 50
       },
-      "id": 19,
+      "id": 22,
       "panels": [],
       "title": "Traces",
       "type": "row"
@@ -1452,9 +1597,9 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 51
       },
-      "id": 20,
+      "id": 23,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1520,9 +1665,9 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 61
       },
-      "id": 21,
+      "id": 24,
       "panels": [],
       "title": "jr2 itself",
       "type": "row"
@@ -1575,9 +1720,9 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 53
+        "y": 62
       },
-      "id": 22,
+      "id": 25,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1640,9 +1785,9 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 53
+        "y": 62
       },
-      "id": 23,
+      "id": 26,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1713,9 +1858,9 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 53
+        "y": 62
       },
-      "id": 24,
+      "id": 27,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1783,9 +1928,9 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 53
+        "y": 62
       },
-      "id": 25,
+      "id": 28,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1853,9 +1998,9 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 53
+        "y": 62
       },
-      "id": 26,
+      "id": 29,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1919,9 +2064,9 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 53
+        "y": 62
       },
-      "id": 27,
+      "id": 30,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -2049,9 +2194,9 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 57
+        "y": 66
       },
-      "id": 28,
+      "id": 31,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2116,9 +2261,9 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 57
+        "y": 66
       },
-      "id": 29,
+      "id": 32,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2244,9 +2389,9 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 57
+        "y": 66
       },
-      "id": 30,
+      "id": 33,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2312,9 +2457,9 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 57
+        "y": 66
       },
-      "id": 31,
+      "id": 34,
       "options": {
         "legend": {
           "calcs": [],

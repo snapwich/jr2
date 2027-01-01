@@ -151,20 +151,35 @@ function splitName(full: string): { prefix: Buffer; name: Buffer } | undefined {
 
 type PackEntry = { path: string; abs: string; type: EntryType; mode: number; target?: string };
 
-async function collect(dir: string): Promise<PackEntry[]> {
+/** Every entry under `dir`, in path order. `without` and `most`: those of {@link packAssembly}. */
+async function collect(dir: string, without: ReadonlySet<string>, most: number): Promise<PackEntry[]> {
   const out: PackEntry[] = [];
+  let bytes = BLOCK * 2;
+  /** Count the entry as the archive has it, before one byte of a file is read. */
+  const add = (entry: PackEntry, size = 0): void => {
+    if (most !== Infinity) {
+      for (const block of header(entry.path, entry.type, entry.mode, size, entry.target ?? "")) bytes += block.length;
+      bytes += Math.ceil(size / BLOCK) * BLOCK;
+      if (bytes > most) {
+        const less = without.size === 0 ? "" : ` without ${[...without].join(" and ")}`;
+        throw new AssemblyTarRefusal("", `it has more than ${most} bytes${less}, which is its bound`);
+      }
+    }
+    out.push(entry);
+  };
   const walk = async (absDir: string, relDir: string): Promise<void> => {
     for (const name of await readdir(absDir)) {
+      if (relDir === "" && without.has(name)) continue;
       const path = relDir === "" ? name : `${relDir}/${name}`;
       const abs = join(absDir, name);
       const st = await lstat(abs);
       if (st.isDirectory()) {
-        out.push({ path, abs, type: "dir", mode: st.mode & 0o7777 });
+        add({ path, abs, type: "dir", mode: st.mode & 0o7777 });
         await walk(abs, path);
       } else if (st.isFile()) {
-        out.push({ path, abs, type: "file", mode: st.mode & 0o7777 });
+        add({ path, abs, type: "file", mode: st.mode & 0o7777 }, st.size);
       } else if (st.isSymbolicLink()) {
-        out.push({ path, abs, type: "symlink", mode: 0o777, target: await readlink(abs) });
+        add({ path, abs, type: "symlink", mode: 0o777, target: await readlink(abs) });
       } else {
         throw new AssemblyTarRefusal(path, "it is not a directory, a regular file or a symlink");
       }
@@ -247,10 +262,16 @@ function ustarBlock(
 /**
  * Pack the tree at `dir` into one ustar archive (ADR-0069). The root itself is not an entry.
  * Refuses, naming the entry, anything the door would refuse: a special file, an absolute or
- * escaping symlink target, a path or a target longer than 4096 bytes.
+ * escaping symlink target, a path or a target longer than 4096 bytes. `without`: the names at the
+ * root of the tree that the archive leaves out, with all that is under them. `most`: the bound of the
+ * archive in bytes. A tree above it is refused before a file of it is read.
  */
-export async function packAssembly(dir: string): Promise<Buffer> {
-  const entries = await collect(dir);
+export async function packAssembly(
+  dir: string,
+  without: ReadonlySet<string> = new Set(),
+  most = Infinity,
+): Promise<Buffer> {
+  const entries = await collect(dir, without, most);
   const links = new Map<string, string>();
   for (const e of entries) if (e.type === "symlink") links.set(e.path, e.target!);
   const parts: Buffer[] = [];
@@ -272,6 +293,19 @@ export async function packAssembly(dir: string): Promise<Buffer> {
   parts.push(Buffer.alloc(BLOCK * 2));
   return Buffer.concat(parts);
 }
+
+/** What the pod of a function does not get of an Assembly (ADR-0069): a function builds no image, and the config is reach
+ * and credentials. */
+const NOT_FOR_A_FUNCTION: ReadonlySet<string> = new Set(["images", "jr2.config.ts"]);
+
+/**
+ * Pack the tree that a script pod or a query pod gets of the Assembly at `dir` (ADR-0069, ADR-0090): the archive of
+ * {@link packAssembly} without `images/` and `jr2.config.ts` at the root. `jr2 up` measures these bytes, and the `tree`
+ * frames of the wire carry the same ones. A symlink into `images/` stays, and names nothing in the pod. `most`: the bound
+ * of the archive in bytes, as in {@link packAssembly}.
+ */
+export const packFunctionTree = (dir: string, most?: number): Promise<Buffer> =>
+  packAssembly(dir, NOT_FOR_A_FUNCTION, most);
 
 // ---------------------------------------------------------------------------------------------
 // Unpack

@@ -9,9 +9,9 @@ import {
   file,
   http,
   jr2Setup,
+  passed,
   secret,
   workspace,
-  type CommandOutput,
   type Workspaced,
 } from "@jr2/orchestrator";
 
@@ -29,8 +29,6 @@ const edited = defineEvent({
 const runInput = z.object({ week: z.string() });
 // `never`: the Workspace has no Repo Slot, so the handles hold no path and no branch.
 type BodyInput = Workspaced<z.infer<typeof runInput>, never>;
-
-const passed = (output: CommandOutput): boolean => output.outcome === "exited" && output.code === 0;
 
 const body = jr2Setup({
   types: {} as { context: BodyInput; input: BodyInput },
@@ -87,10 +85,7 @@ const body = jr2Setup({
       invoke: {
         src: "upload",
         input: ({ context }) => ({ week: context.week }),
-        onDone: [
-          { guard: ({ event }) => event.output.outcome === "response" && event.output.status < 300, target: "done" },
-          { target: "failed" },
-        ],
+        onDone: [{ guard: ({ event }) => passed(event.output), target: "done" }, { target: "failed" }],
       },
     },
     done: { type: "final" },

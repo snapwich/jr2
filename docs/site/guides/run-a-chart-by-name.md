@@ -174,6 +174,8 @@ this wrapper lends. Its description is the Chart briefing: the rules for how to 
 ## Read next
 
 - [Charts](../concepts/charts.md)
+- [Lend a Script or a Query](let-an-agent-write-a-chart.md#lend-a-script-or-a-query): a Chart file that uses one of
+  each.
 - [Start a run](start-a-run.md)
 - [Let an Agent write a Chart](let-an-agent-write-a-chart.md)
 - Reference: [`chartSchema`](../reference/authoring-surface/chartschema.md),

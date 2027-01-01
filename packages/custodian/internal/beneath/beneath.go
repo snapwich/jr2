@@ -21,19 +21,20 @@ func refuse(format string, args ...any) error { return &Refused{Reason: fmt.Spri
 
 // Clean checks a relative path the Agent named before the kernel sees it: not empty, not
 // absolute, no NUL, no `..` component. The kernel refuses these too; checking first gives the
-// Agent a reason in words.
+// Agent a reason in words. The reason does not repeat the path, which has no bound here: the caller
+// names it.
 func Clean(rel string) error {
 	switch {
 	case rel == "":
 		return refuse("the path is empty")
 	case strings.HasPrefix(rel, "/"):
-		return refuse("the path %q is absolute; name a path inside the Worktree", rel)
+		return refuse("the path is absolute; name a path inside the Worktree")
 	case strings.ContainsRune(rel, 0):
 		return refuse("the path holds a NUL byte")
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
 		if seg == ".." {
-			return refuse("the path %q holds a `..` component", rel)
+			return refuse("the path holds a `..` component")
 		}
 	}
 	return nil

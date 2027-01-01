@@ -8,35 +8,49 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
+import { headAndBytes } from "@jr2/agent-protocol/head-and-bytes";
 import {
   createEffectorClient,
   createMacClient,
   DispatchOutputShape,
   DispatchStartShape,
   EffectorForged,
+  EffectorMalformed,
   EffectorNotSent,
   EffectorRefused,
   EffectStateShape,
   MacAnswerShape,
   MacRequestShape,
+  MAX_HTTP_BODY_BYTES,
   PushOutputShape,
+  CommandPodOutputShape,
+  CommandPodStartShape,
   RefusalShape,
+  ScriptCallShape,
+  ScriptCallStateShape,
+  ScriptOpenShape,
+  ScriptStateShape,
   StartRequestShape,
+  streamPartOf,
+  StreamShape,
+  type CommandPodStart,
   type EffectorTransport,
+  type HttpStartRequest,
 } from "../../src/effects/effector-wire.ts";
 import { basic, bearer, file, httpParts, secret, startRequestOf, text } from "../../src/effects/http-parts.ts";
-import type { CommandParts, McpParts } from "../../src/effects/effect.ts";
+import type { McpParts } from "../../src/effects/effect.ts";
+import { pushParts, pushStartOf, fileStartOf } from "../../src/effects/sandbox-effect.ts";
 import {
-  commandEnvParts,
+  argvOf,
+  commandFilesOf,
+  commandParts,
   commandStartOf,
-  pushParts,
-  pushStartOf,
-  fileStartOf,
-  type CommandEnv,
-} from "../../src/effects/sandbox-effect.ts";
+  type CommandOptions,
+} from "../../src/effects/command-parts.ts";
+import { arg, fileAt } from "../../src/effects/effect.ts";
 import { dispatchParts, dispatchStartOf } from "../../src/effects/dispatch-effect.ts";
 import { mcp, mcpStartOf } from "../../src/effects/mcp-effect.ts";
-import { FakeEffector } from "../_effector.ts";
+import { FakeEffector, noBytes } from "../_effector.ts";
 
 /** The fixtures, by the relative path the ADR names: one directory both languages read. */
 const FIXTURES = fileURLToPath(new URL("../../../custodian/testdata/wire/", import.meta.url));
@@ -130,45 +144,17 @@ test("every request fixture is what a definition encodes", () => {
       "jr2/run-1",
       {},
     ),
-    "request.command-env.json": commandStartOf(
-      commandParts(["terraform", "apply", "-auto-approve"], {
-        AWS_SECRET: secret("aws"),
-        KUBECONFIG: secret("kube").path,
-      }),
-      ["terraform", "apply", "-auto-approve"],
-      repo("https://github.com/ourorg/app.git"),
-      "jr2/run-1",
+    "request.http-file-body.json": fileBodyExpecting(null),
+    // An expected sha256 (ADR-0067): each string is one to compare, also one that is no sha256, which the Effector
+    // settles `refused`. Only null, in the fixture above, is "no check".
+    "request.http-file-body-sha256.json": fileBodyExpecting(
+      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     ),
-    // ADR-0068: a credentialed command in a Command pod names the Command object's value.
-    "request.command-pod.json": commandStartOf(
-      commandParts(["terraform", "apply", "-auto-approve"], {
-        AWS_SECRET: secret("aws"),
-        KUBECONFIG: secret("kube").path,
-      }),
-      ["terraform", "apply", "-auto-approve"],
-      repo("https://github.com/ourorg/app.git"),
-      "jr2/run-1",
-      undefined,
-      "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
-    ),
-    // ADR-0068: a credentialed command whose argv runs a file of the commit keeps no tail (`tail: 0`).
-    "request.command-no-tail.json": commandStartOf(
-      { ...commandParts(["sh", "scripts/release.sh"], { NPM_TOKEN: secret("npm") }), tail: 0 },
-      ["sh", "scripts/release.sh"],
-      repo("https://github.com/ourorg/app.git"),
-      "jr2/run-1",
-      undefined,
-      "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
-    ),
-    "request.http-file-body.json": fileStartOf(
-      httpParts({
-        method: "PUT",
-        url: "https://files.example.com/reports",
-        auth: bearer(secret("files")),
-        body: file("dist/report.pdf", { contentType: "application/pdf" }),
-      }),
-      "app/jr2-run-1",
-      { path: "dist/report.pdf" },
+    "request.http-file-body-sha256-of-an-agent.json": fileBodyExpecting("none"),
+    // Query parameters, as they are: the Effector encodes them. And the largest bound of a body.
+    "request.http-query-largest-body.json": startRequestOf(
+      httpParts({ method: "GET", url: "https://api.example.com/search?v=1", maxBody: MAX_HTTP_BODY_BYTES }),
+      { path: ["issues"], query: { q: 'is:open label:"needs review"', page: "2", "": "&=", ü: "%2e" } },
     ),
     // The dispatch kind (ADR-0071): a foreign start, its body whole, the token by name, the key.
     "request.dispatch-start.json": dispatchStartOf(
@@ -221,10 +207,91 @@ test("every request fixture is what a definition encodes", () => {
     ),
     "request.mcp-prompt.json": mcpStartOf(mcpParts(mcp.prompt("notes", "release-note")), { version: "1.2.0" }),
   };
-  assert.deepEqual(named("request.").sort(), Object.keys(cases).sort(), "one case per request fixture");
+  const requests = named("request.");
+  assert.deepEqual(requests.sort(), Object.keys(cases).sort(), "one case per request fixture");
   for (const [name, encoded] of Object.entries(cases)) {
     assert.deepEqual(JSON.parse(JSON.stringify(encoded)), normalize(fixture(name)), name);
   }
+});
+
+/** A file body's start, with the sha256 that its author expects. */
+function fileBodyExpecting(sha256: string | null): HttpStartRequest {
+  return fileStartOf(
+    httpParts({
+      method: "PUT",
+      url: "https://files.example.com/reports",
+      auth: bearer(secret("files")),
+      body: file("dist/report.pdf", { contentType: "application/pdf" }),
+    }),
+    "app/jr2-run-1",
+    { path: "dist/report.pdf", ...(sha256 === null ? {} : { sha256 }) },
+  );
+}
+
+test("the start fixtures of a command are what a definition encodes (ADR-0068)", () => {
+  const url = "https://github.com/ourorg/app.git";
+  const tree = "app/jr2-run-1";
+  const clone = { repo: { gitDir: "app/default/.git", worktree: tree }, url, branch: "jr2/run-1" };
+  const pin = "3f1c2b7a9d4e4f60a1b2c3d4e5f6071829304a5b";
+  const sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  const from = { to: "package.tgz", from: arg("tarball"), sha256: arg("sha256") };
+  const encode = (
+    argv: Parameters<typeof commandParts>[0],
+    options: CommandOptions,
+    run: { worktree?: string; clone?: typeof clone & { pin?: string } } = {},
+  ) => {
+    const parts = commandParts(argv, options);
+    const input = { tarball: "dist/app-1.2.0.tgz", sha256 };
+    const files = commandFilesOf("slot", parts, input, run.worktree ?? tree);
+    assert.ok(!("fault" in files), JSON.stringify(files));
+    return commandStartOf(parts, {
+      argv: argvOf("slot", parts, input),
+      ...files,
+      ...(run.clone ? { clone: run.clone } : {}),
+      value: "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
+    });
+  };
+  const cases: Record<string, unknown> = {
+    "command.start-files-and-secrets.json": encode(["npm", "publish", fileAt("package.tgz")], {
+      env: { CI: "1", DOCKER_FILE: fileAt(".docker/config.json") },
+      secrets: { NPM_TOKEN: secret("npm-token"), NPM_TOKEN_FILE: secret("npm-token").path },
+      files: [from, { to: ".docker/config.json", text: text`{"auths":{"ghcr.io":{"auth":"${secret("ghcr-auth")}"}}}` }],
+      tail: 0,
+    }),
+    "command.start-no-worktree.json": encode(["psql", "-f", "-"], {
+      secrets: { PGPASSWORD: secret("pg") },
+      stdin: "select 1;\n",
+      worktree: false,
+      timeout: "10m",
+    }),
+    "command.start-pin-and-files.json": encode(
+      ["npm", "test"],
+      { pin: true, files: [from], timeout: "10m" },
+      { clone: { ...clone, pin } },
+    ),
+    "command.start-pin.json": encode(
+      ["npm", "test"],
+      { pin: true, output: z.object({}), timeout: "10m" },
+      { clone: { ...clone, pin } },
+    ),
+    "command.start-secret-on-the-tip.json": encode(
+      ["make", "release"],
+      { secrets: { NPM_TOKEN: secret("npm-token") }, tail: 0, timeout: "10m" },
+      { clone },
+    ),
+  };
+  for (const [name, encoded] of Object.entries(cases)) {
+    assert.deepEqual(CommandPodStartShape.parse(encoded), fixture(name), name);
+  }
+  // In a Workspace with no Repo Slot the file is beneath the work root, and no check has a word of its own.
+  const root = encode(
+    ["wc", fileAt("a.txt")],
+    { files: [{ to: "a.txt", from: "a.txt" }], timeout: "10m" },
+    { worktree: "." },
+  );
+  const { maxOutput: _maxOutput, ...rest } = (fixture("command.start-file-of-the-work-root.json") as CommandPodStart)
+    .command;
+  assert.deepEqual(root.command, rest);
 });
 
 /** An mcp Effect's parts, off its slot logic. */
@@ -235,11 +302,6 @@ function mcpParts(logic: unknown): McpParts {
 /** A Repo Slot's repositories as the request fixtures name them. */
 function repo(url: string) {
   return { gitDir: "app/default/.git", worktree: "app/jr2-run-1", url };
-}
-
-/** A credentialed command's parts, as `command(argv, { env })` builds them. */
-function commandParts(argv: string[], env: CommandEnv): CommandParts {
-  return { kind: "command", argv, timeoutMs: 600_000, tail: 4096, ...commandEnvParts(env) };
 }
 
 /** The fixture `x-trace` header is two literal parts; the `text` template joins adjacent text. */
@@ -298,6 +360,74 @@ test("every answer fixture decodes strictly; every reject fixture is refused", (
   for (const name of named("reject.response")) {
     assert.ok(!EffectStateShape.safeParse(fixture(name)).success, name);
   }
+});
+
+test("the fixtures of a pinned Script's routes: each request and each answer parses, and each reject is refused (ADR-0068)", () => {
+  const shapes = {
+    open: ScriptOpenShape,
+    state: ScriptStateShape,
+    call: ScriptCallShape,
+    answer: ScriptCallStateShape,
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const good = named(`script.${name}`);
+    assert.ok(good.length > 0, name);
+    for (const file of good) assert.deepEqual(shape.parse(fixture(file)), fixture(file), file);
+  }
+  const rejects = named("script.reject-");
+  assert.ok(rejects.length >= 14);
+  for (const file of rejects) {
+    const shape = file.startsWith("script.reject-open-") ? ScriptOpenShape : ScriptCallShape;
+    assert.ok(!shape.safeParse(fixture(file)).success, file);
+  }
+});
+
+test("the fixtures of the start and the output of a command in a Command pod: each good one parses, and each reject is refused (ADR-0068)", () => {
+  for (const [name, shape] of Object.entries({ start: CommandPodStartShape, output: CommandPodOutputShape })) {
+    const good = named(`command.${name}-`);
+    const rejects = named(`command.reject-${name}-`);
+    assert.ok(good.length >= 6 && rejects.length >= 5, name);
+    for (const file of good) assert.deepEqual(shape.parse(fixture(file)), fixture(file), file);
+    for (const file of rejects) assert.ok(!shape.safeParse(fixture(file)).success, file);
+  }
+});
+
+test("the fixtures of a stream: each answer parses, each reject is refused, and a part goes on at the position of its ask (ADR-0068)", () => {
+  const good = named("stream.answer-");
+  const rejects = named("stream.reject-");
+  assert.ok(good.length >= 4 && rejects.length >= 4);
+  for (const file of good) assert.deepEqual(StreamShape.parse(fixture(file)), fixture(file), file);
+  for (const file of rejects) assert.ok(!StreamShape.safeParse(fixture(file)).success, file);
+  const body = headAndBytes(fixture("stream.answer-start.json"), [Buffer.from("né\nb\u20ac")]);
+  assert.deepEqual(streamPartOf(body, 0), { text: "né\nb\u20ac", next: 8, dropped: 0, ended: false });
+  assert.equal(streamPartOf(body, undefined).next, 8);
+  for (const offset of [1, 8]) assert.throws(() => streamPartOf(body, offset), EffectorMalformed);
+  const late = headAndBytes(fixture("stream.answer-dropped.json"), [new Uint8Array(1572864 - 524288 - 4)]);
+  assert.equal(streamPartOf(late, 4).dropped, 524288);
+});
+
+test("the client asks for the stream of a command on the replica that holds it (ADR-0068)", async () => {
+  const sent: string[] = [];
+  const answers = [
+    { status: 200, bytes: headAndBytes(fixture("stream.answer-start.json"), [Buffer.from("one\ntwo\n")]) },
+    { status: 404, bytes: Buffer.from("{}") },
+    { status: 400, bytes: Buffer.from("{}") },
+    { status: 502, bytes: Buffer.from("") },
+  ];
+  const client = createEffectorClient({
+    transport: {
+      proven: true,
+      replicas: async () => assert.fail("the replica is known"),
+      send: async () => assert.fail("the answer is bytes"),
+      sendBytes: async (address, method, path) => (sent.push(`${method} ${address}${path}`), answers.shift()!),
+    },
+  });
+  const replica = { name: "a", address: "10.0.0.1:8444" };
+  assert.equal((await client.stream(replica, "e/1", undefined, signal))?.text, "one\ntwo\n");
+  assert.equal(await client.stream(replica, "e/1", 8, signal), undefined);
+  assert.deepEqual(sent, ["GET 10.0.0.1:8444/effects/e%2F1/stream", "GET 10.0.0.1:8444/effects/e%2F1/stream?offset=8"]);
+  await assert.rejects(client.stream(replica, "e/1", 8, signal), EffectorRefused);
+  await assert.rejects(client.stream(replica, "e/1", 8, signal), /with 502/);
 });
 
 test("the mac check's fixtures: the request and the answers parse, each reject is refused, and the signature is the HMAC of the bytes (ADR-0068)", () => {
@@ -390,6 +520,7 @@ test("a client takes only a transport that proves both keys, and a start sends n
   const recording: EffectorTransport = {
     proven: true,
     replicas: fake.transport.replicas,
+    sendBytes: noBytes,
     send: (...args) => {
       sent.push(args);
       return fake.transport.send(...args);
@@ -410,6 +541,28 @@ test("find asks every replica: the one that holds it, or none", async () => {
   assert.equal(found?.replica.name, fake.starts[0]!.replica);
   assert.equal(await client.find("nobody", signal), undefined);
   assert.equal(fake.calls.filter((c) => c.method === "GET" && c.path === "/effects/nobody").length, 3);
+});
+
+test("a drop goes to the path of the outcome: gone, held by no replica, in flight, and an answer that is none of these (ADR-0068, ADR-0090)", async () => {
+  const sent: string[] = [];
+  const answering = (status: number, name: string) =>
+    createEffectorClient({
+      transport: {
+        proven: true,
+        replicas: async () => ["10.0.0.1:8444"],
+        sendBytes: noBytes,
+        send: async (_address, method, path) => {
+          sent.push(`${method} ${path}`);
+          return { status, headers: {}, body: JSON.stringify(fixture(name)) };
+        },
+      },
+    }).drop("e1", signal);
+  assert.equal(await answering(200, "response.dropped.json"), true);
+  assert.equal(await answering(404, "response.unknown.json"), true);
+  assert.equal(await answering(405, "response.refusal-drop.json"), false);
+  await assert.rejects(answering(200, "response.settled-unknown.json"), /answered a drop with 200/);
+  await assert.rejects(answering(400, "response.refusal-malformed.json"), /answered a drop with 400/);
+  assert.deepEqual(new Set(sent), new Set(["DELETE /effects/e1/outcome"]));
 });
 
 test("a stopping replica starts nothing, and another takes it; none left is EffectorNotSent", async () => {
@@ -435,6 +588,7 @@ test("a peer that does not prove the Effector's key is forged, and starts nothin
   const refusing: EffectorTransport = {
     proven: true,
     replicas: async () => ["10.0.0.1:8444"],
+    sendBytes: noBytes,
     send: async () => ({ status: 400, headers: {}, body: '{"error":"the request is malformed: x"}' }),
   };
   await assert.rejects(createEffectorClient({ transport: refusing }).start("e1", req, signal), EffectorRefused);

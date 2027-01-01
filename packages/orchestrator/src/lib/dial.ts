@@ -285,3 +285,12 @@ export function neverDelivered(err: unknown, depth = 0): boolean {
   if (Array.isArray(errors) && errors.some((nested) => neverDelivered(nested, depth + 1))) return true;
   return neverDelivered(cause, depth + 1);
 }
+
+/**
+ * Did a `fetch` reject because of what it was called with, before it dialed: a body of a type that it does not send, an url
+ * that is no url, a header that is no header? The global `fetch`, `dialFetch` and `pinnedFetch` say each failure of the
+ * transport as `TypeError("fetch failed")`, and each other `TypeError` is one of these. No byte left, and no retry mends it.
+ */
+export function isCallDefect(err: unknown): boolean {
+  return err instanceof TypeError && err.message !== "fetch failed";
+}

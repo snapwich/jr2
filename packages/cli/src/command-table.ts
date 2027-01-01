@@ -149,6 +149,11 @@ const JSON_REPORT = {
   name: "json",
   description: "print the one report object on stdout instead of the table",
 } as const satisfies Flag;
+/** The output of the Effects in the lines of a run's feed (effect-output.ts). */
+const OUTPUT_FLAG = {
+  name: "output",
+  description: "also print what the run's Effects write while they run, each line as `<slot> │ <line>`",
+} as const satisfies Flag;
 /** The nodes of a `jr2 cluster` command, as `kubectl` selects them. */
 const SELECTOR_FLAG = {
   name: "selector",
@@ -271,7 +276,7 @@ const TABLE = [
     ],
     env: [],
     summary:
-      "remove what no live thing holds: Workspace objects past their shutdown time, Command objects of no held Workspace, converged ConfigMaps of Assemblies that nothing holds, the Repo cache's old Repos, and jr2's images that no live root names",
+      "remove what no live thing holds: Workspace objects past their shutdown time, Command objects of no held Workspace, Function objects of no held Workspace or Assembly, converged ConfigMaps of Assemblies that nothing holds, the Repo cache's old Repos, and jr2's images that no live root names",
     lines: [
       "the held Assemblies are the Orchestrator's answer to GET /assembly; when it does not answer, every converged ConfigMap of that Instance is kept",
       "the Repo cache is swept by kubectl exec of instance-cache gc, with your kube credentials",
@@ -313,7 +318,7 @@ const TABLE = [
       "applies jr2's admission policies: run it again after an upgrade when an Instance has operator.manage: false",
       "then does what jr2 cluster prove does, and asks for each lower Level that would cover a failure",
       "a cordoned node is left out, and named; a node that jr2 cannot read gets no install and no Proof, and is named",
-      "exits 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no Trial ran",
+      "exits 1 when a node where a Trial ran can serve no Sandbox or no query pod, when the operator's bound does not hold, or when no Trial ran",
     ],
     forms: [
       {
@@ -335,13 +340,13 @@ const TABLE = [
     args: [],
     flags: [SELECTOR_FLAG, KIT_REGISTRY_FLAG, CONTEXT_FLAG],
     env: [],
-    summary: "try each Requirement of a Sandbox on each node, and write the Proofs",
+    summary: "try each Requirement of a Sandbox and of a query pod on each node, and write the Proofs",
     lines: [
-      "one run for each RuntimeClass that the cluster's record names; it installs nothing and asks nothing",
+      "one run for each RuntimeClass that the cluster's record names, and one for a query pod; it installs nothing and asks nothing",
       "a Trial that fails, or that gives no result two times, takes the Proof of the node away",
       "names each live Sandbox on a node that has no Proof that the Sandbox needs now",
       "with operator.manage: false, jr2 up writes no Proof: the cluster's admin runs this command",
-      "exits 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not hold, or when no Trial ran",
+      "exits 1 when a node where a Trial ran can serve no Sandbox or no query pod, when the operator's bound does not hold, or when no Trial ran",
     ],
     output: ACTIVITY,
     adrs: ["0089", "0085"],
@@ -430,6 +435,7 @@ const TABLE = [
     flags: [
       { name: "input", value: "json", description: "the run's input, as a JSON object (default: {})" },
       { name: "detach", description: "print the runId and return, and do not stream" },
+      OUTPUT_FLAG,
       {
         name: "drop-held",
         description: "resume a paused standing Workflow with no held item: its held items are not carried",
@@ -440,6 +446,7 @@ const TABLE = [
     summary: "start a run; stream activity, print terminal result",
     lines: [
       "--detach: just print the runId and return",
+      "--output: a program of a Script is `<slot>[<number>]`, and an Effect of a child Machine is `<slot> in <child>`",
       "a Chart in `--input` is its TOML text, a JSON string; a Chart that the door refuses prints one line for each rule that it fails",
       "exits 0 only for a run that ended done, and 1 for every other end: failed, error, cancelled, lost, drifted, or parked before it settled; a failed run prints its reason",
       "a standing Workflow: jr2 starts its run, so `jr2 run` only resumes a paused one, prints the new run, and returns",
@@ -502,6 +509,8 @@ const TABLE = [
     summary: "list the open Gates that this Caller may answer, across the live runs, oldest first",
     lines: [
       "each Gate is an entry: runId, workflow, gate, path, accepts, acceptsNow, meta, openedAt, and hook (the Hook kinds that it hears); never a run's context",
+      "an entry of a Gate with a look has look: `last`, its last read (when, passed or failed, and the reason), and `failed`, how many reads in a row failed",
+      "look.waits, with the reason and since when, is there while the read waits, for a query pod or for room in the Effector: it has not failed",
       "needs the answer scope; a scope that names single Gates ({ workflow, gates }) lists only those Gates",
       "`jr2 send <runId> --gate <gate> --event <name>` answers one",
     ],
@@ -517,6 +526,7 @@ const TABLE = [
       "print a run's current status (read-through), or, when given none, the Instance: its held Assemblies, the Requirements as the last converge reported them, the operator, the Instance Custodian and each Repo of its cache",
     lines: [
       "a failed run prints its reason beside the result: failed: <reason>",
+      "a run prints on stderr one waiting: line for each Workspace and each Effect that waits, with the reason, and one script: or query: line for each Script and Query that runs and for the newest 20 that ended, with the Machine that invokes it, how it ended, the runs that it used and the programs of a Script",
       "a run prints on stderr one incident: line for each Incident on its record, an incidents dropped: line when the bound dropped some, and one workspace line for the figures of each Sandbox",
       "then a usage: line with the run's tokens and cost (at least, and why, while the Usage is not complete), and one usage: line for each Agent and model when there is more than one, or when the Usage has a rest (usage: other Agents:)",
       "bare status reads the cluster with your kube credentials, and the cache's Repos by kubectl exec of instance-cache status: kube RBAC is the gate",
@@ -531,12 +541,16 @@ const TABLE = [
     verb: "watch",
     args: [RUN_ID],
     flags: [
+      OUTPUT_FLAG,
       { name: "json", description: "print each status as one JSON line, and the other events on stderr" },
       ...TARGET_FLAGS,
     ],
     env: TARGET_ENV,
     summary: "follow a run's feed to its end, with the lines that `jr2 run` prints while it is attached",
-    lines: ["on attach it prints where the run is now; an ended run prints its last status once"],
+    lines: [
+      "on attach it prints where the run is now; an ended run prints its last status once",
+      "--output: a program of a Script is `<slot>[<number>]`, and an Effect of a child Machine is `<slot> in <child>`; only what comes after the attach, and with --json on stderr",
+    ],
     output: [{ kind: "report" }],
     adrs: ["0009", "0022"],
   },

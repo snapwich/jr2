@@ -57,6 +57,7 @@ import { refusalsReaderOf, WorkspaceReports } from "./workspace-report.ts";
 import { contextScopeOf } from "../turn/project-context.ts";
 import { OutputFolder } from "../tools/output-folder.ts";
 import { keepSendOver } from "../turn/keep.ts";
+import { ExecCalls } from "../guest/exec-calls.ts";
 import { GuestListener, GuestTransport } from "../guest/guest-listener.ts";
 import { logLine, type LogPair } from "@jr2/agent-protocol/log-line";
 import {
@@ -302,6 +303,7 @@ const harnessWire = harnessServer({
         handoff: (req) => bundleHandoff(children!, req),
         land: (id, body) => landing.land(id, body),
         execs: landing.execs,
+        calls: new ExecCalls({ children }),
       }
     : {}),
   checkAdmission: (resolved) =>

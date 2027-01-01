@@ -5,6 +5,7 @@ import {
   fail,
   isReady,
   jr2Setup,
+  passed,
   push,
   workspace,
   worktree,
@@ -86,7 +87,7 @@ const body = jr2Setup({
         src: "publish",
         // The Worktree names what to push: jr2 reads its branch from the cut.
         input: ({ context }) => ({ worktree: fixTree(context) }),
-        onDone: [{ guard: ({ event }) => event.output.outcome === "pushed", target: "done" }, { target: "review" }],
+        onDone: [{ guard: ({ event }) => passed(event.output), target: "done" }, { target: "review" }],
       },
     },
     done: { type: "final" },

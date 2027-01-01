@@ -51,9 +51,12 @@ that writes it does not.
 | The guest protocol                                                                                 | `proto/jr2/guest/v1/testdata/`      |
 | The converged ConfigMap, the names that it refuses, the config and the objects of the Repo cache   | `packages/operator/testdata/`       |
 | The cluster's record, and the Proofs of a node (their labels and their annotation)                 | `packages/operator/testdata/`       |
+| The Function objects and the takes that the Orchestrator writes                                    | `packages/operator/testdata/`       |
 | The label keys of a pair, and the form of its NetworkPolicies                                      | `packages/operator/testdata/`       |
+| The labels and the fields of the pods of a function, and the NetworkPolicy that closes them        | `packages/operator/testdata/`       |
 | The Effector's wire, the config files of `proxy` and of the Effector, the ranges of the dial guard | `packages/custodian/testdata/`      |
 | The log line                                                                                       | `packages/agent-protocol/testdata/` |
+| The calls of an exec, which the Harness serves                                                     | `packages/agent-protocol/testdata/` |
 | The admission policy `jr2-sandbox-privileged` (its CEL and its cases)                              | `packages/cli/testdata/`            |
 | The result lines of the Trials' programs                                                           | `packages/cli/testdata/`            |
 | The names of the known model keys                                                                  | `packages/orchestrator/testdata/`   |
@@ -122,7 +125,7 @@ A long suite costs the user's time and holds the cluster, so the user decides wh
 ```
 just e2e-kind-only 'claude|torn down'            # a regular expression on the scenarios' names
 just e2e-kind-only 'published port' kind-docker  # the same, for a `@docker` scenario
-just e2e-kind-cluster                            # the scenarios that change a fact of the whole cluster (about 4 minutes)
+just e2e-kind-cluster                            # the scenarios that change a fact of the whole cluster (about 7 minutes)
 ```
 
 Choose the scenarios that can fail because of your change, and the new one that proves it. A new scenario must fail

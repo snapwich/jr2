@@ -2,30 +2,32 @@
 
 An Effect is work a Machine does outside itself. A Machine already runs Agents and Gates as actors (ADR-0049); work such
 as running the tests had no place of its own, so an author either asked an Agent to do it (and trusted its word) or
-wrote a raw xstate promise that a restart ran again. jr2 builds five kinds: `command`, run a program in the Workspace;
+wrote a raw xstate promise that a restart ran again. jr2 builds seven kinds: `command`, run a program in the Workspace;
 `http`, call a URL — with a JSON or text body, or a Worktree file as its body; `push`, push a Worktree's branch to its
 Repo Slot's Binding; `dispatch`, start a run of a registered Workflow, on this Orchestrator or another's
-([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)); and `mcp`, call a tool of an MCP server, or read its
+([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)); `mcp`, call a tool of an MCP server, or read its
 resource or get its prompt
-([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). Beside
-them, `worktree()` is a kit Effect on the `command` machinery that cuts a Worktree
+([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)); and
+`script` and `query`, run a function of the Workflow
+([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). Beside them, `worktree()` is
+a kit Effect on the `command` machinery that cuts a Worktree
 ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). An Effect that holds a secret runs in an
-Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A `command` whose
-env names a secret, the credentialed `command`, runs Workspace code with that secret, so it runs in a Command pod
-(below). A `dispatch` with no target runs in the Orchestrator's own process, the one Effect that does: it starts the run
-through the run host and holds no secret.
+Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A `command` that
+names a secret can run Workspace code with that secret, so it runs in a Command pod, and so does a `command` that pins a
+commit or names files (below). A `dispatch` with no target runs in the Orchestrator's own process, the one Effect that
+does: it starts the run through the run host and holds no secret.
 
 ## Decision
 
 - **An Effect is an actor slot beside `agent()`.** `actors: { tests: command(["pnpm", "test"]) }`, invoked as
   `src: "tests"`, with an `onDone` that routes on its output. xstate gives the rest: the Effect stops when its state
   exits, its input persists with the snapshot, a `src` typo is a compile error, and `.provide()` is the unit-test seam.
-  The slot carries its parts as plain data — kind, placement, timeout; a `command`'s argv and the secrets its env names;
-  an `http` Effect's method, fixed host, the names of the secrets it names and whether its body is a Worktree file; a
+  The slot carries its parts as plain data — kind, placement, timeout; a `command`'s argv and the secrets it names; an
+  `http` Effect's method, fixed host, the names of the secrets it names and whether its body is a Worktree file; a
   `push`'s `pin`, `sign`, `squash`, `force` and `slot`; an `mcp` Effect's operation, server and tool; a cut's `expect` —
   which `jr2 up` prints and the Machine doc carries, read without running anything. A packaged Machine may leave an
   `http` url (whatever its body), a `command`'s argv, or an `mcp` Effect's server or tool Open (`open` in its place),
-  and the name of one secret its auth, a header or a command's env names (`secret(open)`; never in a url), for the
+  and the name of one secret its auth, a header or a command's `secrets` names (`secret(open)`; never in a url), for the
   composer to bind once with
   `customize(machine, { effects: { <slot>: { url } | { argv } | { secret } | { server } | { tool } } })` — one object
   with both keys for an Effect with two Open parts
@@ -78,66 +80,115 @@ through the run host and holds no secret.
 - **argv, never shell text.** Each entry is one argument; `arg("x")` is one argument filled from the invoke's input. The
   Harness spawns `argv[0]` with no shell. `sh -c` is the author's explicit choice, in the argv, and its result is not a
   trusted verdict.
-- **Placement follows the kind and what it names; it is never authored.** A `command` that names no secret, an `http`
-  Effect whose body is not a Worktree file, and a `push` each have one place: the Sandbox, the Instance Effector, and
-  the Effector of the Custodian of the Workspace whose body invokes it. An `http` whose body is a Worktree file is
-  placed in that Effector too, and a `command` that names a secret runs in a Command pod, which that Effector drives
-  (below). A `dispatch` with no target runs in the Orchestrator's own process, the Placement `orchestrator`, and the one
-  Effect that has it; with a target it runs in the Instance Effector
+- **Placement follows the kind and what it names; it is never authored.** A `command` with no secret, no `pin` and no
+  `files`, an `http` Effect whose body is not a Worktree file, and a `push` each have one place: the Sandbox, the
+  Instance Effector, and the Effector of the Custodian of the Workspace whose body invokes it. An `http` whose body is a
+  Worktree file is placed in that Effector too, and a `command` with a secret, a `pin` or `files` runs in a Command pod,
+  which that Effector drives (below). A `dispatch` with no target runs in the Orchestrator's own process, the Placement
+  `orchestrator`, and the one Effect that has it; with a target it runs in the Instance Effector
   ([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)). An `mcp` Effect runs in the Instance Effector,
-  because in v1 it calls a remote server only. There is no `placement:` key and no kind per placement: naming a secret
+  because in v1 it calls a remote server only. The function of a Script runs in a script pod, and the function of a
+  Query in a query pod (ADR-0090). There is no `placement:` key and no kind per placement: a secret, a `pin` or `files`
   places a command, the body places an `http`, and the target places a `dispatch` — one name per thing, so there is no
   `upload` kind beside it (ADR-0068).
-- **A `command` that names no secret runs in its Workspace's Sandbox**, as a child of the guest agent, at the Harness's
-  call ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): the image's user, the
-  Sandbox Image's tools, the same env and Stand-ins as the Agent's `bash` (ADR-0059), and no credential of its own. The
-  Harness serves it on `/exec/:id`, on the Harness's wire as every Harness route (ADR-0058); the Instance Harness has no
-  Sandbox and refuses it (ADR-0031). Outside a `workspace()` a command is refused at invoke. Its cwd is the Worktree its
-  input names (`worktree`), which is required under Repo Slots, because a Workspace that only clones has no Worktree for
-  a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd is `/work`, which the Workspace's steps share —
-  named in the start, never left to the guest agent, whose own cwd is the Sandbox Image's `WORKDIR`.
+- **A `command` with no secret, no `pin` and no `files` runs in its Workspace's Sandbox**, as a child of the guest
+  agent, at the Harness's call
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): the image's user, the
+  Sandbox Image's tools, the same env and Stand-ins as the Agent's `bash` (ADR-0059), the plain values of its own `env`,
+  and no credential of its own. The Harness serves it on `/exec/:id`, on the Harness's wire as every Harness route
+  (ADR-0058); the Instance Harness has no Sandbox and refuses it (ADR-0031). Outside a `workspace()` a command is
+  refused at invoke. Its cwd is the Worktree its input names (`worktree`), which is required under Repo Slots, because a
+  Workspace that only clones has no Worktree for a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd
+  is `/work`, which the Workspace's steps share — named in the start, never left to the guest agent, whose own cwd is
+  the Sandbox Image's `WORKDIR`.
 - **`worktree()` runs on the `command` machinery.** `actors: { cut: worktree({ expect? }) }`, with the input
   `{ path, branch, from? }` or `{ path, detach }`: a step of the Harness, whose commands the guest agent runs in the
   Sandbox (ADR-0075), no new wire kind, marked idempotent. Its outcomes are `ready | refused | unknown`, and its output
   is the contract in ADR-0075. Each thing that an Agent's word can cause settles `refused`, with nothing changed, and
   never goes to `onError`. A settled `ready` row in the ledger holds the cut's Repo Slot, path and branch, and it is the
-  one thing a `push`, a credentialed `command` and an `http` file body read for their target. The Orchestrator writes
-  these three fields from what it sent to the cut, and takes only the head from the cut's answer. The answer is the last
-  line of an exec in the Sandbox, and each process there can write it (ADR-0076). An answer that names another slot,
-  path or branch settles `unknown`.
-- **Every outcome is output**: `exited | timeout | killed | unknown` for a `command` (`killed` with the signal that
-  ended it; a stopped credentialed command's is `exited` with the stop's signal, D1);
-  `response | unreachable | refused | unknown` for an `http` Effect; `pushed | rejected | diverged | unknown` for a
-  `push`; `returned | refused | unreachable | input-required | unknown` for an `mcp` Effect. A command not found is
-  `exited` 127, and a bad Worktree adds no outcome: a `command` settles `exited` 127 with the reason in its tail, and an
-  `http` file body settles `refused`. Every union here is open: `worktree()`, `push`, `command` and `http` each hold a
-  stand-in member, so that no author can write an exhaustive check and a later outcome is no break; the `mcp` union
-  holds one too. A start over the bytes an Effector reads (ADR-0068) is sent nowhere and settles as its kind's own
-  outcome — an `http` `refused`, a `push` `rejected` at stage `start` (nothing pushed), a credentialed `command`
-  `exited` 127 with the reason in its tail, the Effector's own form for a command that could not start — since an
-  Agent's param (a squash message, an argv part) can reach the bound; a path segment that is `.`, `..` or empty, and a
-  file body's path that is a symlink, leaves the Worktree, is absolute, is a FIFO or has more than one link, are
+  one thing a `push`, a `command` in a Command pod and an `http` file body read for their target. The Orchestrator
+  writes these three fields from what it sent to the cut, and takes only the head from the cut's answer. The answer is
+  the last line of an exec in the Sandbox, and each process there can write it (ADR-0076). An answer that names another
+  slot, path or branch settles `unknown`.
+- **Every outcome is output**: `exited | invalid | timeout | killed | unknown` for a `command` (`killed` with the signal
+  that ended it, also when jr2 stopped a `command` in a Command pod; when the program caught the stop's SIGTERM and
+  exited, it is `exited` with its code, D1); `response | invalid | unreachable | refused | unknown` for an `http`
+  Effect; `pushed | rejected | diverged | unknown` for a `push`;
+  `returned | invalid | refused | unreachable | input-required | unknown` for an `mcp` Effect; ADR-0090 has those of a
+  Script and a Query. Only an Effect with an `output` schema settles `invalid` (below). A command not found is `exited`
+  127, and a bad Worktree adds no outcome: a `command` settles `exited` 127 with the reason in its tail, and an `http`
+  file body settles `refused`. Every union here is open: `worktree()`, `push`, `command` and `http` each hold a stand-in
+  member, so that no author can write an exhaustive check and a later outcome is no break; the `mcp` union holds one
+  too. A start over the bytes an Effector reads (ADR-0068) is sent nowhere and settles as its kind's own outcome — an
+  `http` `refused`, a `push` `rejected` at stage `start` (nothing pushed), a `command` in a Command pod `exited` 127
+  with the reason in its tail, the Effector's own form for a command that could not start — since an Agent's param (a
+  squash message, an argv part) can reach the bound; a path segment that is empty, or that has a part `.` or `..` when
+  it is split at `/` and `\` (a proxy that decodes `..%2F` would leave the definition's url with the Effect's secret),
+  and a file body's path that is a symlink, leaves the Worktree, is absolute, is a FIFO or has more than one link, are
   `refused` with nothing sent — an Agent's param can cause each. `onError` is only a jr2 or config defect: no Workspace,
   a `command` with no `worktree` under Repo Slots, an argv slot with no value, an input that misses the definition's
-  schema, no Effector to send to, an Open part nobody bound.
+  schema (for a Script and a Query it is `invalid`, ADR-0090), no Effector to send to, an Open part nobody bound.
+- **An `output` schema gives a parsed value.** An `http`, a `command`, an `mcp.call` and an `mcp.read` take one. A
+  `command` with a secret does not, and it is refused when the Machine loads: its `value` would leave the Command pod
+  also with `tail: 0`, and a program of the repository can put there a form of the secret that the scrubber does not
+  know (ADR-0068). The author parses that output in a Script, which holds no secret. A good answer then has `value`,
+  which the schema gives, in place of the raw answer, so the snapshot does not hold a body beside its own parsed value:
+  an `http` output drops `body`, a `command` output drops `stdout`, and an `mcp` output drops `text` and `structured`.
+  For an `http`, a good answer is a status of 200 to 299 and a JSON body that the schema accepts; for a `command`, exit
+  code 0 and such a `stdout`, which jr2 parses whole, to at most 1 MiB, before `tail` cuts it; for `mcp`, a result that
+  is not an error and that the schema accepts. For an `mcp.call` the schema reads `structured` when it is there, else
+  the `text` as JSON. For an `mcp.read` it reads the `text` as JSON, never `structured`, which is always the protocol's
+  list of `contents`. An answer that the schema refuses, or one that was cut, is the outcome `invalid`. It keeps the
+  status, because the Machine must know that a write went out. A status that is not 200 to 299 stays the outcome
+  `response`, so a Machine can route on a 404.
+- **Three helpers read the output of each Effect.** `passed(output)` is true when the Effect did its work, and it is a
+  type guard. It is never true for `invalid`, so with an `output` schema it also says that the schema accepted the
+  answer:
+
+  | Effect               | `passed(output)` is true for                                              |
+  | -------------------- | ------------------------------------------------------------------------- |
+  | `command`            | `exited` with code 0                                                      |
+  | `http`               | `response` with a status of 200 to 299                                    |
+  | `mcp`                | `returned` with a result that is not an error                             |
+  | `script` and `query` | `returned`                                                                |
+  | `push`               | `pushed`, also when it is `unchanged`                                     |
+  | `dispatch`           | `started`; with `wait: true`, `settled` with the status `done` (ADR-0071) |
+  | `worktree()`         | `ready`                                                                   |
+
+  `returnedOf(output)` gives the `value`. It is `undefined` when `passed(output)` is false, or when the Effect has no
+  `output` schema; a Script and a Query always have one. `faultOf(output)` gives the reason as text, and it is
+  `undefined` exactly when `passed(output)` is true.
+
+- **A Script and a Query are kinds of Effect whose work is a function of the Workflow** (ADR-0090). A Script starts
+  programs in the Sandbox, and a Query makes calls that read. Each one is an actor slot, as every kind is. A call that a
+  Query makes is not a slot, and it has no row in the ledger.
 - **An `http` Effect is a definition plus one function.**
-  `http({ method, url, headers?, auth?, input?, request?, body?, timeout?, maxBody?, idempotent? })`. The url's scheme
-  and host are literal — a secret, named with `secret("name")`, may sit only in its path, through the `text` template,
-  and one after a `?` or a `#` is refused when the Machine loads — so the host is fixed by the definition and never a
-  param. A url left Open is fixed by the composer's `customize()` instead, once and before any run, under the same rules
-  (ADR-0054); a file body does not change that rule. `auth` is `bearer(secret(…))`, `basic(user, password)` or a `text`.
-  A secret the auth or a header names may be `secret(open)`, whose name the composer binds once in the same way; one in
-  the url is refused. `request(input)` returns the run's part alone: `path` segments and a JSON or text body. So an
-  Agent's param reaches a path segment or a body, never the host, a header or a secret. It runs in the Instance
-  Effector, which builds the request and holds the secrets (ADR-0068); the Orchestrator sends the call and holds none.
-  Its body may instead be a Worktree file, `body: file(path, { segments?, contentType? })`: the file's path relative to
+  `http({ method, url, headers?, auth?, input?, request?, body?, output?, timeout?, maxBody?, idempotent?, reads? })`.
+  The url's scheme and host are literal — a secret, named with `secret("name")`, may sit only in its path, through the
+  `text` template, and one after a `?` or a `#` is refused when the Machine loads — so the host is fixed by the
+  definition and never a param. A url left Open is fixed by the composer's `customize()` instead, once and before any
+  run, under the same rules (ADR-0054); a file body does not change that rule. `auth` is `bearer(secret(…))`,
+  `basic(user, password)` or a `text`. A secret the auth or a header names may be `secret(open)`, whose name the
+  composer binds once in the same way; one in the url is refused. `request(input)` returns the run's part alone: `path`
+  segments, `query` and a JSON or text body. `query` is a record of query parameters: the Effector encodes each key and
+  each value, and it refuses a key that the definition's url has. So an Agent's param reaches a path segment, a query
+  parameter or a body, never the host, a header or a secret. It runs in the Instance Effector, which builds the request
+  and holds the secrets (ADR-0068); the Orchestrator sends the call and holds none. The place of the Effect sets the
+  default of `maxBody`, for an `mcp` Effect too, and the definition does not: 64 KiB for a state, 1 MiB for a state with
+  an `output` schema, and 4 MiB in a Query. `reads: true` on an `http` with `POST`, or on an `mcp.call`, is the author's
+  statement that the call changes nothing, and a Query takes such a call only with it (ADR-0090). The body of an `http`
+  may instead be a Worktree file, `body: file(path, { segments?, contentType?, sha256? })`: the file's path relative to
   the Worktree its input names (`worktree`), which needs a cut's settled row, as a `push` does — or to `/work` itself in
   a Workspace with no Repo Slot (ADR-0051), the folder its steps share — and the url's path segments — each a value or a
   function of the input; no `request` is written beside it, since `file()` carries the run's part. Such an `http` is
   placed in the Effector of the Custodian of the Workspace whose body invokes it, and `jr2 up` refuses one that no
-  `workspace()` invokes, where no Worktree exists to read. It is sent with `PUT`, `POST` or `PATCH`. The Effector asks
-  the Sandbox's guest agent for the file, and reads only the bytes that it is sent (ADR-0068). The guest agent opens the
-  file with its safe open, the one that reads a Handoff's files too
+  `workspace()` invokes, where no Worktree exists to read. `sha256` is the hash that the author expects, a value or a
+  function of the input: the Effector holds the whole file and compares before it sends a byte, and a hash that differs,
+  or a value that is not 64 lowercase hex characters, settles `refused` with nothing sent. So an Agent cannot change a
+  file between the state that approved it and the upload. The output of a call with a file body gives the sha256 of the
+  bytes that were sent. It is sent with `PUT`, `POST` or `PATCH`. The Effector asks the Sandbox's guest agent for the
+  file, and reads only the bytes that it is sent (ADR-0068). The guest agent opens the file with its safe open, the one
+  that reads a Handoff's files too
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): `openat2` beneath the work
   root — `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV`, non-blocking — then
   `fstat`: a symlink at any component (one that stays inside included), `..`, an absolute path, a FIFO, a directory and
@@ -146,8 +197,8 @@ through the run host and holds no secret.
   one of them", as for `auth` beside an `authorization` header). With neither it is `application/octet-stream`. A later
   body form (a multipart file and fields) is one more body on `http`, never a kind.
 - **An `mcp` Effect has the shape of `http`, with a server and a tool in place of a url.**
-  `mcp.call(server, tool, { input?, timeout?, maxBody?, idempotent? })`,
-  `mcp.read(server, uri, { timeout?, maxBody?, idempotent? })` and
+  `mcp.call(server, tool, { input?, output?, timeout?, maxBody?, idempotent?, reads? })`,
+  `mcp.read(server, uri, { output?, timeout?, maxBody?, idempotent? })` and
   `mcp.prompt(server, name, { input?, timeout?, maxBody?, idempotent? })`
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)).
   `server` is a name of the `mcp` block of `jr2.config.ts`, so the server's url and its secret are the config's and
@@ -177,33 +228,45 @@ through the run host and holds no secret.
   the server's `idempotentHint` is ignored. `mcp.read` and `mcp.prompt` settle the same outcomes, and their `returned`
   is `{ text, structured?, truncated? }`: for a read, `text` joins the text of the resource's contents and `structured`
   is the `contents` list, with a blob given only as its `mimeType` and size; for a prompt, `text` joins the text of the
-  prompt's messages and `structured` is the `messages` list. An `output:` schema for `structured` is Later.
-- **A credentialed `command`: `command(argv, { env: { NAME: secret("x") | secret("x").path }, pin?, image? })`.** Naming
-  a secret is what places it: it runs in a Command pod of the Workspace whose body invokes it
+  prompt's messages and `structured` is the `messages` list. `mcp.prompt` takes no `output` schema.
+- **A `command` in a Command pod:
+  `command(argv, { secrets?: { NAME: secret("x") | secret("x").path }, env?, stdin?, pin?, files?, worktree?, idempotent? })`.**
+  A secret, `pin: true` or `files` places it there: it runs in a Command pod of the Workspace whose body invokes it
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), with no `placement:` key,
-  and so does an env that names `secret(open)`, whose name the composer binds (ADR-0054). Its argv may run a file the
-  Agent wrote, so the pod holds only the secrets that the command names, and nothing of jr2's. Its input names its
-  Worktree (`worktree`), and that path needs a cut's settled row with a branch, as a `push` does: a path alone does not
-  name the target of a credential. With none it settles `exited` 127, and nothing runs. It runs against one commit: the
-  tip of that row's branch when it starts, or, with `pin`, the commit the Effect's input names (`{ sha }`, one a Gate
-  approved). The Command pod holds a clone with that commit checked out, fetched by its id (ADR-0068), so the Agent's
-  uncommitted edits are never seen. That checkout runs no LFS filter, so each Git LFS file in it is its pointer
-  (ADR-0053): a credentialed command that must read a large file's contents is not served. The answer carries
-  `dirty: true` beside the output when the Sandbox's guest agent says that the Worktree held uncommitted edits: a status
-  against the Worktree's own HEAD, never the pin, so the commits the Agent made after an approved one are not edits;
-  when it cannot tell, it says dirty. That is the Sandbox's word, and it decides nothing. The child's env is what the
-  author named, a secret's value or its file's path, plus `PATH`, `HOME` and `TMPDIR`, and nothing else. `PATH` is the
-  image's own, and `argv[0]` is looked up there: the tools are the author's, in the image that the Workspace states for
-  its Command pods (`effector: { image }`, resolved as a Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd
-  is the checkout. Its output is scrubbed as it streams, in the Effector, before it is cut to its tail (ADR-0068). The
-  Agent's files are the author's choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no
-  program the Agent's files name runs" is not claimed for it. Its claims are three: for a command whose argv runs no
-  file of the commit, the Agent never reads or spends the secret; the tool sees a pinned commit and not the live
-  Worktree; and the output is scrubbed. A command whose argv runs a file of the commit gives that file its secrets, and
-  with a tail can give them to the Agent: its author sets `tail: 0` (ADR-0068). A Workspace with no Repo Slot has no
-  commit to run it against, so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot, or name no
-  secret, and it runs in `/work` beside the Agent (ADR-0051). A run of the live files under a credential is the claim
-  this kind exists not to make.
+  and so does one whose `secrets` name `secret(open)`, whose name the composer binds (ADR-0054). Its Effect secrets are
+  in `secrets`, apart from `env`: `env` takes plain values only, and a name in both is refused. Each `env` value and
+  `stdin` is a literal of the definition or a file of the Instance, never a value of the input: a `NODE_OPTIONS` from
+  the input can make the author's program run another file beside the secret. Its argv may run a file the Agent wrote,
+  so the pod holds only the secrets that the command names, and nothing of jr2's. Under Repo Slots its input names its
+  Worktree (`worktree`), but not with the option `worktree: false`, which starts it in an empty folder.
+  `worktree: false` is refused with `pin`; with a `from` file, because the input names no Worktree to read it from; and
+  on a command with no secret and no `files`, which has no reason to leave the Sandbox, and which jr2 never runs in the
+  Sandbox in silence. It is permitted with files of the form `{ to, text }`. To run against a commit, that path needs a
+  cut's settled row with a branch, as a `push` does: a path alone does not name the target of a credential. With none it
+  settles `exited` 127, and nothing runs. It runs against one commit: the tip of that row's branch when it starts, or,
+  with `pin`, the commit the Effect's input names (`{ sha }`, one a Gate approved). With `files` and no `pin` it runs
+  against no commit, and the pod holds only those files (ADR-0068). Otherwise the Command pod holds a clone with that
+  commit checked out, fetched by its id (ADR-0068), so the Agent's uncommitted edits are never seen. That checkout runs
+  no LFS filter, so each Git LFS file in it is its pointer (ADR-0053): a command that must read a large file's contents
+  there is not served. The answer carries `dirty: true` beside the output when the Sandbox's guest agent says that the
+  Worktree held uncommitted edits: a status against the Worktree's own HEAD, never the pin, so the commits the Agent
+  made after an approved one are not edits; when it cannot tell, it says dirty. That is the Sandbox's word, and it
+  decides nothing. The child's env is what `env` and `secrets` name, a secret as its value or its file's path, plus
+  `PATH`, `HOME` and `TMPDIR`, and nothing else. `PATH` is the image's own, and `argv[0]` is looked up there: the tools
+  are the author's, in the image that the Workspace states for its Command pods (`effector: { image }`, resolved as a
+  Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd is the checkout, when it has one. Its output is
+  scrubbed as it streams, in the Effector, before each stream is cut to its tail (ADR-0068). The Agent's files are the
+  author's choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no program the Agent's files
+  name runs" is not claimed for it. Its claims are three: for a command whose argv runs no file of the commit and reads
+  each file of `files` only as data, the Agent never reads or spends the secret; the tool sees one commit, or only the
+  files that the command names, and not the live Worktree; and the output is scrubbed. A command whose argv runs a file
+  of the commit or of `files` gives that file its secrets, and with a tail can give them to the Agent: its author sets
+  `tail: 0` (ADR-0068), which keeps the output from the Machine and from the run's feed. A Workspace with no Repo Slot
+  has no commit, so there a command that runs against one is refused, by `jr2 up` and at invoke. Two forms run against
+  no commit, and they are permitted there: a command with `secrets` and `worktree: false`, and a command with `files`
+  and no `pin`, whose `from` reads `/work`, as an `http` with a file body does (ADR-0051). The refusal of a command with
+  a secret names these two forms as the fix, and the refusal of a `pin` says to declare a slot. A run of the live files
+  under a credential is the claim this kind exists not to make.
 - **A `push` pushes a Worktree's branch to its Repo Slot's Binding**, from the Effector of its Workspace's Custodian:
   `push({ pin?, sign?, squash?, force?, slot?, timeout? })`, with `worktree` in its input and no `to` and no `branch`.
   `slot` stays static: a Machine with one slot leaves it out, and a Machine with two names it. The Orchestrator finds
@@ -407,44 +470,65 @@ through the run host and holds no secret.
   that made a new branch did change the remote.
 - **The process group ends with the exec.** Each exec leads its own group; its timeout, a kill, and its top process's
   exit each SIGKILL the group, so nothing that stays in the group outlives it. In the Sandbox a descendant that leaves
-  the group (`setsid`) is not killed; it holds no credential. A credentialed command's descendant cannot outlive its
-  Command pod, which ends with the command (ADR-0068). A descendant that keeps the output open does not hold the
-  outcome. A bounded tail (default 4096 characters) is the output; the full stream goes to the run's feed
-  (Instance-token band).
+  the group (`setsid`) is not killed; it holds no credential. In a Command pod a descendant cannot outlive the pod,
+  which ends with the command (ADR-0068). A descendant that keeps the output open does not hold the outcome. The output
+  has `stdout` and `stderr` apart, and `ok`, which is true for exit code 0. `tail` bounds each of the two (default 4096
+  characters). The full stream goes to the run's feed while the program runs, where each Caller with `read` on the
+  Workflow gets it, also that of a program in a Command pod, which its Effector scrubs and streams (ADR-0068). `tail: 0`
+  keeps neither of the two, and nothing that the program wrote goes to the feed: the feed has the start, and how the
+  program ended. That is one rule for the option, in a Command pod and in the Sandbox. Only an `output` schema still
+  gives its `value` or its `invalid` with `tail: 0`, in the output and so on the feed, because the author asked for it.
+  Of a program that writes faster than the Orchestrator reads, the feed says how much is missing: a count of bytes for a
+  Command pod, and of characters for the Sandbox. Each event of an Effect on the feed has the path of the Machine that
+  invokes it, when that is not the root, because two workers of a Pool have one slot. A sentence of jr2 about the Effect
+  is on it too, marked `by: "jr2"`, so it is not taken for what a program wrote. What jr2's own program for a cut writes
+  does not go to the feed: it is text between two parts of jr2, and the end of the cut has its answer.
+  `jr2 watch --output` and `jr2 run --output` print the stream, one line for each line of it
+  ([ADR-0009](0009-cli-and-instance-interface.md)). The default `timeout` of a command is one hour.
 - **A write-ahead ledger; no second fire the author did not mark.** One row per Effect in the run's blob (ADR-0007,
   ADR-0065): an `intent` row saved at the write, with the snapshot that holds the Effect, before the request leaves; a
   `settled` row with the output, saved at the write just before the transition it drives and kept by the save that
   carries that transition, so a restart that loses the transition's save still delivers the output and runs nothing. On
-  restore: settled → the output is delivered; no row → nothing was sent, so it starts; intent → per kind. A `command`
-  that names no secret re-attaches to the exec by id, or settles `unknown` when the Harness no longer knows it (it
-  restarted); it is never run again by jr2: it runs the Agent's code, which may spend a Stand-in. A cut is the
-  exception: it runs the kit's program and is marked idempotent, so a restore or a Harness restart sends it again with
-  the same id. A `push` intent row names its Workspace and, once the Effector's first answer names it, the pinned
-  commit: a restore asks the Effector for the id and follows it, and when the Effector no longer holds it the push is
-  sent again with only that commit — never the Agent's tip now — because its run is a function of the commit and its
-  credential, what the intent row records; with no commit recorded it settles `unknown`. A credentialed command follows
-  the push's rule: its intent row names its Workspace and, once the first answer names it, the pinned commit, and one
-  the Effector lost is sent again with only that commit, in a new Command pod, since its run is a function of (commit,
-  argv, secrets). An `http` or `mcp` intent row names its placement — the Instance Effector, or the Workspace of a
-  file-body `http`: the Effect asks that Effector for its id and follows it; when the Effector does not hold it, it is
-  sent again only when the author marked it `idempotent`, and any other settles `unknown`. Retry is the author's choice
-  — a route back into the state, or `idempotent` for a call that carries its own idempotency key or only reads. No row
-  is dropped: each settled or aborted row keeps the Effect's id, kind and outcome for the run's life, the record of what
-  the run's Effects did. A settled row's output tail is dropped once the save that carries its transition is on disk;
-  the full stream is on the feed. An `http` response's body and headers are its tail: the row keeps the outcome, the
-  status, the content type and the size, and the settled line on the feed carries the whole response. A `push` row keeps
-  its Repo Slot, its branch, its published commit, its source, its `squashed` and its sync's answer whole — every later
-  push of its Workspace and (slot, branch) sends them as one of its pairs, and the newest push's sync, when it did not
-  finish, runs again — and drops git's words; it drops its bundle once its sync answered `synced`, `already` or
-  `skipped`, and keeps it while the sync is `busy` or `not-synced` only as long as it is the newest push of its (slot,
-  branch) that published, because the sync that runs again moves the branch from it and only the newest push's sync runs
-  again. Once a newer push of that key published, the older row's bundle goes at the next save: one bundle per (slot,
-  branch) at most. A cut's `ready` row keeps its Repo Slot, its path, its branch and its head whole, because a later
-  Effect reads them: a push its branch, and a cut at a Handoff its head
-  ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). So an Effect in a loop grows the ledger by one
-  short row per pass, never by its tails. One exception, bounded by one pick: while a pick is outstanding, its hold
-  keeps the `chain` whole, tails included, because an `answer` action may read it after a restore; a loop below the
-  Agent's state then grows the hold by one tail per pass. The hold drops its chain when the pick is answered.
+  restore: settled → the output is delivered; no row → nothing was sent, so it starts; intent → per kind. A `command` in
+  the Sandbox re-attaches to the exec by id, or settles `unknown` when the Harness no longer knows it (it restarted); it
+  is never run again by jr2: it runs the Agent's code, which may spend a Stand-in. A cut is the exception: it runs the
+  kit's program and is marked idempotent, so a restore or a Harness restart sends it again with the same id. A `push`
+  intent row names its Workspace and, once the Effector's first answer names it, the pinned commit: a restore asks the
+  Effector for the id and follows it, and when the Effector no longer holds it the push is sent again with only that
+  commit — never the Agent's tip now — because its run is a function of the commit and its credential, what the intent
+  row records; with no commit recorded it settles `unknown`. A `command` in a Command pod starts at most one time. Its
+  intent row names its Workspace and, once the first answer names it, its commit: a restore asks the Effector for the id
+  and follows it, and when the Effector no longer holds it the command settles `unknown`, and the next state decides.
+  `idempotent: true` on it is the author's claim that it is safe to run again, and jr2 then starts it again after a
+  loss, in a new Command pod. The mark needs a command whose bytes are fixed: it has no clone of a branch's tip, and
+  each `from` file names an expected sha256. A command has no such clone with `pin: true`, with `worktree: false`, or
+  with `files` and no `pin`, where the pod holds only the files. On each other command, one in the Sandbox included, the
+  mark is refused when the Machine loads; it is not ignored. ADR-0090 has the rule of a Script and of a Query. An `http`
+  or `mcp` intent row names its placement — the Instance Effector, or the Workspace of a file-body `http`: the Effect
+  asks that Effector for its id and follows it; when the Effector does not hold it, it is sent again only when the
+  author marked it `idempotent`, and any other settles `unknown`. Retry is the author's choice — a route back into the
+  state, or `idempotent` for a call that carries its own idempotency key or only reads, and for a command that is safe
+  to run again. No row of an Effect of a state is dropped: each settled or aborted row keeps the Effect's id, kind and
+  outcome for the run's life, the record of what the run's Effects did. A Gate's look reads for the life of its Gate,
+  and no restore reads the row of its read (ADR-0011), so jr2 keeps the rows of the newest 20 ended reads of each look
+  and drops the older ones. A settled row's output tail is dropped once the save that carries its transition is on disk;
+  the full stream went to the feed, but not with `tail: 0`. The row drops its `value` by the same rule: a Script, a
+  Query and an Effect with an `output` schema each give one, of at most 1 MiB. An `http` response's body and headers are
+  its tail: the row keeps the outcome, the status, the content type and the size, and the settled line on the feed
+  carries the whole response, or the `value` in its place for an Effect with an `output` schema. The body that a schema
+  refused is kept nowhere: the `invalid` output has the schema's reason. A `push` row keeps its Repo Slot, its branch,
+  its published commit, its source, its `squashed` and its sync's answer whole — every later push of its Workspace and
+  (slot, branch) sends them as one of its pairs, and the newest push's sync, when it did not finish, runs again — and
+  drops git's words; it drops its bundle once its sync answered `synced`, `already` or `skipped`, and keeps it while the
+  sync is `busy` or `not-synced` only as long as it is the newest push of its (slot, branch) that published, because the
+  sync that runs again moves the branch from it and only the newest push's sync runs again. Once a newer push of that
+  key published, the older row's bundle goes at the next save: one bundle per (slot, branch) at most. A cut's `ready`
+  row keeps its Repo Slot, its path, its branch and its head whole, because a later Effect reads them: a push its
+  branch, and a cut at a Handoff its head ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). So an
+  Effect in a loop grows the ledger by one short row per pass, never by its tails or its values. One exception, bounded
+  by one pick: while a pick is outstanding, its hold keeps the `chain` whole, tails and values included, because an
+  `answer` action may read it after a restore; a loop below the Agent's state then grows the hold by one tail or one
+  value per pass. The hold drops its chain when the pick is answered.
 - **A start is sent once where it may have arrived.** A Harness runs one id once only within its own process; a
   restarted Harness knows no id. So the Orchestrator sends a start again only when it certainly never left (the
   connection was refused, the name did not resolve). Any other failure — a reset, a 5xx, no answer — may follow a start
@@ -454,32 +538,39 @@ through the run host and holds no secret.
   stopping (it starts nothing then), is sent again (ADR-0068); any other failure asks the Effector for the id first, and
   the restore rule above decides when it does not hold it. An Effector that stops answering for an Effect it was
   followed on, gone or restarted, is the same case.
-- **D1: an Effect is stopped when its state exits.** A `command` that names no secret: the exec's group is killed. The
-  kill is sent again until the Harness keeps it, for at most the command's timeout (past it the Harness's own timer has
-  ended the group); a kill that never reaches it is said on the feed. A fast exit can send the kill while the start is
-  still on the wire: the Harness keeps a kill of an id it does not know, and the start that arrives after it runs
-  nothing. A credentialed `command`: when its actor stops before its process ends — the state exits, or the run is
-  cancelled — the Orchestrator sends one `DELETE /effects/<id>` on the Effect's own path to its Effector, signed like
-  every Effector request (ADR-0068), so nothing in a Sandbox can send it. The Effector has the guest agent of the
-  Command pod send SIGTERM to the command's process group, wait 5 s, then send SIGKILL, and the pod goes with its
-  Command object, so no process the command started outlives it; the Effect settles `exited` with the signal the stop
-  sent last — SIGTERM, or SIGKILL past the wait — and, when the program caught SIGTERM and exited, with its code too. A
-  stop that comes before the program starts — while its Command pod starts, or while its pinned commit is checked out —
-  signals nothing: the Effect settles `unknown`, "its state exited before the command started; it did not run". What the
-  DELETE answers is said on the feed after the abort's line: "its Effector stopped it: exited with SIGTERM"; "its
-  Effector stopped it:" and the Effector's reason, for one that did not run; the outcome it had already ended with; that
-  the Effector had not settled it when the stop answered, outcome unknown; that the Effector did not hold the Effect, so
-  a start still on the way runs nothing; or that the stop did not reach the Effector and the command may run until its
-  timeout. A run that has ended (a cancel, a final state) has no feed: the line goes to the Orchestrator's log, as does
-  a kill that never reached a Harness. The abort goes to the ledger (`aborted`, saved with the transition that exited
-  the state — a cancel's final save carries it) and the feed, "outcome unknown"; the Machine does not get it — the state
-  that asked has left. An `http` Effect has no stop route: its state's exit stops the polling, and the abort goes to the
-  ledger and the feed the same way, "the Effector may still send it; outcome unknown". The Effector finishes the call
-  and drops an outcome nobody reads. A file-body `http` and a `push` have none either: each is one request that ends on
-  its own, and one a state exit cut runs on in the Effector to its end; the abort says "the Effector may still run it;
-  outcome unknown". Two stops are not exits: the host parking the run (`hostStopping`, ADR-0024) and an Orchestrator
-  shutdown (it stops no actor). Neither stops a command; the Effect then re-attaches on restore, or settles `unknown`.
-  There is no "finally": cleanup is a state.
+- **D1: an Effect is stopped when its state exits.** A `command` in the Sandbox: the exec's group is killed. The kill is
+  sent again until the Harness keeps it, for at most the command's timeout (past it the Harness's own timer has ended
+  the group); a kill that never reaches it is said on the feed. A fast exit can send the kill while the start is still
+  on the wire: the Harness keeps a kill of an id it does not know, and the start that arrives after it runs nothing. A
+  `command` in a Command pod: when its actor stops before its process ends — the state exits, or the run is cancelled —
+  the Orchestrator sends one `DELETE /effects/<id>` on the Effect's own path to its Effector, signed like every Effector
+  request (ADR-0068), so nothing in a Sandbox can send it. The Effector has the guest agent of the Command pod send
+  SIGTERM to the command's process group, wait 5 s, then send SIGKILL, and the pod goes with its Command object, so no
+  process the command started outlives it; the Effect settles `killed` with the signal the stop sent last — SIGTERM, or
+  SIGKILL past the wait — as a command in the Sandbox does, or, when the program caught SIGTERM and exited with a code
+  that is not 0, `exited` with that code. A stop that comes before the program starts — while its Command pod starts, or
+  while its pinned commit is checked out — signals nothing: the Effect settles `unknown`, "its state exited before the
+  command started; it did not run". What the DELETE answers is said on the feed after the abort's line: "its Effector
+  stopped it: exited with SIGTERM"; "its Effector stopped it:" and the Effector's reason, for one that did not run; the
+  outcome it had already ended with; that the Effector had not settled it when the stop answered, outcome unknown; that
+  the Effector did not hold the Effect, so a start still on the way runs nothing; or that the stop did not reach the
+  Effector and the command may run until its timeout. A run that has ended (a cancel, a final state) has no feed: the
+  line goes to the Orchestrator's log, as does a kill that never reached a Harness. The state goes on before the
+  programs ended, so the `aborted` row of a command and of a Script (ADR-0090) says where its programs are until their
+  end is done. When the Orchestrator ends in that time, the restore of the run ends them: it sends the kill or the stop
+  again, for at most 60 seconds, and then the row says it no more, also when nothing answered. For a Script with no
+  `pin` it also ends the function in the script pod, which stays for the next Scripts of the Workspace. When jr2 deleted
+  the Sandbox, the row says it no more: the programs went with the Sandbox. A run that has ended is not restored: its
+  Sandbox goes, and in a Sandbox that is kept the programs have their own timeout. The abort goes to the ledger
+  (`aborted`, saved with the transition that exited the state — a cancel's final save carries it) and the feed, "outcome
+  unknown"; the Machine does not get it — the state that asked has left. An `http` Effect has no stop route: its state's
+  exit stops the polling, and the abort goes to the ledger and the feed the same way, "the Effector may still send it;
+  outcome unknown". The Effector finishes the call, and the Orchestrator has it drop the outcome then
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A file-body `http` and a
+  `push` have none either: each is one request that ends on its own, and one a state exit cut runs on in the Effector to
+  its end; the abort says "the Effector may still run it; outcome unknown". Two stops are not exits: the host parking
+  the run (`hostStopping`, ADR-0024) and an Orchestrator shutdown (it stops no actor). Neither stops a command; the
+  Effect then re-attaches on restore, or settles `unknown`. There is no "finally": cleanup is a state.
 - **Must-finish is a pattern.** An Effect that must not be cut goes in its own state, whose only exit is its `onDone`,
   and that state handles the ancestor's events itself.
 - **No fire-and-forget form.** Two patterns keep D1: an Effect in its own state; or a second invoke with no `onDone`
@@ -508,18 +599,24 @@ through the run host and holds no secret.
 
 ## Considered options
 
-- **Run every command in a Command pod.** Rejected: a command that names no secret runs the Workspace's own code on the
-  live Worktree, with the Sandbox Image's tools, and gains nothing from a pod of its own. Only a command that names a
-  secret has one, because a tool that signs with its credential (`terraform apply`, `aws` with SigV4) cannot be given a
-  Stand-in (ADR-0059).
-- **A `placement:` key on a command.** Rejected: naming a secret is the placement, and a key could disagree with it.
+- **Run every command in a Command pod.** Rejected: a command with no secret, no `pin` and no `files` runs the
+  Workspace's own code on the live Worktree, with the Sandbox Image's tools, and gains nothing from a pod of its own. A
+  command that names a secret needs one, because a tool that signs with its credential (`terraform apply`, `aws` with
+  SigV4) cannot be given a Stand-in (ADR-0059).
+- **A `placement:` key on a command.** Rejected: a secret, a `pin` or `files` is the placement, and a key could disagree
+  with it.
+- **Secrets in `env`, beside the plain values.** Rejected: a real secret that an author writes there as a plain string
+  is not a `secret()`, so it places nothing, and the command runs with it in the Sandbox.
 - **A trailer on each signed commit naming its source.** Rejected: forges show it, and the map must be read off every
   published commit or an unsigned one leaks; ancestry, the sync and the read-only fallback need no stored map.
 - **Take a command as a shell string.** Rejected: an Agent's param in a string is a shell injection.
-- **Repeat a command whose outcome is unknown.** Rejected for a command that names no secret: it may have acted (a push
-  from a script, a spent Stand-in), and its run is the live Worktree's, which no row records. The Machine gets `unknown`
-  and decides. A credentialed command runs against a pinned commit its intent row holds, so a restore that found no
-  Effect sends it again with that commit (above).
+- **Repeat a command whose outcome is unknown.** Rejected for a command in the Sandbox: it may have acted (a push from a
+  script, a spent Stand-in), and its run is the live Worktree's, which no row records. The Machine gets `unknown` and
+  decides.
+- **Send a command in a Command pod again, with only its pinned commit, when its Effector lost it.** Rejected: its run
+  is a function of (commit, argv, secrets), which is true of its inputs and not of its effect. A second `npm publish` or
+  a second migration acts again outside. The author alone knows that a second run is safe, and says so with
+  `idempotent: true`.
 - **The Effector sends the sync's bundle to the guest agent itself.** Rejected: the Effector only reads its Sandbox, and
   the ledger keeps the bundle for a sync that must run again, so the bundle rides the Orchestrator's one call to the
   Harness.
@@ -532,23 +629,25 @@ through the run host and holds no secret.
 
 ## Consequences
 
-- A command a Harness restart cut settles `unknown`; the stream before the restart is on the feed.
+- A command a Harness restart cut settles `unknown`; the stream before the restart is on the feed, but not with
+  `tail: 0`.
 - An Orchestrator restart mid-command gives one run: the restored Effect reads the exec from its current end and settles
-  with its output.
+  with its output. In a Command pod its stream goes on where the Orchestrator before it was (ADR-0068).
 - An `http` call an Orchestrator restart caught in flight gives one send: the restored Effect finds it on its Effector.
   One the Effector lost gives `unknown`, or a second send when it is `idempotent`.
 - A push the Orchestrator restart caught in flight gives one push of the pinned commit; one the Effector lost is pushed
-  again with that commit alone. A credentialed command the Effector lost runs again with its pinned commit, so its tool
-  can run twice against one commit.
+  again with that commit alone. A command in a Command pod that the Effector lost gives `unknown`, or a second run when
+  it is `idempotent` and its bytes are fixed.
 - A squash push sent again takes as its own only a remote tip that jr2's squash committer could have made: another
   writer's copy of the squash is `rejected`, never synced. The committer name and email are text anyone can write, so an
   unsigned squash's own commit is told from a copy by its content and that text alone; a signed one's also by a
   signature that only the slot's key makes.
-- A state exit stops a credentialed command where it runs, and not a file-body `http` or a `push`: the Effector's stop
-  route is the command's alone (ADR-0068), so for those two D1 holds for the Machine — it does not get the output — and
-  not for the outside world. The stop is sent once, at the exit: a DELETE that reaches the Effector before the command's
-  start (a fast exit while the start is still on the wire) is kept there, and the start that arrives after it runs
-  nothing (ADR-0068), as a Harness keeps a kill.
+- A state exit stops a command in a Command pod where it runs, and not a file-body `http` or a `push`: the Effector's
+  stop route is the command's alone (ADR-0068), so for those two D1 holds for the Machine — it does not get the output —
+  and not for the outside world. The stop is sent once, at the exit, and one time more by a restore when the
+  Orchestrator ended before it was done: a DELETE that reaches the Effector before the command's start (a fast exit
+  while the start is still on the wire) is kept there, and the start that arrives after it runs nothing (ADR-0068), as a
+  Harness keeps a kill.
 - The Orchestrator reaches the Effector of a Sandbox's Custodian at the Custodian's address, as it reaches the Harness
   beside it ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The Custodian's policy admits the
   Orchestrator alone to those two ports, and the Effector's check of the signature is the second control (ADR-0058,
@@ -557,6 +656,6 @@ through the run host and holds no secret.
 - The `@kind` tier pushes to a remote of its own: the seed's sshd serves a push remote, and the tier's scenarios push
   signed over ssh and verify the published commit with the signing key as the one allowed signer, read the Agent's
   branch and Worktree after the sync, and push again after the Agent amended the pushed commit (`diverged`). A token
-  push over https has no remote there. Its credentialed-command scenarios read the secret from env and from its file,
-  scrubbed, say `dirty` over an uncommitted edit, show that the pod holds no other secret, and show the pod of a command
-  whose state exited gone.
+  push over https has no remote there. Its scenarios of a command with a secret read the secret from env and from its
+  file, scrubbed, say `dirty` over an uncommitted edit, show that the pod holds no other secret, and show the pod of a
+  command whose state exited gone.

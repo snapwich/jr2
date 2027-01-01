@@ -12,7 +12,9 @@ import { pool, source, type PoolNextInput } from "../../src/authoring/pool.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { vocabularyOf } from "../../src/turns/vocabulary.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
+import type { Tap } from "../../src/turns/tap.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";
+import { telemetry } from "../_telemetry.ts";
 
 type Item = { id: string; label: string };
 
@@ -58,7 +60,7 @@ function memorySource(items: Item[], opts: { open?: () => number } = {}) {
   return { src, claims };
 }
 
-async function mkPool(items: Item[], opts: { cap?: number; open?: () => number } = {}) {
+async function mkPool(items: Item[], opts: { cap?: number; open?: () => number; tap?: Tap } = {}) {
   const { src, claims } = memorySource(items, opts);
   const machine = pool(gatedWorker, {
     id: "run",
@@ -68,7 +70,7 @@ async function mkPool(items: Item[], opts: { cap?: number; open?: () => number }
     itemInput: (i) => ({ item: i }),
     onDrained: "final",
   });
-  const host = new RunHost({ store: await mkStore() });
+  const host = new RunHost({ store: await mkStore(), ...(opts.tap ? { tap: opts.tap } : {}) });
   host.register({ name: "run", machine, provide: () => ({}) });
   const { runId } = await host.start("run");
   return { host, runId, claims };
@@ -131,11 +133,14 @@ test("waiting: nothing ready + workers parked keeps the run open; wake re-querie
 });
 
 test("deadlocked: idle with open-but-never-ready items is final and DISTINCT from drained", async () => {
-  const { host, runId } = await mkPool([], { open: () => 3 });
+  const seen = telemetry();
+  const { host, runId } = await mkPool([], { open: () => 3, tap: seen.tap });
   await waitFor(() => host.status(runId) === undefined);
   const final = await host.read(runId);
   assert.equal(final?.status, "done");
   assert.equal((final?.context as { status?: string }).status, "deadlocked");
+  assert.deepEqual(seen.series("jr2_pools_ended"), { "workflow=run,status=deadlocked": 1 });
+  assert.deepEqual(seen.series("jr2_reads_ended"), {}, "the next of a pull Source is not counted");
 });
 
 test("the poll timer re-queries a mutating set with no push at all", async () => {
@@ -209,7 +214,7 @@ const choosyWorker = setup({
   output: ({ context }) => ({ label: context.item.label }),
 });
 
-async function runChoosy(items: Item[], failures?: "fail" | "report", open?: () => number) {
+async function runChoosy(items: Item[], failures?: "fail" | "report", open?: () => number, tap?: Tap) {
   const { src } = memorySource(items, open ? { open } : {});
   const machine = pool(choosyWorker, {
     id: "run",
@@ -219,7 +224,7 @@ async function runChoosy(items: Item[], failures?: "fail" | "report", open?: () 
     itemInput: (i) => ({ item: i }),
     ...(failures ? { failures } : {}),
   });
-  const host = new RunHost({ store: await mkStore() });
+  const host = new RunHost({ store: await mkStore(), ...(tap ? { tap } : {}) });
   host.register({ name: "run", machine, provide: () => ({}) });
   const { runId } = await host.start("run");
   await waitFor(() => host.status(runId) === undefined);
@@ -273,8 +278,10 @@ test('a deadlocked Pool with failures fails the run by default, and ends `done` 
     { id: "F-2", label: "two" },
   ];
   for (const failures of [undefined, "fail"] as const) {
-    const final = await runChoosy(items(), failures, () => 1);
+    const seen = telemetry();
+    const final = await runChoosy(items(), failures, () => 1, seen.tap);
     assert.equal(final?.status, "failed", String(failures));
+    assert.deepEqual(seen.series("jr2_pools_ended"), { "workflow=run,status=deadlocked": 1 });
     assert.equal(final?.fault, undefined, "a Failure is not a fault");
     assert.deepEqual(final?.output, {
       reason: "1 of 2 items failed",

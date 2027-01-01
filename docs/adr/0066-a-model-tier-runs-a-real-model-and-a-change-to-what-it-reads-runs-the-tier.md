@@ -64,7 +64,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   Settlement whose model never answered carries zeros, so a trial whose model never answered records $0. A trial with no
   Settlement that carries a Usage records that its usage was not read, and never fails.
 - **A floor is set from a false-fail rate, and it is the same for every claim of 10: 7.** A claim that a model obeys 95%
-  of the time falls below 7 of 10 about once in a thousand runs, so the 20 claims of the tier fail a correct change
+  of the time falls below 7 of 10 about once in a thousand runs, so the 22 claims of the tier fail a correct change
   about once in fifty runs. The known regressions are large (below): 0 of 10 and 4 of 10 fall below 7 in each run. A
   moderate drop, to 0.7, passes a floor of 7 in most runs; the window catches it. A floor states an ADR's claim, so it
   does not move with the data, and no model lowers it.
@@ -202,7 +202,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   claim workflows and `ticket.ts`), `evals/model-endpoints/homelab.json`, `evals/model-baselines/`, the `model` and
   `model-warm` profiles in `evals/cucumber.json`, `evals/features/model-warm.feature`, `evals/lib/model-lock.ts`, the
   window and the verdict (`evals/lib/model-window.ts`, `evals/lib/model-verdict.ts`), and `just e2e-model`,
-  `just e2e-model-warm`, `just e2e-model-accept` and `just e2e-model-anchor`.
+  `just e2e-model-only`, `just e2e-model-warm`, `just e2e-model-accept` and `just e2e-model-anchor`.
 - The seed Repo's `main` gains a small project with one failing test, so the run has a task with a checkable outcome.
   `@kind` reads the seed's refs, never its files, so it is indifferent.
 - ADR-0029's and ADR-0062's measurements become scenarios; their prose keeps the numbers as the origin of the claims.

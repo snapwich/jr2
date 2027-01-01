@@ -1,7 +1,7 @@
 // Action + assertion steps for the run-control verbs (`run`, `runs`, `status`) and the generic output
 // contract (stdout = the one machine-readable result, stderr = human activity, plus the exit code).
 
-import { When, Then } from "@cucumber/cucumber";
+import { Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { E2EWorld } from "./world.ts";
@@ -81,6 +81,75 @@ When("I watch that run while it is cancelled", async function (this: E2EWorld): 
   assert.equal(cancel.code, 0, `jr2 send CANCEL failed: ${cancel.stderr}`);
   this.last = await following;
 });
+
+/** The `jr2 watch` that a scenario started and did not wait for. */
+type Watch = ReturnType<E2EWorld["startCli"]> & { ended: Promise<number> };
+const watches = new WeakMap<E2EWorld, Watch>();
+
+/** `jr2 watch --output` of a live run, left running: the steps after it change the run. */
+When("I start to watch that run with its output", { timeout: 60_000 }, async function (this: E2EWorld): Promise<void> {
+  assert.ok(this.runId, "a runId was carried from a prior step");
+  const watch = this.startCli(["watch", this.runId, "--output"]);
+  const ended = new Promise<number>((resolve) => watch.child.on("close", (code) => resolve(code ?? 1)));
+  this.closers.push(async () => void watch.child.kill());
+  watches.set(this, { ...watch, ended });
+  await watchPrints(this, "  → active");
+});
+
+/** Wait for a line that starts with this text in what the watch printed, and give all that it printed. */
+export async function watchPrints(world: E2EWorld, line: string, ms = 30_000): Promise<string> {
+  const watch = watches.get(world);
+  assert.ok(watch, "a step before started `jr2 watch`");
+  for (const deadline = Date.now() + ms; ; await sleep(50)) {
+    const { stdout, stderr } = watch.output();
+    // The last piece can be a part of a line.
+    if (
+      stdout
+        .split("\n")
+        .slice(0, -1)
+        .some((l) => l.startsWith(line))
+    )
+      return stdout;
+    if (Date.now() > deadline) assert.fail(`jr2 watch did not print "${line}":\n${stdout}\n${stderr}`);
+  }
+}
+
+Then(
+  "the watch prints the line {string}, and not yet {string}",
+  { timeout: 360_000 },
+  async function (this: E2EWorld, line: string, later: string): Promise<void> {
+    const text = await watchPrints(this, `  ${line}`, 300_000);
+    assert.ok(!text.split("\n").includes(`  ${later}`), text);
+  },
+);
+
+Then(
+  "the watch ends after the line {string}",
+  { timeout: 180_000 },
+  async function (this: E2EWorld, line: string): Promise<void> {
+    await watchPrints(this, `  ${line}`, 150_000);
+    assert.equal(await watches.get(this)!.ended, 0);
+  },
+);
+
+/** Each line that the Effect of this slot gave, in the order of the feed. */
+export const watchPrinted = (world: E2EWorld, slot: string): string[] =>
+  watches
+    .get(world)!
+    .output()
+    .stdout.split("\n")
+    .filter((l) => /^ {2}([^ []+)(\[\d+\])?(?: in .+?)?(?: │|:)/.exec(l)?.[1] === slot);
+
+Then(
+  "the watch printed this output of the slot {string} and no other:",
+  function (this: E2EWorld, slot: string, table: DataTable): void {
+    assert.deepEqual(
+      watchPrinted(this, slot),
+      table.raw().map(([line]) => `  ${line}`),
+      watches.get(this)!.output().stdout,
+    );
+  },
+);
 
 /** `jr2 status` with NO run names the instance (ADR-0048/0051): its data-plane switch and each Repo
  * of the Repo cache with its last fetch or git's error — the report a human asks for when a Repo

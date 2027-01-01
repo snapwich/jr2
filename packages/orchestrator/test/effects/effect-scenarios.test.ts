@@ -20,7 +20,7 @@ import { commandWith } from "../../src/effects/command-effect.ts";
 import { fromPick } from "../../src/turns/pick.ts";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
-import { fakeWorkspace, FakeHarnessExec } from "../_effects.ts";
+import { fakeWorkspace, FakeHarnessExec, ran } from "../_effects.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 
 const EP = "http://harness.invalid";
@@ -132,7 +132,10 @@ test("s04 — cross-Turn: the pick ends the Turn; the Effect runs after it; the 
   await waitFor(() => fake.starts.length === 1);
   fake.settle({ outcome: "exited", code: 1, tail: "1 failing" });
   await waitFor(() => coder.admits.length === 2);
-  assert.equal(coder.admits[1]!.prompt, 'The tests: {"outcome":"exited","code":1,"tail":"1 failing"}');
+  assert.equal(
+    coder.admits[1]!.prompt,
+    'The tests: {"outcome":"exited","ok":false,"code":1,"stdout":"1 failing","stderr":""}',
+  );
   assert.equal(coder.admits[1]!.instanceId, coder.admits[0]!.instanceId, "the same conversation");
 });
 
@@ -209,7 +212,7 @@ test("s05 — same Turn with a guard: held while the Effect runs, answered with 
   assert.deepEqual(answered?.answer, {
     kind: "output",
     actor: "linter",
-    output: { outcome: "exited", code: 0, tail: "clean" },
+    output: ran(0, "clean"),
   });
   assert.ok(answered?.allowed.includes("comment"), "the Allowed picks read after the route: the guard is open now");
 

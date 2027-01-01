@@ -18,7 +18,7 @@ import {
 } from "../../src/effects/effector-wire.ts";
 import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
-import { json, pinnedHarness, type PinnedRequest } from "../_pinned-harness.ts";
+import { json, pinnedHarness, refusedByEffector, type PinnedRequest } from "../_pinned-harness.ts";
 
 const SIGNING = Buffer.alloc(32, 9);
 const ADDRESS = "jr2-custodian-instance.ns.svc:8444";
@@ -96,11 +96,27 @@ test("a replica that proves another key than the one `jr2 up` gave is not the Ef
   assert.equal(effector.requests.length, 0);
 });
 
-test("a replica that pins another placement's key refuses the Orchestrator: forged, and it reads no request", async () => {
+test("a replica that refuses the Orchestrator's key: forged", async () => {
+  const transport = instanceEffectorTransport({
+    own: placementKey(SIGNING, "ws-1"),
+    effectorKey: makeKeyCert().publicKey,
+    address: ADDRESS,
+    fetch: refusedByEffector,
+  });
+  await assert.rejects(createEffectorClient({ transport }).start("e1", req, signal), EffectorForged);
+});
+
+// The Effector gives no session ticket (ADR-0058), so a connection that ends with no alert says nothing
+// of the key: the Effector can have read the start and died. Then the Effect asks again, and is not settled.
+test("a replica that ends the connection with no alert is lost, and not forged", async () => {
   const own = makeKeyCert();
+  // Node ends the connection of another key with no alert: here it is an Effector that died.
   const effector = replica(own, placementKey(SIGNING, "ws-1").publicKey);
   const r = rig(own.publicKey, effector.connect);
-  await assert.rejects(createEffectorClient({ transport: r.transport }).start("e1", req, signal), EffectorForged);
+  await assert.rejects(
+    createEffectorClient({ transport: r.transport }).start("e1", req, signal),
+    (err) => !(err instanceof EffectorForged),
+  );
   assert.equal(effector.requests.length, 0);
 });
 

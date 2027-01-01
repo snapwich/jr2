@@ -10,6 +10,7 @@ import {
   ON_BEHALF_OF_HEADER,
   type CallerRecord,
   type ChildErrorMarker,
+  type EffectMarker,
   type GateMarker,
   type HookLogLine,
   type HookRefusedMarker,
@@ -22,6 +23,7 @@ import {
   type ModelUsage,
   type PlacingMarker,
   type RunChild,
+  type RunFunction,
   type RunPage,
   type RunSummary,
   type RunStarter,
@@ -62,9 +64,9 @@ export type RunStatus = {
   context: unknown;
   /** The live child machines beneath the root, context-free — where most of a run is. */
   children?: RunChild[];
-  /** Every Workspace waiting for capacity (ADR-0064), or for a Sandbox that is made again (ADR-0021),
-   * and why. Optional: an orchestrator older
-   * than ADR-0064 does not send it. */
+  /** Every Workspace waiting for capacity (ADR-0064), or for a Sandbox that is made again (ADR-0021), and every Effect that
+   * waits for its pod or for a bound (ADR-0068, ADR-0090), and why.
+   * Optional: an orchestrator older than ADR-0064 does not send it. */
   waiting?: RunWaiting[];
   /** Why the host set this status, for statuses the Machine did not choose — `drifted` names the
    * Assembly hash and why this Orchestrator cannot read it: not on the volume, published for
@@ -92,6 +94,11 @@ export type RunStatus = {
   /** The Worktrees this run's cuts made, oldest first: the Repo Slot, the path, and the branch,
    * `null` when detached (ADR-0075). Absent when it cut none. */
   worktrees?: Array<{ slot: string; path: string; branch: string | null }>;
+  /** The Scripts and the Queries of the run, oldest first: how each one ended, the runs that it used, and the programs of a
+   * Script with how each ended (ADR-0090). Absent when the run started none. */
+  functions?: RunFunction[];
+  /** How many older ones that ended `functions` leaves out. */
+  functionsDropped?: number;
   /** Who started the run (ADR-0078): a Caller, a run through a local `dispatch`, or jr2. Behind the
    * token; absent for a run that a host started with no starter. */
   startedBy?: RunStarter;
@@ -148,7 +155,10 @@ export type RunFeedEvent =
   | ChildErrorMarker
   | GateMarker
   | HookRefusedMarker
-  | PoolMarker;
+  | PoolMarker
+  | EffectMarker
+  /** The feed ended before the run did, and the client attached to it again: only with `effects`. */
+  | { kind: "reattached" };
 
 /** A Hook's log, as `GET /hooks/:name` gives it (ADR-0011): whether the current config declares the
  * Hook, and its lines, newest first. */
@@ -421,9 +431,13 @@ export class JR2Client {
    * level-triggered, so the re-attach opens with where the run stands now (ADR-0022). What falls in
    * the gap is activity — Emits, retries — never state. The one end that IS the run's own without
    * a terminal status is `gone`: the run was stopped and is parked (ADR-0025); the generator ends.
+   *
+   * `effects`: also the `effect` events, which hold the output of each Effect (ADR-0067). Without it they are not read,
+   * because one can hold a whole answer of an `http`. With it, a feed that is attached again gives `reattached` first: the
+   * output in the gap is lost, and the feed does not say so.
    */
-  async *events(runId: string): AsyncGenerator<RunFeedEvent> {
-    for (;;) {
+  async *events(runId: string, { effects = false }: { effects?: boolean } = {}): AsyncGenerator<RunFeedEvent> {
+    for (let again = false; ; again = true) {
       const res = await this.fetchImpl(`${this.baseUrl}/runs/${encodeURIComponent(runId)}/events`, {
         headers: this.headers({ accept: "text/event-stream" }),
       });
@@ -431,6 +445,7 @@ export class JR2Client {
         throw new JR2HttpError(`no run "${runId}"`, 404, "/runs/:runId/events", await this.identify());
       }
       if (!res.body) return;
+      if (again && effects) yield { kind: "reattached" };
       let settled = false;
       for await (const frame of parseSSE(res.body)) {
         if (frame.event === "emit") {
@@ -457,6 +472,8 @@ export class JR2Client {
         } else if (frame.event === "pool") {
           // What a Pool of runs did with an item (ADR-0017).
           yield { ...(JSON.parse(frame.data) as object), kind: "pool" } as PoolMarker;
+        } else if (effects && frame.event === "effect") {
+          yield { ...(JSON.parse(frame.data) as object), kind: "effect" } as EffectMarker;
         } else if (frame.event === "gone") {
           // The run left the live set without settling — stopped, parked for the next boot's
           // restore (ADR-0025). This end is the run's own (ADR-0022): nothing to re-attach to.

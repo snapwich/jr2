@@ -80,18 +80,32 @@ const NODE_IMAGE = "node:24-alpine";
  * the hash of the value that it expects on the wire.
  * `/slow/<marker>/<seconds>` holds the answer that long, and every request that carries a
  * `m-…` segment is counted by it: `/count/<marker>` answers how many arrived, which is how a step
- * proves one send across an Orchestrator restart or an Effector rollout. Its own port is
- * 8080; nothing about it is secret, and it holds no state but the counts.
+ * proves one send across an Orchestrator restart or an Effector rollout.
+ * `/pages/<marker>/<n>` answers page `n` of three as JSON, with the address of the client and the sha256 of its
+ * Authorization header, which say who sent the call and with which value (the `queried` workflow, ADR-0090).
+ * `/held/<marker>` answers the same with no items, after `/release/<marker>` was asked for: a step holds a call with it.
+ * `/fact/<marker>` answers `{"fact":"<word>"}`, the last word that `/say/<marker>/<word>` gave, or `none`; for the word
+ * `broken` it answers 500. So a step, or a worker of a Pool, changes what a look or a Source reads (ADR-0011, ADR-0017).
+ * Its own port is 8080; nothing about it is secret, and it holds no state but the counts, the releases and the words.
  */
 export const ECHO_SCRIPT = [
-  `const http=require("http"),crypto=require("crypto");const counts={};`,
+  `const http=require("http"),crypto=require("crypto");const counts={},released={},facts={};`,
   `const forms=(v)=>[["raw",v],["b64",Buffer.from(v).toString("base64")],`,
   `["b64url",Buffer.from(v).toString("base64url")],["pct",encodeURIComponent(v)],`,
   `["json",JSON.stringify(v).slice(1,-1)]];`,
   `http.createServer((req,res)=>{`,
   `const segs=req.url.split("?")[0].split("/");`,
   `if(segs[1]==="count"){res.end(String(counts[segs[2]]||0));return;}`,
+  `if(segs[1]==="release"){released[segs[2]]=true;res.end();return;}`,
+  `if(segs[1]==="say"){facts[segs[2]]=segs[3];res.end();return;}`,
   `const marker=segs.find((s)=>s.startsWith("m-"));if(marker)counts[marker]=(counts[marker]||0)+1;`,
+  `if(segs[1]==="pages"||segs[1]==="held"){const n=Number(segs[3]);const answer=()=>{`,
+  `if(segs[1]==="held"&&!released[segs[2]]){setTimeout(answer,200);return;}`,
+  `res.setHeader("content-type","application/json");res.end(JSON.stringify({items:n?[n+"a",n+"b"]:[],`,
+  `next:n&&n<3?n+1:null,from:req.socket.remoteAddress.replace("::ffff:",""),`,
+  `authorization:crypto.createHash("sha256").update(req.headers.authorization||"").digest("hex")}));};answer();return;}`,
+  `if(segs[1]==="fact"){const fact=facts[segs[2]]||"none";if(fact==="broken")res.statusCode=500;`,
+  `res.setHeader("content-type","application/json");res.end(JSON.stringify({fact}));return;}`,
   `const wait=segs[1]==="slow"?Number(segs[3]||0)*1000:0;`,
   `let body="";req.on("data",(d)=>body+=d);req.on("end",()=>setTimeout(()=>{`,
   `const lines=[];for(const [k,v] of Object.entries(req.headers))for(const [f,x] of forms(String(v)))lines.push("header "+k+" "+f+" "+x);`,

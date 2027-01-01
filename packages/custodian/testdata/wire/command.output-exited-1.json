@@ -1,0 +1,8 @@
+{
+  "outcome": "exited",
+  "ok": false,
+  "code": 1,
+  "stdout": "",
+  "stderr": "npm ERR! 403\n",
+  "dirty": true
+}

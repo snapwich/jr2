@@ -135,6 +135,26 @@ test("no certificate, another placement's Harness key, an unknown placement and 
   assert.equal(secure(), 0, "no handshake ended");
 });
 
+test("a dialer with a kept session and no key gets no answer, and its handshake never ends", async () => {
+  const { harnesses, seen, connect, secure } = rig();
+  const { keyPem: key, certPem: cert } = harnesses.get("ws-1")!;
+  let session: Buffer | undefined;
+  const visit = async (options: { key?: string; cert?: string; session?: Buffer }): Promise<string> => {
+    const client = tlsConnect({ socket: connect(), servername: "ws-1", rejectUnauthorized: false, ...options });
+    let got = "";
+    client.on("session", (s: Buffer) => (session = s));
+    client.on("data", (d: Buffer) => (got += d.toString("latin1")));
+    client.on("error", () => {});
+    client.write("GET /agents/i/surface HTTP/1.1\r\nhost: o\r\nconnection: close\r\n\r\n");
+    await new Promise((resolve) => client.once("close", resolve));
+    return got;
+  };
+  assert.match(await visit({ key, cert }), /HTTP\/1\.1 200/);
+  assert.deepEqual([seen.length, secure()], [1, 1]);
+  assert.equal(await visit({ session: session ?? assert.fail("node gave no session") }), "", "no byte of an answer");
+  assert.deepEqual([seen.length, secure()], [1, 1], "the gate saw no connection");
+});
+
 test("a Harness that pins another key than its placement's refuses the listener", async () => {
   const { harnesses, harnessFetch, seen } = rig();
   const f = harnessFetch("ws-1", harnesses.get("ws-1")!, placementKey(SIGNING, "ws-2").publicKey);

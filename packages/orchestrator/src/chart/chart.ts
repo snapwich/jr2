@@ -14,7 +14,7 @@
 //
 // The door is static and mandatory, because xstate refuses nothing: an un-lent `src` kills the
 // Chart wrapper, an unknown action is ignored, an unknown delay fires at once, and an unguarded `always`
-// cycle exhausts the heap. `admitChart` checks, in this order: (1) the text (a string, its size,
+// cycle exhausts the heap. A Chart with no way to an end holds its run to the wall clock. `admitChart` checks, in this order: (1) the text (a string, its size,
 // the TOML parse, the values TOML has and JSON does not), (2) the grammar, (3) the names, (4) the
 // events, (5) the minted Agents, (6) the structure, (7) the dataflow and (8) the lent input
 // shapes. Each refusal is one line that starts with the path in the Chart, so an author (or a
@@ -28,19 +28,32 @@ import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { defineEvent, type EventAudience, type EventDef } from "../turns/define-event.ts";
 import type { AgentDefinition, ThinkingLevel, WorkspaceAccess } from "../turns/agent.ts";
-import { inputKeysOf, inputShapeOf, isEffect, oneOfHolds, type InputShape } from "../effects/effect.ts";
+import {
+  COMMIT_ID_FORM,
+  echoedValue,
+  inputKeysOf,
+  inputShapeOf,
+  isCommitId,
+  isEffect,
+  echoed,
+  oneOfHolds,
+  worktreePathParts,
+  type InputShape,
+} from "../effects/effect.ts";
+import { functionOf, keysUnknown } from "../effects/function-effect.ts";
 import { FAILURE_GUARD } from "../turns/fail.ts";
 import { isGateSlot } from "../authoring/gate.ts";
 import {
   durationMs,
   MAX_CHART_SIZE,
   GENERIC_ACTIONS,
+  lentFunctionsOf,
   type LentParts,
   type OpenBodyDeclaration,
 } from "../authoring/open-body.ts";
 import { SENT_BY } from "../turns/party.ts";
 import { loadWarningsOf } from "../turns/vocabulary.ts";
-import { READY_GUARD, compileChart, slotFolderFault } from "./compile.ts";
+import { READY_GUARD, RETURNED_GUARD, compileChart, slotFolderFault } from "./compile.ts";
 import {
   PLACEHOLDER,
   referenceFault,
@@ -64,8 +77,8 @@ export type ChartJson = string | number | boolean | null | ChartJson[] | { [key:
  */
 export type ChartValue = ChartJson;
 
-/** A guard: a lent guard by name, with or without params, `jr2.sentBy`, `jr2.failure`, or
- * `not`/`and`/`or`. */
+/** A guard: a lent guard by name, with or without params, `jr2.sentBy`, `jr2.failure`, `jr2.ready`,
+ * `jr2.returned`, or `not`/`and`/`or`. */
 export type ChartGuard =
   | string
   | { type: string; params?: ChartValue }
@@ -207,6 +220,21 @@ export function chartBriefing(narrow?: Narrow): string {
             "not a Worktree.",
         ]
       : [];
+  // Only where the body lends a function: the rules name what a cut or a command does not have. While
+  // no Machine has the body, nothing says what its lent Effects are.
+  const known = narrow?.lentFunctions?.map((n) => `\`${n}\``).join(", ");
+  const functions =
+    narrow === undefined || (narrow.lentFunctions?.length ?? narrow.lentEffects.length) > 0
+      ? [
+          'A state runs a lent Script or a lent Query with `[states.<state>.invoke]` setting `src = "<name>"`, its lent ' +
+            `name${known ? ` (${known})` : ""}, and \`[states.<state>.invoke.input]\` setting each key that it takes. A \`sha\` is a full commit id.`,
+          "It ends by itself. Give its `onDone` two edges, as two `[[states.<state>.invoke.onDone]]` entries: " +
+            `\`guard = "${RETURNED_GUARD}"\` on the one that goes on, and one with no guard for each other outcome.`,
+          'On its `onDone`, `"{{event.output}}"` is its whole output. `outcome` in it is `returned` (with `value`), ' +
+            "`threw` or `invalid` (with `message`), `timeout`, or `unknown` (with `reason`). A reference takes it " +
+            "whole: a path below `event.output` is refused.",
+        ]
+      : [];
   const agents = mints
     ? `A state runs an Agent with \`[states.<state>.invoke]\` setting \`src = "<name>"\` and ` +
       '`[states.<state>.invoke.input]` setting `prompt = "..."`: ' +
@@ -222,6 +250,7 @@ export function chartBriefing(narrow?: Narrow): string {
     ...gate,
     ...fail,
     ...cut,
+    ...functions,
     "An Agent's Turn ends only when it picks one of the Chart's `events`. Declare each pick under " +
       '`[events.<event>.input]` with `type = "object"`, `required = ["<field>"]`, and ' +
       '`[events.<event>.input.properties.<field>]` with `type = "string"` (or another JSON Schema type).',
@@ -246,6 +275,10 @@ export function chartBriefing(narrow?: Narrow): string {
 const PLACEMENT_INPUT_KEYS = ["endpoint", "sandbox"] as const;
 const THINKING: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
+/** The guards of the kit that take no params (ADR-0070): each is a predicate, and gives no capability. */
+const KIT_GUARDS = [FAILURE_GUARD, READY_GUARD, RETURNED_GUARD] as const;
+const isKitGuard = (name: string): boolean => (KIT_GUARDS as readonly string[]).includes(name);
+
 /** A name: an xstate event type, a state key, a slot key. No dot (xstate's delimiter), no `#`. */
 const NAME = /^[A-Za-z0-9_-]+$/;
 
@@ -255,6 +288,9 @@ const NAME = /^[A-Za-z0-9_-]+$/;
 type Narrow = {
   srcs: string[];
   lentAgents: string[];
+  lentEffects: string[];
+  /** The lent Effects that are a Script or a Query, or undefined while no Machine has the body. */
+  lentFunctions: readonly string[] | undefined;
   lendsEffects: boolean;
   lendsMachines: boolean;
   /** Does the body lend an actor that settles (an Effect or a Machine)? Only such an invoke has an
@@ -447,21 +483,22 @@ function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
     })
     .describe('A context path without the "context." root, like "round" or "ticket.notes".');
 
-  // `jr2.sentBy` is the kit's routing guard (ADR-0015), and `jr2.failure` its test for a Failure on
-  // an `onError` (ADR-0073): every Chart has both, and neither is lent. A narrowed grammar has the
+  // `jr2.sentBy` is the kit's routing guard (ADR-0015), and each of KIT_GUARDS a test of the kit:
+  // every Chart has them, and none is lent. A narrowed grammar has the
   // arm of a lent guard with params only where the body lends a guard: a reader sees only what it
   // can use.
   const sentByArm = z.strictObject({ type: z.literal(SENT_BY), params: z.strictObject({ id: z.string() }) });
-  const failureArm = z.strictObject({ type: z.enum([FAILURE_GUARD, READY_GUARD]) });
+  const failureArm = z.strictObject({ type: z.enum(KIT_GUARDS) });
   const lentGuardName = narrow
-    ? enumOf([...narrow.guards, FAILURE_GUARD, READY_GUARD])
+    ? enumOf([...narrow.guards, ...KIT_GUARDS])
     : z.string().refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` });
   const paramGuardName = narrow
     ? enumOf(narrow.guards)
     : z
         .string()
         .refine((t) => t !== SENT_BY, { message: `"${SENT_BY}" takes params { id }` })
-        .refine((t) => t !== FAILURE_GUARD && t !== READY_GUARD, { message: "that guard takes no params" });
+        .refine((t) => !isKitGuard(t), { message: "that guard takes no params" });
+  const kitGuardsText = KIT_GUARDS.map((g) => `\`${g}\``).join(", ");
   const lendsGuards = narrow === undefined || narrow.guards.length > 0;
   const guard: z.ZodType<ChartGuard> = z
     .union([
@@ -488,8 +525,8 @@ function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
     .meta({
       id: `${ID_PREFIX}ChartGuard`,
       description: lendsGuards
-        ? `A lent guard by name, \`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`
-        : `\`jr2.sentBy\`, \`${FAILURE_GUARD}\`, \`${READY_GUARD}\`, or not/and/or of guards.`,
+        ? `A lent guard by name, \`jr2.sentBy\`, ${kitGuardsText}, or not/and/or of guards.`
+        : `\`jr2.sentBy\`, ${kitGuardsText}, or not/and/or of guards.`,
     }) as never;
 
   const lentActionName = narrow
@@ -686,9 +723,17 @@ function grammar(narrow?: Narrow): z.ZodType<ParsedChart> {
 /** The broad grammar: the check `admitChart` runs over a Chart's parsed data. */
 const BROAD_GRAMMAR = grammar();
 
-/** A Chart field: a string, the Chart's TOML text, described by the briefing. */
-function chartField(briefing: string): z.ZodType<string> {
-  const schema = z.string().describe(briefing);
+/**
+ * A Chart field: a string, the Chart's TOML text, described by the briefing. The briefing is made at each
+ * read, because a planner's pick has its Chart field before the Machine that lends the parts exists.
+ */
+function chartField(briefing: () => string): z.ZodType<string> {
+  const schema = z.string();
+  z.globalRegistry.add(schema, {
+    get description() {
+      return briefing();
+    },
+  });
   const def = (schema as unknown as { _zod: { def: object } })._zod.def;
   chartSchemaDefs.add(def);
   chartBriefings.set(def, briefing);
@@ -698,7 +743,7 @@ function chartField(briefing: string): z.ZodType<string> {
 /** The def of every Chart field: {@link chartSchema} and each {@link chartSchemaFor}. */
 const chartSchemaDefs = new WeakSet<object>();
 /** The briefing of every Chart field, by def: the text the surface marks a Chart pick with. */
-const chartBriefings = new WeakMap<object, string>();
+const chartBriefings = new WeakMap<object, () => string>();
 
 // A door field or a pick param that IS this schema is a Chart field: `isChartSchema` tells, and
 // jr2 reads a Chart wrapper's one-shot door off it (ADR-0070).
@@ -713,7 +758,7 @@ const chartBriefings = new WeakMap<object, string>();
  * @see docs/guides/run-a-chart-by-name.md
  * @see docs/concepts/charts.md
  */
-export const chartSchema: z.ZodType<string> = chartField(CHART_BRIEFING);
+export const chartSchema: z.ZodType<string> = chartField(() => CHART_BRIEFING);
 
 /** Is this schema a Chart field, under `.optional()`, `.nullable()`, `.default()` or a description? */
 export function isChartSchema(schema: unknown): boolean {
@@ -724,7 +769,7 @@ export function isChartSchema(schema: unknown): boolean {
 export function chartBriefingOf(schema: unknown): string | undefined {
   let s = schema as { _zod?: { def?: { innerType?: unknown } } } | undefined;
   for (let i = 0; i < 8 && s?._zod?.def; i++) {
-    if (chartSchemaDefs.has(s._zod.def)) return chartBriefings.get(s._zod.def);
+    if (chartSchemaDefs.has(s._zod.def)) return chartBriefings.get(s._zod.def)?.();
     s = s._zod.def.innerType as typeof s;
   }
   return undefined;
@@ -736,7 +781,9 @@ const narrowedSchemas = new WeakMap<OpenBodyDeclaration, z.ZodType<string>>();
 // the lent set the body has at its start. One schema per declaration (ADR-0070).
 /**
  * A Chart field for one Open body, as a zod schema: a string that holds a Chart's TOML text. Its
- * description is the Chart briefing for that body, which names the Agents that the body lends.
+ * description is the Chart briefing for that body, which names the Agents, the Scripts and the
+ * Queries that the body lends. Give this function the same declaration object as `openBody`: jr2
+ * finds the kind of each lent Effect through it.
  * Make it the parameter of the pick of a planner. The model then gets a string parameter, and the
  * Briefing tells it how to write a Chart and how a Chart runs. Each Chart that the model sends
  * gets to the door, which checks it before it runs; a refusal is the answer to the pick, one line
@@ -769,7 +816,7 @@ const narrowedSchemas = new WeakMap<OpenBodyDeclaration, z.ZodType<string>>();
 export function chartSchemaFor(decl: OpenBodyDeclaration): z.ZodType<string> {
   const hit = narrowedSchemas.get(decl);
   if (hit) return hit;
-  const schema = chartField(chartBriefing(narrowOf(decl)));
+  const schema = chartField(() => chartBriefing(narrowOf(decl)));
   narrowedSchemas.set(decl, schema);
   return schema;
 }
@@ -813,6 +860,8 @@ function narrowOf(decl: OpenBodyDeclaration): Narrow {
       ...(l.fail ? ["fail"] : []),
     ],
     lentAgents: l.agents,
+    lentEffects: l.effects,
+    lentFunctions: lentFunctionsOf(decl),
     lendsEffects: l.effects.length > 0,
     lendsMachines: l.machines.length > 0,
     settles: l.effects.length > 0 || l.machines.length > 0,
@@ -1056,10 +1105,26 @@ type EventScope =
   | { kind: "none"; why: string }
   | { kind: "event"; name: string }
   | { kind: "mechanism"; name: string }
-  | { kind: "done" }
+  /** `src`: the invoke's own, and `runs` what it names, when the door knows it. */
+  | { kind: "done"; src: string; runs: InvokeKind | "function" | undefined }
   | { kind: "error" }
   /** The event was refused: its `event` references are not checked again. */
   | { kind: "skip" };
+
+/** One edge of a state: an arm of its `on`, `always`, `after`, or of an `onDone` or `onError` of its invokes. */
+type Edge = {
+  from: Node;
+  /** The states it goes to; empty when it has no `target`. */
+  targets: Node[];
+  /** Is a target of it refused? */
+  unresolved: boolean;
+  reenter: boolean;
+  /** The edge's path in the Chart. */
+  doc: string;
+};
+
+/** A place in the search for an end ({@link Door.canEnd}), with the places that lead to it. */
+type Spot = { before: Spot[] };
 
 const at = (doc: string, rest: string): string => (doc ? `${doc}.${rest}` : rest);
 const list = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
@@ -1275,6 +1340,9 @@ function lentActorsOf(
   return out;
 }
 
+/** The outcomes of a Script and of a Query (ADR-0090), as a line of the door says them. */
+const FUNCTION_OUTCOMES = "returned, threw, invalid, timeout or unknown";
+
 /** What an Effect's input takes, for a line of the door. */
 function shapeText(shape: InputShape): string {
   const joins = Object.entries(shape.joins ?? {}).map(([key, with_]) => `${key} may come with ${with_.join(", ")}`);
@@ -1319,6 +1387,10 @@ class Door {
     reenter: boolean;
     doc: string;
   }> = [];
+  /** Every edge by the state it is on, for the check that the Chart can end. */
+  private readonly edges = new Map<Node, Edge[]>();
+  /** The Agent states that nothing ends, each with its own line: no second line says it again. */
+  private readonly endlessTurns = new Set<Node>();
   /** What each invoke's `src` names, once rule 3 resolved it. */
   private readonly invokeKinds = new Map<ChartInvoke, NonNullable<ReturnType<Door["srcKind"]>>>();
   /** Every `jr2.sentBy` id, for the party check. */
@@ -1387,6 +1459,7 @@ class Door {
     this.checkUnhandled();
     this.checkAlwaysCycles();
     this.checkParties();
+    this.checkEnds();
     this.checkOutput(this.chart.output, "output", {
       kind: "none",
       why: "the Chart's output is resolved when it is done",
@@ -1497,7 +1570,7 @@ class Door {
   }
 
   private checkGuard(guard: ChartGuard, path: string, scope: EventScope): void {
-    if (typeof guard === "string") return this.checkGuardName(guard, path);
+    if (typeof guard === "string") return this.checkGuardName(guard, path, scope);
     if ("not" in guard) return this.checkGuard(guard.not, `${path}.not`, scope);
     if ("and" in guard) return guard.and.forEach((g, i) => this.checkGuard(g, `${path}.and.${i}`, scope));
     if ("or" in guard) return guard.or.forEach((g, i) => this.checkGuard(g, `${path}.or.${i}`, scope));
@@ -1505,16 +1578,42 @@ class Door {
       this.sentBys.push({ id: (guard.params as { id: string }).id, path: `${path}.params.id` });
       return;
     }
-    if (guard.type === FAILURE_GUARD || guard.type === READY_GUARD) {
+    this.checkGuardName(guard.type, `${path}.type`, scope);
+    if (isKitGuard(guard.type)) {
       if (guard.params !== undefined) this.fail(3, `${path}.params: "${guard.type}" takes no params`);
       return;
     }
-    this.checkGuardName(guard.type, `${path}.type`);
     if (guard.params !== undefined) this.checkRefs(guard.params, `${path}.params`, scope);
   }
 
-  private checkGuardName(name: string, path: string): void {
-    if (name === FAILURE_GUARD || name === READY_GUARD) return;
+  /** Is this lent Effect a Script or a Query? */
+  private isFunction(src: string): boolean {
+    return functionOf(this.lent.actors[src]) !== undefined;
+  }
+
+  /** A test of an outcome that the invoke cannot have would never be true, and the Chart would take
+   * another edge each time. */
+  private checkOutcomeGuard(name: string, path: string, scope: EventScope): void {
+    // The invoke has its own line.
+    if (scope.kind === "done" && scope.runs === undefined) return;
+    const onFunction = scope.kind === "done" && scope.runs === "function";
+    if (name === READY_GUARD && onFunction) {
+      this.fail(
+        3,
+        `${path}: "${READY_GUARD}" is for a cut, and "${scope.src}" is never \`ready\`: its outcome is ${FUNCTION_OUTCOMES}; write "${RETURNED_GUARD}" for \`returned\``,
+      );
+    }
+    if (name === RETURNED_GUARD && !onFunction) {
+      const functions = this.lends.effects.filter((n) => this.isFunction(n));
+      this.fail(
+        3,
+        `${path}: "${RETURNED_GUARD}" is only for the \`onDone\` of a lent Script or a lent Query, and it is never true here; lent Scripts and Queries: ${names(functions)}`,
+      );
+    }
+  }
+
+  private checkGuardName(name: string, path: string, scope: EventScope): void {
+    if (isKitGuard(name)) return this.checkOutcomeGuard(name, path, scope);
     const lent = this.lends.guards.filter((g) => g in this.lent.guards);
     if (this.lends.guards.includes(name) && !(name in this.lent.guards)) {
       this.fail(
@@ -1524,7 +1623,7 @@ class Door {
     } else if (!this.lends.guards.includes(name)) {
       this.fail(
         3,
-        `${path}: "${name}" is not a lent guard; lent guards: ${names(lent)} (and ${SENT_BY} with params { id }, ${FAILURE_GUARD} and ${READY_GUARD})`,
+        `${path}: "${name}" is not a lent guard; lent guards: ${names(lent)} (and ${SENT_BY} with params { id }, ${FAILURE_GUARD}, ${READY_GUARD} and ${RETURNED_GUARD})`,
       );
     }
   }
@@ -1954,6 +2053,221 @@ class Door {
     }
   }
 
+  /**
+   * The Chart must be able to end, from its initial state and from each state that it can get to: a
+   * Chart that cannot holds its run to the wall clock. The check reads the edges as a graph and no
+   * guard. An END is a final state directly under the root, as xstate ends a Machine (a final state
+   * inside another state ends nothing: a Chart has no state `onDone`), or a state that runs the
+   * kit's `fail`. Where the door cannot tell, and where another line already says what is wrong (a
+   * refused target, a refused `initial`, an Agent's Turn that nothing ends), it says that the Chart
+   * can end. So it refuses no Chart for a second reason that the first correction takes away.
+   *
+   * What a history state enters depends on where the run was before. So a line is only for a state
+   * that the Chart gets to with no help of a history state, and the search for an end counts each
+   * state that one could restore. The check can thus miss a dead end, below a parallel state too, and
+   * it refuses no Chart that can end from each state that it gets to.
+   *
+   * Each walk visits a state, and each edge, a fixed number of times.
+   */
+  private checkEnds(): void {
+    if (!this.root.children.has(this.chart.initial)) return;
+    const { active } = this.reached(true);
+    const { entered } = this.reached(false);
+    const canEnd = this.canEnd(active);
+    const dead = new Set<Node>();
+    for (const n of entered) {
+      if (n.kind === "compound" || n.kind === "history" || canEnd(n)) continue;
+      // The regions of a parallel state end or go on together: one line, at the outermost one.
+      let stuck = n;
+      for (let a = n.parent; a; a = a.parent) if (a.kind === "parallel") stuck = a;
+      dead.add(stuck);
+    }
+    if (dead.size === 0) return;
+    const ends = [...this.root.children.values()].filter((n) => n.kind === "final").map((n) => n.key);
+    const none = !ends.length && !canEnd(this.root);
+    if (none) {
+      this.fail(
+        6,
+        'states: the Chart has no final state directly under `states`, so it can never end; write one as `[states.<final>]` with `type = "final"`, and give an edge `target = "<final>"`',
+      );
+    }
+    // A Chart with no final state that can end has a state that runs `fail`.
+    const end = ends.length ? ` (${names(ends)})` : none ? "" : " (write one as `[states.<final>]`: there is none)";
+    // In the order of the Chart, not in the order of the walk. The states that no edge leaves are
+    // first: each other dead end leads to one of them, or to a cycle.
+    const inOrder = this.nodes.filter((n) => dead.has(n)).map((n) => ({ n, away: this.leadsTo(n, active) }));
+    for (const { n, away } of inOrder) if (!away.length) this.noWayOn(n, end);
+    // The line of a Chart with no final state says all that there is to say of the others.
+    if (none) return;
+    for (const { n, away } of inOrder) {
+      if (!away.length) continue;
+      const to = away.map((t) => t.doc.replace(/^states\./, "").replace(/\.states\./g, "."));
+      this.fail(
+        6,
+        `${n.doc}: the Chart can never end from this state: its edges lead only to ${names(to)}, and no way from there gets to a final state; write an edge with the \`target\` of a final state${end}, or of a state that leads to one`,
+      );
+    }
+  }
+
+  /** The other states that the edges of a state, and of each state above it, go to; for a parallel
+   * state, the states outside it that the edges of its regions go to as well. */
+  private leadsTo(n: Node, active: ReadonlySet<Node>): Node[] {
+    const onIt: Edge[] = [];
+    for (let a: Node | undefined = n; a; a = a.parent) onIt.push(...(this.edges.get(a) ?? []));
+    if (n.kind === "parallel") {
+      for (const d of this.descendants(n)) if (active.has(d)) onIt.push(...(this.edges.get(d) ?? []));
+    }
+    const away = new Set<Node>();
+    for (const e of onIt) {
+      for (const t of e.targets) if (t !== n && !(n.kind === "parallel" && isAncestorOrSelf(n, t))) away.add(t);
+    }
+    return [...away];
+  }
+
+  /** The line of a state that no edge leaves. `end`: the names of the final states. */
+  private noWayOn(n: Node, end: string): void {
+    const lead = `and lead the Chart to a final state${end}`;
+    if (n.kind === "parallel") {
+      this.fail(
+        6,
+        `${n.doc}: no edge leaves this parallel state, so the Chart stays here and never ends: a parallel state does not end when its regions end; write an edge, on it or on a state in it, with a \`target\` outside it, ${lead}`,
+      );
+      return;
+    }
+    if (n.kind === "final") {
+      this.fail(
+        6,
+        `${n.doc}: this final state is inside another state, so it does not end the Chart, and no edge leaves it: the Chart stays here; only a final state directly under the root \`states\` ends the Chart; write an edge on ${n.parent!.doc} with a \`target\` outside ${n.parent!.doc}, or give that \`target\` to each edge that goes to this final state, ${lead}`,
+      );
+      return;
+    }
+    const own = this.edges.get(n) ?? [];
+    const short = (e: Edge): string => e.doc.slice(n.doc.length + 1);
+    const some = (es: Edge[]): string =>
+      names(es.slice(0, 4).map(short)) + (es.length > 4 ? `, and ${es.length - 4} more` : "");
+    const bare = own.filter((e) => !e.targets.length);
+    const back = own.filter((e) => e.targets.length);
+    const why = [
+      ...(bare.length
+        ? [`${some(bare)} ${bare.length > 1 ? "have" : "has"} no \`target\`, and an edge goes on only with one`]
+        : []),
+      ...(back.length ? [`${some(back)} ${back.length > 1 ? "go" : "goes"} back to this state`] : []),
+    ];
+    const write = own.length
+      ? 'write `target = "<state>"` in an edge of this state'
+      : 'give this state an edge with `target = "<state>"`';
+    this.fail(
+      6,
+      `${n.doc}: no edge leaves this state, so the Chart stays here and never ends${why.length ? ` (${why.join("; ")})` : ""}; ${write}, with the name of the next state, ${lead}`,
+    );
+  }
+
+  /**
+   * The states that the Chart can get to from its initial state. `entered`: a state that an edge, an
+   * `initial` or a region of a parallel state enters. `active`: each of them, and each state above
+   * one, whose edges the Chart can take there. `history`: what an edge to a history state can enter
+   * is there too: the `initial` of its parent, and each state that it can restore. Without it, such
+   * an edge enters nothing, so the Chart can get to each state of the answer for certain, as far as
+   * its guards permit.
+   */
+  private reached(history: boolean): { entered: Set<Node>; active: Set<Node> } {
+    const entered = new Set<Node>();
+    const active = new Set<Node>();
+    const queue: Node[] = [];
+    // The parents of the shallow history states that an edge goes to. Such a state restores a child
+    // that was active, and that child goes to its own `initial`.
+    const restored = new Set<Node>();
+    const activate = (n: Node): void => {
+      if (active.has(n)) return;
+      active.add(n);
+      queue.push(n);
+      if (n.parent && restored.has(n.parent)) enter(n);
+    };
+    const enter = (n: Node): void => {
+      if (entered.has(n)) return;
+      entered.add(n);
+      activate(n);
+      if (n.kind === "parallel") for (const c of n.children.values()) enter(c);
+      else if (n.kind === "compound") {
+        const c = n.children.get(n.state.initial ?? "");
+        if (c) enter(c);
+      } else if (n.kind === "history" && n.parent) {
+        enter(n.parent);
+        if (n.state.history === "deep" || restored.has(n.parent)) return;
+        restored.add(n.parent);
+        for (const c of n.parent.children.values()) if (active.has(c)) enter(c);
+      }
+    };
+    activate(this.root);
+    enter(this.root.children.get(this.chart.initial)!);
+    for (let i = 0; i < queue.length; i++) {
+      for (const e of this.edges.get(queue[i]!) ?? []) {
+        if (!e.targets.length || (!history && e.targets.some((t) => t.kind === "history"))) continue;
+        const domain = this.domainOf(e);
+        // The states on the way down to the targets. A parallel state there enters its other regions too.
+        const way = new Set<Node>();
+        for (const t of e.targets) for (let n: Node | undefined = t; n && !way.has(n); n = n.parent) way.add(n);
+        for (const n of way) {
+          activate(n);
+          if (n.kind !== "parallel" || !isAncestorOrSelf(domain, n)) continue;
+          for (const c of n.children.values()) if (!way.has(c)) enter(c);
+        }
+        for (const t of e.targets) enter(t);
+      }
+    }
+    return { entered, active };
+  }
+
+  /**
+   * Can the Chart end after it enters a state? One walk back from the ends. Each state has three
+   * places: `enter` (the Chart enters it), `on` (the Chart is in it: its edges and those of each
+   * state above it are there to take, and below a parallel state those of each region), and `below`
+   * (the edges of it and of each state below it). Only the edges of `active` states count.
+   */
+  private canEnd(active: ReadonlySet<Node>): (n: Node) => boolean {
+    const spots = new Map<Node, { enter: Spot; on: Spot; below: Spot }>();
+    const all = [this.root, ...this.nodes];
+    for (const n of all) spots.set(n, { enter: { before: [] }, on: { before: [] }, below: { before: [] } });
+    const end: Spot = { before: [] };
+    const lead = (from: Spot, to: Spot): void => void to.before.push(from);
+    for (const n of all) {
+      const { enter, on, below } = spots.get(n)!;
+      const up = n.parent && spots.get(n.parent)!;
+      if (up) {
+        lead(on, up.on);
+        lead(up.below, below);
+      }
+      if (n.kind === "parallel") lead(on, below);
+      const initial = n.kind === "compound" ? n.children.get(n.state.initial ?? "") : undefined;
+      if (initial) lead(enter, spots.get(initial)!.enter);
+      else lead(enter, on);
+      // A history state restores a state below its parent.
+      if (n.kind === "history" && up) lead(enter, up.below);
+      if (!active.has(n)) continue;
+      const own: Spot = { before: [on, below] };
+      if (this.endsAt(n, initial !== undefined)) lead(own, end);
+      for (const e of this.edges.get(n) ?? []) {
+        if (e.unresolved) lead(own, end);
+        for (const t of e.targets) lead(own, spots.get(t)!.enter);
+      }
+    }
+    const seen = new Set<Spot>([end]);
+    for (const spot of seen) for (const b of spot.before) seen.add(b);
+    return (n) => seen.has(spots.get(n)!.enter);
+  }
+
+  /** Is a state an end of the Chart, or one that the check for an end leaves to another line? */
+  private endsAt(n: Node, hasInitial: boolean): boolean {
+    if (n.kind === "final" && n.parent === this.root) return true;
+    // A state whose children do not agree with its kind, and an Agent's Turn that nothing ends.
+    if (n.kind === "compound" ? !hasInitial : n.kind !== "parallel" && n.children.size > 0) return true;
+    if (this.endlessTurns.has(n)) return true;
+    // `fail` ends the run, but not where an `onError` with no guard always catches it.
+    return list(n.state.invoke).some(
+      (inv) => inv.src === "fail" && !list(inv.onError).some((t) => typeof t === "string" || t.guard === undefined),
+    );
+  }
+
   // --- the walk: rules 3, 6, 7 and 8 per state -------------------------------------------------------
 
   private checkState(node: Node): void {
@@ -1975,7 +2289,8 @@ class Door {
       if (inv.input !== undefined)
         this.checkRefs(inv.input, `${path}.input`, none("an invoke's input is resolved on entering the state"));
       if (kind) this.checkInvokeInput(inv, kind, path);
-      this.checkTransitions(inv.onDone, `${path}.onDone`, node, { kind: "done" }, false);
+      const runs = kind === "effect" && this.isFunction(inv.src) ? "function" : kind;
+      this.checkTransitions(inv.onDone, `${path}.onDone`, node, { kind: "done", src: inv.src, runs }, false);
       this.checkTransitions(inv.onError, `${path}.onError`, node, { kind: "error" }, false);
     }
     for (const [name, ts] of Object.entries(s.on ?? {})) {
@@ -2013,6 +2328,16 @@ class Door {
       }
       if (obj.guard !== undefined) this.checkGuard(obj.guard, `${tpath}.guard`, scope);
       (obj.actions ?? []).forEach((a, i) => this.checkAction(a, `${tpath}.actions.${i}`, scope));
+      const edge = {
+        from: source,
+        targets: [...new Set(targets)],
+        unresolved,
+        reenter: obj.reenter === true,
+        doc: tpath,
+      };
+      const edges = this.edges.get(source);
+      if (edges) edges.push(edge);
+      else this.edges.set(source, [edge]);
       // An edge with a refused target is left out of the cycle check: it already has its line.
       if (always && !unresolved) {
         this.alwaysEdges.push({
@@ -2094,6 +2419,7 @@ class Door {
           );
         }
         if (!this.endsTurn(node)) {
+          this.endlessTurns.add(node);
           this.fail(
             6,
             `${node.doc}: nothing ends Agent "${inv.src}"'s Turn: no state at, above or below it handles a Chart event (its Menu is empty), and no \`after\` leaves it; declare the pick that ends the Turn in \`events\` and handle it in this state's \`on\``,
@@ -2433,6 +2759,9 @@ class Door {
           `${ipath}: the lent Effect "${inv.src}" takes ${takes}` +
             (missing.length ? `; missing: ${missing.join(", ")}` : "") +
             (extra.length ? `; not its input: ${extra.join(", ")}` : "") +
+            (extra.length && keysUnknown(logic)
+              ? " (it states no `input` schema with named keys, so a Chart can give it no other key)"
+              : "") +
             (!ofOne ? `; give one of ${shape.oneOf!.join(", ")}` : ""),
         );
       }
@@ -2446,6 +2775,11 @@ class Door {
         const v = (input as Record<string, unknown>)[k];
         // A Handoff is a reference: the invoke checks its shape, and the cut checks it against the
         // run's ledger (ADR-0080).
+        if (shape.values?.includes(k)) continue;
+        if (shape.commits?.includes(k) && typeof v === "string" && !referencesOf(v).length && !isCommitId(v)) {
+          this.fail(8, `${ipath}.${k}: "${echoed(v)}" is not a full commit id; write one: ${COMMIT_ID_FORM}`);
+          continue;
+        }
         if (shape.handoffs?.includes(k)) {
           if (!isRef(v)) this.fail(8, `${ipath}.${k}: a cut's Handoff is a reference, such as "{{context.handoff}}"`);
         } else if (typeof v !== "string" && !isRef(v))
@@ -2492,10 +2826,11 @@ class Door {
   /** A literal Worktree path: a wrong slot costs no pod. A path with a reference waits for its start. */
   private checkLiteralPath(value: string, path: string): void {
     if (referencesOf(value).length) return;
-    const match = value.match(/^\/work\/([^/]+)\/([^/.-][^/]*)$/);
+    const parts = worktreePathParts(value);
     const slots = this.options.repoSlots;
-    if (match === null) this.fail(8, `${path}: "${value}" is not a Worktree path: /work/<slot>/<name>`);
-    else if (slots !== undefined && !slots.includes(match[1]!)) {
+    if (parts === undefined || /^[.-]/.test(parts.name)) {
+      this.fail(8, `${path}: ${echoedValue(value)} is not a Worktree path: /work/<slot>/<name>`);
+    } else if (slots !== undefined && !slots.includes(parts.slot)) {
       this.fail(8, `${path}: "${value}" names no Repo Slot of this Workspace; its Repo Slots: ${names([...slots])}`);
     }
   }

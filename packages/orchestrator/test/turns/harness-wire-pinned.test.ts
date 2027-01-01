@@ -15,7 +15,8 @@ import type { HandoffSource } from "../../src/effects/handoff.ts";
 import { makeKeyCert } from "@jr2/agent-protocol/key-cert";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { createSyncPort } from "../../src/effects/sync-client.ts";
-import { HANDOFF_CONTENT_TYPE } from "@jr2/agent-protocol/wire";
+import { HEAD_AND_BYTES, headAndBytes } from "@jr2/agent-protocol/head-and-bytes";
+import { HANDOFF_CONTENT_TYPE, type ExecCall } from "@jr2/agent-protocol/wire";
 import { json, pinnedHarness } from "../_pinned-harness.ts";
 
 const SIGNING = Buffer.alloc(32, 7);
@@ -69,7 +70,7 @@ test("the live set reaches the Instance Harness on its mutual TLS, with no beare
 
 test("a command Effect's exec reaches its Harness on its mutual TLS, with no bearer", async () => {
   const { harness, pinned } = rig((req, res) => {
-    if (req.method === "GET") return json(res, 200, { output: "", offset: 0 });
+    if (req.method === "GET") return json(res, 200, { state: "running", stream: "", next: 0 });
     if (req.method === "DELETE") {
       res.writeHead(204);
       res.end();
@@ -80,13 +81,50 @@ test("a command Effect's exec reaches its Harness on its mutual TLS, with no bea
   const port = createExecPort({ baseUrl: ENDPOINT, pinned });
   const signal = new AbortController().signal;
   await port.start("e1", { argv: ["true"], timeoutMs: 1_000, tail: 100 }, signal);
-  await port.read("e1", undefined, signal);
+  await port.read("e1", undefined, 100, signal);
   await port.kill("e1");
   await port.forget("e1");
   assert.deepEqual(
     harness.requests.map((r) => `${r.method} ${r.url}`),
     ["POST /exec/e1", "GET /exec/e1?live=long-poll", "POST /exec/e1/kill", "DELETE /exec/e1"],
   );
+  noBearer(harness.requests);
+});
+
+test("the program of a command reaches its Harness on its mutual TLS: the head and the bytes of its stdin, as they are", async () => {
+  const state = { state: "exited", code: 0, stdout: 2, stderr: 1 };
+  const { harness, pinned } = rig((req, res) => {
+    if (req.method === "POST") return json(res, 201, { id: "e1", call: 1 });
+    if (req.method === "DELETE") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.url?.includes("/stream")) return json(res, 200, { stream: "", next: 0, ended: true });
+    res.writeHead(200, { "content-type": HEAD_AND_BYTES });
+    res.end(headAndBytes(state, [Uint8Array.of(0xff, 0x00, 0x0a)]));
+  });
+  const port = createExecPort({ baseUrl: ENDPOINT, pinned });
+  const signal = new AbortController().signal;
+  const call: ExecCall = { call: "program", argv: ["cat"], stdin: true, timeoutMs: 1_000, maxOutput: 100 };
+  // Bytes that are no UTF-8, so a body that went through a string would differ.
+  const stdin = Uint8Array.of(0x00, 0xff, 0xfe, 0x80);
+  await port.startCall("e1", 1, call, stdin, signal);
+  assert.equal((await port.streamCall("e1", 1, 0, signal))?.ended, true);
+  const answer = await port.readCall("e1", 1, 200, signal);
+  assert.deepEqual(answer?.head, state);
+  assert.deepEqual([...answer!.bytes], [0xff, 0x00, 0x0a]);
+  await port.endCalls("e1");
+  assert.deepEqual(
+    harness.requests.map((r) => `${r.method} ${r.url}`),
+    [
+      "POST /exec/e1/calls/1",
+      "GET /exec/e1/calls/1/stream?offset=0&live=long-poll",
+      "GET /exec/e1/calls/1?live=long-poll",
+      "DELETE /exec/e1/calls",
+    ],
+  );
+  assert.deepEqual(harness.requests[0]!.body, Buffer.from(headAndBytes(call, [stdin])));
   noBearer(harness.requests);
 });
 

@@ -1,0 +1,11 @@
+{
+  "call": "program",
+  "argv": [],
+  "env": {
+    "CI": "1"
+  },
+  "cwd": "packages/app",
+  "stdin": true,
+  "timeoutMs": 3600000,
+  "maxOutput": 1048576
+}

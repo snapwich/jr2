@@ -5,7 +5,8 @@
 // The wire is TLS 1.3. The Harness proves its Ed25519 key with a certificate that only carries it
 // (`key-cert.ts`); the guest agent pins that key. The guest agent proves no key: its first frame is a
 // Hello with the random value of its Workspace object, which says which pod the connection is from. The
-// listener compares it in constant time.
+// listener compares it in constant time. The listener keeps no session, so no connection resumes one
+// and the Harness proves its key on each (`KEEP_NO_SESSION`).
 //
 // Everything that a connection sends is DATA OF THE SANDBOX. So:
 //   - the TLS handshake and the hello together have 5 s, and the hello at most 256 bytes;
@@ -18,10 +19,13 @@
 // than the bound of its kind ends the connection (`guest-frame.ts`), and so does a queue of more than
 // `MAX_GUEST_QUEUE` bytes that wait to be written to a guest agent that does not read. Then the open
 // calls fail, as when a spawner ends, and the guest agent dials again.
+// A caller with large payloads sends each one when there is room for it (`Spawner.whenRoom`), so they wait
+// before the queue and do not end a connection whose guest agent reads.
 // One connection is live at a time: a new good connection replaces the live one, whose socket is
 // destroyed. Its open calls then fail, as when a spawner ends.
 
 import { logLine } from "@jr2/agent-protocol/log-line";
+import { KEEP_NO_SESSION } from "@jr2/agent-protocol/pinned-tls";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { createSecureContext, TLSSocket } from "node:tls";
@@ -93,6 +97,7 @@ export class GuestListener {
       cert: opts.certPem,
       minVersion: "TLSv1.3",
       maxVersion: "TLSv1.3",
+      ...KEEP_NO_SESSION,
     });
     this.#server = createServer((raw) => this.#accept(raw));
     this.#server.on("error", (err) =>
@@ -336,6 +341,9 @@ class GuestChannel implements SpawnerChannel {
   #conn: GuestConnection | undefined;
   #queued: Buffer[] = [];
   #queuedBytes = 0;
+  /** The bytes of each frame that waits for the connection or is not yet written to it. */
+  #unsent = 0;
+  #rooms: { bytes: number; resolve: () => void }[] = [];
   /** Why this side ended the connection, when it did, for the client's log line. */
   #why: string | undefined;
   #held = false;
@@ -359,7 +367,7 @@ class GuestChannel implements SpawnerChannel {
     socket.once("close", () => this.#end(this.#why ?? "the guest agent's connection ended"));
     if (this.#held) this.#listener.keepAlive(false);
     this.hold(this.#held);
-    for (const frame of this.#queued) socket.write(frame);
+    for (const frame of this.#queued) this.#send(socket, frame);
     this.#queued = [];
     this.#queuedBytes = 0;
     // Not now: the client has no channel in hand until `open` returns, and a frame can end it.
@@ -382,6 +390,7 @@ class GuestChannel implements SpawnerChannel {
       }
       this.#queued.push(frame);
       this.#queuedBytes += bytes;
+      this.#unsent += bytes;
       return true;
     }
     const { socket, raw } = conn;
@@ -393,8 +402,33 @@ class GuestChannel implements SpawnerChannel {
       this.kill();
       return false;
     }
-    socket.write(frame);
+    this.#unsent += bytes;
+    this.#send(socket, frame);
     return true;
+  }
+
+  #send(socket: TLSSocket, frame: Buffer): void {
+    socket.write(frame, () => {
+      this.#unsent -= frame.length;
+      this.#giveRoom();
+    });
+  }
+
+  room(bytes: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.#rooms.push({ bytes, resolve });
+      this.#giveRoom();
+    });
+  }
+
+  /** A quarter of the queue is for what waits for room, and the rest is for each other frame. A payload above that goes
+   * alone. */
+  #giveRoom(): void {
+    const has = (bytes: number) => this.#ended || this.#unsent === 0 || this.#unsent + bytes <= this.#maxQueue / 4;
+    const wake = this.#rooms.filter((r) => has(r.bytes));
+    if (wake.length === 0) return;
+    this.#rooms = this.#rooms.filter((r) => !wake.includes(r));
+    for (const { resolve } of wake) resolve();
   }
 
   hold(held: boolean): void {
@@ -433,6 +467,7 @@ class GuestChannel implements SpawnerChannel {
     this.#unwait();
     if (this.#conn === undefined && this.#held) this.#listener.keepAlive(false);
     this.#held = false;
+    this.#giveRoom();
     this.#sink.ended(why);
   }
 }

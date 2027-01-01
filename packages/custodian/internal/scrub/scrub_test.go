@@ -171,6 +171,60 @@ func TestAStreamOfOneByteChunks(t *testing.T) {
 	}
 }
 
+// What cannot be the start of a form leaves at once: a reader of the stream waits for nothing that is no secret.
+func TestAStreamHoldsBackOnlyWhatCanBeTheStartOfAForm(t *testing.T) {
+	st := scrubber().Stream()
+	if got := string(st.Write([]byte("a line\n"))); got != "a line\n" {
+		t.Fatalf("got %q", got)
+	}
+	if got := string(st.Write([]byte("tok=" + jira[:5]))); got != "tok=" {
+		t.Fatalf("got %q", got)
+	}
+	if got := string(st.Write([]byte("!"))); got != jira[:5]+"!" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A value can be the start of another one, or share bytes with it. Wherever the stream is cut, no part of either value
+// leaves beside the replacement of the other.
+func TestValuesThatOverlapLeaveNoPartOfEither(t *testing.T) {
+	s := New(map[string]string{"short": "abcdefgh", "long": "abcdefgh-the-rest", "next": "the-rest-xyz"})
+	for text, want := range map[string]string{
+		"<abcdefgh>":              "<[secret:short]>",
+		"<abcdefgh-the-rest>":     "<[secret:long]>",
+		"<abcdefgh-the-rest-xyz>": "<[secret:long]>",
+		"<abcdefghabcdefgh>":      "<[secret:short][secret:short]>",
+	} {
+		for size := 1; size <= len(text); size++ {
+			st := s.Stream()
+			var out strings.Builder
+			for chunk := range slices.Chunk([]byte(text), size) {
+				out.Write(st.Write(chunk))
+			}
+			out.Write(st.Flush())
+			if out.String() != want {
+				t.Fatalf("%q in chunks of %d: got %q, want %q", text, size, out.String(), want)
+			}
+		}
+	}
+}
+
+// A run of a value that overlaps itself never ends, and the stream still holds back less than the longest form.
+func TestAStreamOfOverlapsWithNoEndIsBounded(t *testing.T) {
+	st := New(map[string]string{"same": "aaaaaaaa"}).Stream()
+	var out strings.Builder
+	for range 1000 {
+		out.Write(st.Write([]byte("aaa")))
+		if len(st.pending) > 64 {
+			t.Fatalf("%d bytes are held back", len(st.pending))
+		}
+	}
+	out.Write(st.Write([]byte("b")))
+	if out.String() != "[secret:same]b" {
+		t.Fatalf("got %q", out.String())
+	}
+}
+
 var base64Encodings = []*base64.Encoding{
 	base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
 }

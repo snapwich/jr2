@@ -45,8 +45,8 @@ async function listener(
   return { l, port, got, logs };
 }
 
-async function tlsTo(port: number): Promise<TLSSocket> {
-  const s = connect({ host: "127.0.0.1", port, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+async function tlsTo(port: number, session?: Buffer): Promise<TLSSocket> {
+  const s = connect({ host: "127.0.0.1", port, rejectUnauthorized: false, minVersion: "TLSv1.3", session });
   s.on("error", () => {});
   await once(s, "secureConnect");
   return s;
@@ -79,6 +79,21 @@ test("a good hello hands the connection over, with what came after the hello", a
   assert.equal(got[0]!.rest.toString(), "after");
   assert.equal(l.pending, 0);
   s.destroy();
+  l.close();
+});
+
+test("a connection with a kept session resumes nothing: the Harness proves its key again", async () => {
+  const { l, port, got } = await listener();
+  const first = await tlsTo(port);
+  const session = once(first, "session");
+  first.write(hello());
+  const second = await tlsTo(port, (await session)[0] as Buffer);
+  assert.equal(second.isSessionReused(), false);
+  second.write(hello());
+  for (let i = 0; i < 200 && got.length < 2; i++) await sleep(10);
+  assert.equal(got.length, 2, "a full handshake and a good hello are taken");
+  first.destroy();
+  second.destroy();
   l.close();
 });
 
@@ -219,11 +234,13 @@ async function fakeGuest(port: number, answer: (frame: Sent) => Buffer | undefin
   return s;
 }
 
-async function spawnerOnGuest(): Promise<{ spawner: Spawner; port: number; logs: string[] }> {
+async function spawnerOnGuest(
+  bounds: { maxQueue?: number; fileOpMs?: number } = {},
+): Promise<{ spawner: Spawner; port: number; logs: string[] }> {
   const kc = makeKeyCert();
   const logs: string[] = [];
   const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
-  const spawner = new Spawner({ transport: new GuestTransport(l), log: (x) => logs.push(x) });
+  const spawner = new Spawner({ transport: new GuestTransport(l, bounds), log: (x) => logs.push(x) });
   const { port } = await l.listening;
   return { spawner, port, logs };
 }
@@ -467,6 +484,51 @@ test("a queue of more than 64 MiB that waits for a guest agent that has not conn
     logs.some((x) => /waited for the guest agent's connection/.test(x)),
     logs.join("\n"),
   );
+  spawner.close();
+});
+
+test("payloads that wait for room go in order, and each waits for the one before it", async () => {
+  // A quarter of this queue is less than one payload, so each goes alone.
+  const { spawner, port, logs } = await spawnerOnGuest({ maxQueue: 2 << 20 });
+  const wrote: string[] = [];
+  const g = await fakeGuest(port, (f) => {
+    wrote.push(f.body.path as string);
+    return fromGuest(f.call, "done");
+  });
+  const names = Array.from({ length: 12 }, (_, i) => `/f${i}`);
+  const done: Promise<void>[] = [];
+  for (const name of names) {
+    void spawner.whenRoom(1 << 20, () => done.push(spawner.write(name, Buffer.alloc(1 << 20))));
+  }
+  await spawner.whenRoom(0, () => {});
+  await Promise.all(done);
+  assert.deepEqual(wrote, names);
+  assert.deepEqual(logs, []);
+  g.destroy();
+  spawner.close();
+});
+
+test("a guest agent that does not read makes no room: its connection ends in the time of a file op, and what waited goes on", async () => {
+  const { spawner, port, logs } = await spawnerOnGuest({ fileOpMs: 300 });
+  const g = await tlsTo(port);
+  g.write(hello());
+  await sleep(100);
+  g.pause();
+  // A spawn has no time limit, so only the wait for room can find that nobody reads.
+  const proc = spawner.spawn({ argv: ["cat"], env: {}, cwd: "/", stdin: true });
+  const part = Buffer.alloc(1 << 20);
+  let sends = 0;
+  const all = Array.from({ length: 40 }, () =>
+    spawner.whenRoom(part.length, () => {
+      sends++;
+      proc.write(part);
+    }),
+  );
+  await assert.rejects(proc.exited, /did not read what waits for it in 0\.3 s/);
+  await Promise.all(all);
+  assert.equal(sends, 40);
+  assert.ok(logs.some((x) => /did not read what waits for it/.test(x)));
+  g.destroy();
   spawner.close();
 });
 

@@ -108,13 +108,13 @@ class Caller {
         this.#removing = call;
         return void op(s.remove(frame.value.root, frame.value.path));
       case "spawn": {
-        const { argv, env, cwd, stdin, atEnd, oom, guestHarness } = frame.value;
+        const { argv, env, folder, stdin, atEnd, oom, guestHarness } = frame.value;
         const out = (chunk: Buffer) => void this.seen.get(call)!.bytes.push(chunk);
         const proc = s.spawn(
           {
             argv,
             env,
-            cwd,
+            cwd: folder.value!,
             stdin,
             tied: atEnd === AtEnd.KILL,
             guestHarness,

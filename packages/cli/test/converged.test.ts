@@ -10,15 +10,32 @@ import { readFile, writeFile } from "node:fs/promises";
 import {
   heldHostFault,
   heldSecretsOf,
+  partsOf,
   resolveSize,
   secretPlacementsOf,
   type CarriedEffect,
+  type CarriedScript,
   type CarriedSize,
+  assemblyCommandId,
   assemblyWorkspaceId,
   type JR2Config,
   type PlacementWalk,
   type WorkspacePod,
+  placementWalkOf,
+  scriptNodeClasses,
+  type SandboxPort,
 } from "@jr2/orchestrator/internal";
+import {
+  command as commandEffect,
+  http,
+  jr2Setup,
+  query,
+  script as scriptEffect,
+  secret,
+  text,
+  workspace,
+} from "@jr2/orchestrator";
+import { z } from "zod";
 import { KIT_COMMANDS } from "../src/converge/build.ts";
 import {
   containerSecretObject,
@@ -31,6 +48,8 @@ import {
   effectorSecretName,
   type ConvergedInput,
 } from "../src/converge/converged.ts";
+
+import { fixtures } from "./_orchestrator.ts";
 
 const GOLDEN = new URL("../../operator/testdata/converged.cli.json", import.meta.url);
 
@@ -65,6 +84,7 @@ const config: JR2Config = {
     } as never,
   },
   mcp: { linear: { url: "https://mcp.linear.app/mcp", secret: "LINEAR_TOKEN" } },
+  functions: { readyScriptPods: { default: 1, nodeClasses: { highmem: 2 } } },
   egress: ["registry.npmjs.org"],
   git: {
     credentials: [
@@ -96,6 +116,32 @@ const command = (name: string, secrets: string[]): CarriedEffect =>
     timeoutMs: 600_000,
   }) as CarriedEffect;
 
+/** A command that a Command pod runs with no secret (ADR-0068): with `pin`, with `files`, or both. */
+const plainCommand = (name: string, of: { pin?: true; files?: string[] }): CarriedEffect =>
+  ({
+    name,
+    path: [],
+    route: ["coder"],
+    kind: "command",
+    placement: "sandbox",
+    argv: ["pnpm", "test"],
+    timeoutMs: 3_600_000,
+    ...of,
+  }) as CarriedEffect;
+
+/** A Script (ADR-0090), as the walk gives it. */
+const script = (name: string, of: { route?: string[]; pin?: boolean; timeoutMs?: number } = {}): CarriedScript => ({
+  name,
+  path: [],
+  route: of.route ?? ["coder"],
+  kind: "script",
+  placement: "script-pod",
+  pin: of.pin ?? false,
+  idempotent: false,
+  timeoutMs: of.timeoutMs ?? 3_600_000,
+  secrets: [],
+});
+
 const coder: WorkspacePod = {
   path: [],
   route: ["coder"],
@@ -103,7 +149,12 @@ const coder: WorkspacePod = {
   egress: ["registry.npmjs.org", "*.githubusercontent.com", { host: "api.github.com", intercept: true }],
   models: ["anthropic/claude-sonnet-4-6", "local/qwen"],
   mcp: [{ slot: "coder", path: [], entry: { server: "linear", tools: "*" } }],
-  effects: [command("deploy", ["aws"])],
+  effects: [
+    command("deploy", ["aws"]),
+    plainCommand("tests", { pin: true }),
+    plainCommand("scan", { files: ["report.json"] }),
+  ],
+  scripts: [script("verify", { pin: true }), script("summary")],
   bindings: { app: "https://github.com/acme/app.git", lib: undefined },
 };
 const review: WorkspacePod = {
@@ -113,12 +164,14 @@ const review: WorkspacePod = {
   egress: ["registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"],
   models: ["local/qwen"],
   effects: [],
+  scripts: [script("notes", { route: ["review"] })],
   bindings: {},
   noSlot: true,
+  nodeClass: "highmem",
 };
 
 const walk: PlacementWalk = {
-  effects: coder.effects.map((effect) => ({ workflow: "ticket", effect })),
+  effects: [...coder.effects, ...coder.scripts!, ...review.scripts!].map((effect) => ({ workflow: "ticket", effect })),
   workspaces: [
     { workflow: "ticket", pod: coder },
     { workflow: "ticket", pod: review },
@@ -187,6 +240,8 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
         "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
       dockerd:
         "ghcr.io/snapwich/jr2-dockerd:0.10.0@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      orchestrator:
+        "ghcr.io/snapwich/jr2-orchestrator:0.10.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
     },
     commands: KIT_COMMANDS,
     image: (image) =>
@@ -249,7 +304,7 @@ test("each Workspace carries its own placement: its Node class's, or the Instanc
     leftOut: { "kata-jr2": ["node-small-shm"] },
   });
   assert.deepEqual(of("review"), { nodeSelector: { pool: "highmem" }, leftOut: { "kata-jr2": ["node-small-shm"] } });
-  assert.doesNotMatch(JSON.stringify(converged), /nodeClass/);
+  assert.doesNotMatch(JSON.stringify(converged.workspaces), /nodeClass/, "only the pool of script pods names one");
   // With no node left out, no Workspace's facts name one.
   assert.doesNotMatch(JSON.stringify(convergedOf(fixtureInput({ leftOut: {} })).converged), /leftOut/);
 });
@@ -348,7 +403,10 @@ test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Har
   assert.deepEqual(c.env, [{ name: "GITHUB_TOKEN", value: "jr2-held-GITHUB_TOKEN" }], "a Stand-in, never a value");
   assert.deepEqual(c.secrets.effector, [{ name: "aws", secret: effectorSecretName(ids[0]!), key: "aws" }]);
   assert.deepEqual(c.secrets.push, ["jr2-git-push-acme"], "the push Secret of the entry that the bound url matches");
-  assert.deepEqual(Object.keys(c.commands ?? {}), ["deploy"]);
+  assert.deepEqual(
+    Object.values(c.commands ?? {}).map((f) => f.slot),
+    ["deploy", "tests", "scan", "verify"],
+  );
   assert.deepEqual(c.proxy.repos, [{ slot: "app", url: "https://github.com/acme/app.git" }]);
 });
 
@@ -616,12 +674,338 @@ test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian
 
 test("the converged ConfigMap states no RuntimeClass and no Level: they are facts of the cluster (ADR-0089)", () => {
   const { converged } = convergedOf(fixtureInput());
-  assert.equal(converged.version, 3);
+  assert.equal(converged.version, 4);
   assert.doesNotMatch(JSON.stringify(converged), /isolation|runtimeClass|"level"/i);
   assert.ok(
     Object.values(converged.workspaces).some((w) => w.docker !== undefined),
     "the fixture has Docker access",
   );
+});
+
+/** The fixture's input, with these Effects in the first Workspace and this image for its Command pods. */
+function withCommands(effects: CarriedEffect[], effector?: { image: string }): ConvergedInput {
+  const input = fixtureInput();
+  const pod: WorkspacePod = { ...coder, scripts: [], effects, ...(effector ? { effector } : {}) };
+  return {
+    ...input,
+    walk: {
+      effects: effects.map((effect) => ({ workflow: "ticket", effect })),
+      workspaces: [{ workflow: "ticket", pod }, input.walk.workspaces[1]!],
+    },
+  };
+}
+const commandsOf = (input: ConvergedInput) =>
+  convergedOf(input).converged.workspaces[assemblyWorkspaceId({ workflow: "ticket", route: ["coder"] })]!.commands;
+
+/** The facts of a Workspace's commands by slot, for a Workspace whose slots differ. */
+const bySlot = (facts: ReturnType<typeof commandsOf>) =>
+  Object.fromEntries(Object.values(facts!).map((f) => [f.slot, f]));
+
+test("a command with only pin or files has the facts of a Command pod, and no secret (ADR-0068)", () => {
+  const image = fixtureInput().image(undefined).ref;
+  const facts = bySlot(commandsOf(fixtureInput()));
+  for (const slot of ["tests", "scan"]) {
+    assert.deepEqual(facts[slot], { slot, image, fallbackUser: true, deadlineSeconds: 3900 }, slot);
+  }
+  assert.deepEqual(
+    facts["deploy"]!.secrets?.map((s) => s.name),
+    ["aws"],
+    "the command with a secret keeps its own",
+  );
+  // A command in the Sandbox has no pod, so the ConfigMap has no facts of it.
+  const live = { ...plainCommand("lint", {}), placement: "harness" } as CarriedEffect;
+  assert.equal(commandsOf(withCommands([live])), undefined);
+});
+
+test("the facts of a real `command()`: a secret in the `text` of a file reaches its Command pod (ADR-0067, ADR-0068)", () => {
+  const machine = jr2Setup({
+    actors: {
+      sign: commandEffect(["cosign", "sign"], {
+        files: [{ to: ".docker/config.json", text: text`{"auth":"${secret("aws")}"}` }],
+        worktree: false,
+        tail: 0,
+        timeout: "1h",
+      }),
+      tests: commandEffect(["pnpm", "test"], { pin: true }),
+      lint: commandEffect(["pnpm", "lint"]),
+    },
+  }).createMachine({ id: "real" });
+  const effects = partsOf([machine]).effects.map((e) => ({ ...e, route: ["coder"] }) as CarriedEffect);
+  const facts = bySlot(commandsOf(withCommands(effects)));
+  assert.deepEqual(Object.keys(facts).sort(), ["sign", "tests"], "a command in the Sandbox has no facts");
+  assert.deepEqual(
+    facts["sign"]!.secrets?.map((s) => s.name),
+    ["aws"],
+  );
+  assert.equal(facts["tests"]!.secrets, undefined);
+  assert.equal(facts["tests"]!.deadlineSeconds, 3900);
+  const sign = effects.find((e) => e.name === "sign") as Extract<CarriedEffect, { kind: "command" }>;
+  assert.deepEqual([sign.files, sign.worktree], [[".docker/config.json"], false]);
+});
+
+test("each Command pod of a Workspace has the image that the Workspace states, with a secret or with none (ADR-0068)", () => {
+  const ref = "registry.example/tools@sha256:9999999999999999999999999999999999999999999999999999999999999999";
+  const facts = commandsOf(
+    withCommands([command("deploy", ["aws"]), plainCommand("tests", { pin: true })], { image: ref }),
+  )!;
+  assert.deepEqual(
+    Object.values(facts).map((f) => [f.image, f.fallbackUser]),
+    [
+      [ref, undefined],
+      [ref, undefined],
+    ],
+  );
+});
+
+test("two commands of one Workspace at one slot name each have their own facts, by the route and the slot (ADR-0068)", () => {
+  const at = (route: string[], e: CarriedEffect): CarriedEffect =>
+    ({ ...e, route, timeoutMs: 1_200_000 }) as CarriedEffect;
+  const input = withCommands([
+    command("deploy", ["aws"]),
+    at(["coder", "release"], plainCommand("deploy", { pin: true })),
+  ]);
+  assert.deepEqual(convergedConfigRefusals(config, input.walk), []);
+  const facts = commandsOf(input)!;
+  assert.deepEqual(Object.keys(facts), [
+    assemblyCommandId({ route: ["coder"], slot: "deploy" }),
+    assemblyCommandId({ route: ["coder", "release"], slot: "deploy" }),
+  ]);
+  assert.deepEqual(
+    Object.values(facts).map((f) => [f.slot, f.secrets?.map((s) => s.name), f.deadlineSeconds]),
+    [
+      ["deploy", ["aws"], 900],
+      ["deploy", undefined, 1500],
+    ],
+    "the pod of the second one gets no secret of the first",
+  );
+});
+
+const functionsOf = (over: Partial<ConvergedInput> = {}) => convergedOf(fixtureInput(over)).converged.functions;
+
+test("the facts of the pods of functions: the Orchestrator's Kit image, and the pool of each selection that a Workspace with a Script has (ADR-0052, ADR-0090)", () => {
+  const { converged } = convergedOf(fixtureInput());
+  const [own, highmem] = Object.values(converged.workspaces).map((w) => w.placement);
+  assert.deepEqual(converged.functions, {
+    image: fixtureInput().kit.orchestrator,
+    // The placement is that of a Workspace of the selection, with the nodes that this converge left out.
+    readyScriptPods: [
+      { size: 1, placement: own },
+      { nodeClass: "highmem", size: 2, placement: highmem },
+    ],
+  });
+  assert.deepEqual(
+    functionsOf({ config: { ...config, functions: undefined } })?.readyScriptPods?.map((s) => s.size),
+    [1, 1],
+    "the default of the config",
+  );
+  assert.deepEqual(
+    functionsOf({ config: { ...config, functions: { readyScriptPods: 0 } } })?.readyScriptPods?.map((s) => s.size),
+    [0, 0],
+    "0 is a size: the operator reads that there is no pool there",
+  );
+});
+
+test("each selection is in the pool one time, and only when a Workspace with a Script has it; with no Script and no Query there are no facts of functions", () => {
+  const of = (pods: WorkspacePod[], effects: CarriedEffect[] = pods.flatMap((p) => p.scripts ?? [])) => {
+    const input = fixtureInput();
+    return functionsOf({
+      walk: {
+        effects: effects.map((effect) => ({ workflow: "ticket", effect })),
+        workspaces: pods.map((pod) => ({ workflow: "ticket", pod })),
+      },
+      sizes: pods.map((pod) => ({
+        ...input.sizes[0]!,
+        carried: { path: [], route: pod.route, ...(pod.nodeClass ? { nodeClass: pod.nodeClass } : {}) },
+      })),
+    });
+  };
+  const none = { ...review, scripts: undefined };
+  const two = [review, { ...review, route: ["second"], scripts: [script("notes", { route: ["second"] })] }];
+  const plain = { ...coder, effects: [], scripts: undefined };
+  assert.deepEqual(
+    of([plain, ...two])?.readyScriptPods?.map((s) => s.nodeClass),
+    ["highmem"],
+  );
+  assert.equal(of([plain, none]), undefined);
+  const read = http({ method: "GET", url: "https://e.test", idempotent: true });
+  const machine = jr2Setup({
+    actors: { count: query(async () => 1, { output: z.number(), uses: { read } }) },
+  }).createMachine({ id: "asks" });
+  const asked = placementWalkOf([{ name: "asks", machine }]);
+  assert.deepEqual(
+    of(
+      [],
+      asked.effects.map((e) => e.effect),
+    ),
+    { image: fixtureInput().kit.orchestrator },
+    "a Query with no Workspace: the image, and no pool",
+  );
+});
+
+test("a pinned Script has the facts of a Command pod, by the id of its route and its slot, with no secret; one with no pin has none (ADR-0068, ADR-0090)", () => {
+  // The walk of a real Machine, with a Script below the body and one in it.
+  const output = z.string();
+  const inner = jr2Setup({
+    actors: { verify: scriptEffect(async () => "ok", { output, pin: true, timeout: "20m" }) },
+  }).createMachine({ id: "inner" });
+  const body = jr2Setup({
+    actors: {
+      inner,
+      verify: scriptEffect(async () => "ok", { output, pin: true }),
+      summary: scriptEffect(async () => "ok", { output }),
+    },
+  }).createMachine({
+    id: "body",
+    initial: "a",
+    on: { "workspace.lost": ".lost" } as never,
+    states: { a: {}, lost: { type: "final" } },
+  });
+  const image = "registry.example/tools@sha256:9999999999999999999999999999999999999999999999999999999999999999";
+  const machine = workspace(body, { repos: { app: "https://e.test/app.git" }, effector: { image } });
+  const walk = placementWalkOf([{ name: "ticket", machine }]);
+  assert.deepEqual(convergedConfigRefusals(config, walk), []);
+  const { converged } = convergedOf(
+    fixtureInput({ walk, sizes: [sized({ path: [], route: [] })], placements: { sandbox: [], held: [] } }),
+  );
+  const facts = Object.values(converged.workspaces)[0]!.commands;
+  assert.deepEqual(facts, {
+    [assemblyCommandId({ route: [], slot: "verify" })]: { slot: "verify", script: true, image, deadlineSeconds: 3900 },
+    [assemblyCommandId({ route: ["inner"], slot: "verify" })]: {
+      slot: "verify",
+      script: true,
+      image,
+      deadlineSeconds: 1500,
+    },
+  });
+});
+
+test("what a run asks the operator for is what the CLI wrote: the ready pod of the Node class of its workspace(), and a Command pod by an id that the facts have (ADR-0052, ADR-0068, ADR-0090)", async (t) => {
+  const { FakeCommandPods, functionRig, FUNCTION_ASSEMBLY, readyCuts, waitFor, worktreeWith } = fixtures;
+  const worktree = "/work/app/jr2-run-1";
+  // Two pinned Scripts at one slot name, one in the body of a `workspace()` and one in a Machine below it.
+  const pinned = scriptEffect(async () => "ok", { output: z.string(), pin: true });
+  const input = { worktree, sha: "a".repeat(40) };
+  const inner = jr2Setup({ actors: { verify: pinned } }).createMachine({
+    id: "inner",
+    initial: "a",
+    states: { a: { invoke: { src: "verify", input: input as never } } },
+  });
+  const body = jr2Setup({ actors: { cut: worktreeWith(readyCuts), inner, verify: pinned } }).createMachine({
+    id: "body",
+    initial: "cutting",
+    on: { "workspace.lost": ".lost" },
+    states: {
+      cutting: { invoke: { src: "cut", input: { path: worktree, branch: "jr2/run-1" }, onDone: "running" } },
+      running: { invoke: [{ src: "inner" }, { src: "verify", input: input as never }] },
+      lost: { type: "final" },
+    },
+  } as never);
+  const machine = workspace(body as never, { repos: { app: "https://e.test/app.git" }, nodeClass: "highmem" });
+  const loaded = [{ name: "w", machine: machine as never }];
+
+  const walk = placementWalkOf(loaded);
+  const { converged } = convergedOf(
+    fixtureInput({
+      assembly: FUNCTION_ASSEMBLY,
+      walk,
+      sizes: partsOf([machine as never]).sizes.map((carried) => ({ ...sized(carried), workflow: "w" })),
+      placements: { sandbox: [], held: [] },
+    }),
+  );
+
+  const commandPods = new FakeCommandPods();
+  let objects: Map<string, { uid: string; assembly: string }> | undefined;
+  const sandbox: SandboxPort = {
+    place: async ({ name }) => void objects!.set(name, { uid: `uid-${name}`, assembly: FUNCTION_ASSEMBLY }),
+    provision: async () => ({ endpoint: "http://harness.invalid" }),
+    harnessRestarts: () => () => {},
+    attach: async () => ({ repos: { app: "/work/app" }, bases: { app: "main" } }),
+    renew: async () => {},
+    releaseHold: async () => {},
+    continuity: () => () => {},
+    memoryFault: async () => undefined,
+    destroy: async () => {},
+  };
+  const never = () => new Promise<never>(() => {});
+  const transport = { proven: true, replicas: async () => ["10.0.0.9"], send: never, sendBytes: never };
+  const call = { call: "program", argv: ["git", "status"], timeoutMs: 1000, maxOutput: 1024 };
+  const rig = await functionRig(t, machine as never, () => ({ fn: (f) => f.ask(call) }), undefined, {
+    sandbox,
+    commandPods,
+    effector: () => ({ placement: "sandbox", service: "s", transport }),
+  });
+  objects = rig.objects;
+  const { host, functions, start } = rig.boot();
+  functions.keepReady(FUNCTION_ASSEMBLY, scriptNodeClasses(loaded));
+  const objectsNow = () => rig.written().map((name) => rig.kube.object("functions", name)!);
+  await waitFor(() => objectsNow().length === 1);
+  const runId = await start();
+  await waitFor(() => commandPods.objects.size === 2);
+
+  // Each object of the pool has a selection that the operator finds in the facts, and one of them became a pod of the run.
+  const known = converged.functions!.readyScriptPods!.map(({ nodeClass }) => nodeClass);
+  assert.deepEqual(known, ["highmem"]);
+  const ready = objectsNow().filter(({ spec }) => spec.selection !== undefined);
+  assert.ok(ready.every(({ spec }) => spec.selection!.assembly === converged.assembly));
+  assert.ok(ready.every(({ spec }) => known.includes(spec.selection!.nodeClass!)));
+  assert.ok(ready.some(({ spec }) => spec.take?.unit.kind === "pinned"));
+
+  const facts = Object.values(converged.workspaces)[0]!.commands!;
+  const asked = [...commandPods.objects.values()].map(({ spec }) => spec["command"] as string);
+  assert.deepEqual(asked.sort(), Object.keys(facts).sort());
+  assert.ok(Object.values(facts).every((f) => f.script === true && f.slot === "verify"));
+  await host.cancel(runId);
+});
+
+test("pinned Scripts count in the bounds of the Command pods of a Workspace (ADR-0068, ADR-0090)", async () => {
+  const bounds = JSON.parse(
+    await readFile(new URL("../../operator/testdata/command-bounds.json", import.meta.url), "utf8"),
+  ) as { maxCommands: number; maxDeadlineSeconds: number };
+  const walkOf = (scripts: CarriedScript[], effects: CarriedEffect[] = []) => ({
+    effects: [],
+    workspaces: [{ workflow: "ticket", pod: { ...coder, effects, scripts } }],
+  });
+  const many = Array.from({ length: bounds.maxCommands }, (_, i) => script(`s${i}`, { pin: true }));
+  assert.deepEqual(convergedConfigRefusals(config, walkOf([...many, script("free")])), []);
+  assert.match(
+    convergedConfigRefusals(config, walkOf(many, [plainCommand("tests", { pin: true })])).join("\n"),
+    /the Workspace has 65 commands and Scripts that run in a Command pod, and the most is 64/,
+  );
+  const long = script("soak", { pin: true, timeoutMs: (bounds.maxDeadlineSeconds - 299) * 1000 });
+  assert.match(
+    convergedConfigRefusals(config, walkOf([long])).join("\n"),
+    /the script "soak" runs in a Command pod with a timeout of 604501 s, and the longest is 604500 s/,
+  );
+  assert.deepEqual(convergedConfigRefusals(config, walkOf([{ ...long, pin: false }])), []);
+});
+
+test("commands above a bound of the operator are refused before the ConfigMap is written (ADR-0068)", async () => {
+  // The operator's file of the two bounds: its own test holds `checkCommands` equal to it.
+  const bounds = JSON.parse(
+    await readFile(new URL("../../operator/testdata/command-bounds.json", import.meta.url), "utf8"),
+  ) as { maxCommands: number; maxDeadlineSeconds: number };
+  const pinned = (n: number) => Array.from({ length: n }, (_, i) => plainCommand(`c${i}`, { pin: true }));
+  const lasting = (seconds: number) =>
+    ({ ...plainCommand("soak", { files: ["a"] }), timeoutMs: seconds * 1000 }) as CarriedEffect;
+  const longest = bounds.maxDeadlineSeconds - 300;
+
+  for (const effects of [pinned(bounds.maxCommands), [lasting(longest)]]) {
+    const input = withCommands(effects);
+    assert.deepEqual(convergedConfigRefusals(config, input.walk), []);
+    assert.equal(Object.keys(commandsOf(input)!).length, effects.length);
+  }
+  // A command in the Sandbox has no pod, so neither bound applies to it.
+  const live = { ...plainCommand("lint", {}), placement: "harness", timeoutMs: 1e9 } as CarriedEffect;
+  assert.deepEqual(convergedConfigRefusals(config, withCommands([...pinned(bounds.maxCommands), live]).walk), []);
+
+  for (const [effects, words] of [
+    [pinned(bounds.maxCommands + 1), /workflow "ticket": the Workspace has 65 commands .* the most is 64/],
+    [[lasting(longest + 1)], /workflow "ticket": the command "soak" .* 604501 s, and the longest is 604500 s/],
+  ] as const) {
+    const input = withCommands([...effects]);
+    assert.match(convergedConfigRefusals(config, input.walk).join("\n"), words);
+    assert.throws(() => convergedOf(input), words);
+  }
 });
 
 test("a credentialed command that names a secret that the list does not hold is refused (ADR-0068)", () => {

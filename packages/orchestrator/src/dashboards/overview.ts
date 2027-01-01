@@ -154,6 +154,29 @@ export const overview: Dashboard = {
       ],
     },
     {
+      title: "Scripts and Queries",
+      panels: [
+        lines({
+          title: "Functions waiting",
+          description:
+            "The Scripts and the Queries that wait now, for all Workflows: for a pod or for a bound, or one of their programs, files, calls or answers waits for room. `jr2 status <run>` says for what each one waits. When this stays above 0, the cluster has too little capacity, or a bound is too low: those of Queries are in the config key functions.",
+          w: 12,
+          h: 8,
+          unit: "short",
+          series: [{ expr: now("jr2_functions_waiting", ["kind"]), legend: legendOf("kind") }],
+        }),
+        lines({
+          title: "Pods of functions",
+          description:
+            "The script pods and the query pods of the Instance now, for all Workflows. ready: a script pod of the pool that no Workspace has. serving: a script pod of a Workspace, or a pod of a Query. With no ready pod, the next Script of a new Workspace waits for one: see 'Script pods taken' on the Reliability dashboard.",
+          w: 12,
+          h: 8,
+          unit: "short",
+          series: [{ expr: now("jr2_function_pods", ["kind", "state"]), legend: legendOf("kind", "state") }],
+        }),
+      ],
+    },
+    {
       title: "Gates",
       panels: [
         bars({

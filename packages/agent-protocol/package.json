@@ -29,6 +29,7 @@
   },
   "type": "module",
   "exports": {
+    "./head-and-bytes": "./src/head-and-bytes.ts",
     "./key-cert": "./src/key-cert.ts",
     "./log-line": "./src/log-line.ts",
     "./pinned-tls": "./src/pinned-tls.ts",

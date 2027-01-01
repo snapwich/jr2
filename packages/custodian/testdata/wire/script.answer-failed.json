@@ -1,0 +1,8 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "failed",
+    "error": "ENOENT",
+    "reason": "open package.json: no such file or directory"
+  }
+}

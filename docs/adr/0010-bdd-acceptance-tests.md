@@ -105,12 +105,14 @@ Cucumber.js**, living in a top-level `./e2e/` workspace package (`@jr2/e2e`).
   was a second instance of the same defect). Parallelism does not create those windows, it only samples them more often
   — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect first, not
   as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a sealed tree
-  (serial: ~5m). **The wired default is `--parallel 6`** (in the `kind` profile; measured on a host of 16 cpus and 45
-  GB: with six workers no scenario was slower than with four, and more than half of the cpu was idle, 2026-12-25; the
-  137 scenarios of the profile passed in 15.0 minutes with six workers and in 16.7 minutes with five, 2026-12-27; a
-  direct `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The
-  `@docker` scenarios converge a second Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs
-  after the `kind` profile ends: two Instances that converge at once take each other's images from the node
+  (serial: ~5m). **The wired default is `--parallel 5`** (in the `kind` profile; measured on a host of 16 cpus and 45
+  GB, whose one node has 45.9 GiB for pods. Memory is the bound: the Instance of each scenario holds one ready script
+  pod, which asks 1.875 GiB with the overhead of its RuntimeClass (ADR-0052), beside its control pods and its
+  Workspaces. With six workers, 2 of the 158 scenarios of the profile found no room for a pod, `Insufficient memory`,
+  and with five workers each one passed, in the same 18.5 minutes, 2027-01-01; a direct `npx cucumber-js --profile kind`
+  gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The `@docker` scenarios converge a second
+  Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs after the `kind` profile ends: two
+  Instances that converge at once take each other's images from the node
   ([ADR-0039](0039-image-garbage-collects-by-reachability.md)). Three tier changes came out of the hunt and stay. A
   FAILED `@kind` scenario dumps its evidence (the provider's request count, `jr2 status`, the Harness's `?view=history`,
   every pod log with timestamps, events, EndpointSlices) to `e2e/.tmp/kind-failures/` before its namespace is deleted.

@@ -345,18 +345,27 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 - **Each component writes its own family.** The form does not choose the stream: each family is on the streams of the
   table, and a reader of one stream reads only that stream.
 
-  | Family               | Who writes it                                                        | Stream                                                                         |
-  | -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-  | `jr2.orchestrator`   | the Orchestrator                                                     | stderr; stdout for the space guard, the sweep of Command objects and a collect |
-  | `jr2.incident`       | the Orchestrator, one line for each new Incident                     | stderr                                                                         |
-  | `jr2.harness`        | the Harness, of a Sandbox's Custodian or of the Instance Custodian   | stderr; stdout for `action=ready` and `action=drain`                           |
-  | `jr2.preflight`      | the check container of a Check pod, which `jr2 up` reads             | stdout                                                                         |
-  | `jr2.custodian`      | `proxy`, in a Custodian (ADR-0059)                                   | stdout for each decision; stderr for a start that fails                        |
-  | `jr2.effector`       | the Effector, with its guest agents' listener (ADR-0068)             | stdout                                                                         |
-  | `jr2.guest`          | the guest agent and its memory guard, in the Sandbox (ADR-0061)      | stderr                                                                         |
-  | `jr2.install`        | `jr2-install`, the init container that puts the guest agent in place | stdout for the install; stderr for a failure                                   |
-  | `jr2.instance-cache` | the Repo cache's server (ADR-0051)                                   | stderr                                                                         |
-  | `jr2.connector`      | the connector that the Effector serves for git (ADR-0068)            | the logger that its caller gives; no caller gives one, so no pod writes it     |
+  | Family               | Who writes it                                                                                                                               | Stream                                                                         |
+  | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+  | `jr2.orchestrator`   | the Orchestrator                                                                                                                            | stderr; stdout for the space guard, the sweep of Command objects and a collect |
+  | `jr2.incident`       | the Orchestrator, one line for each new Incident                                                                                            | stderr                                                                         |
+  | `jr2.harness`        | the Harness, of a Sandbox's Custodian or of the Instance Custodian                                                                          | stderr; stdout for `action=ready` and `action=drain`                           |
+  | `jr2.preflight`      | the check container of a Check pod, which `jr2 up` reads                                                                                    | stdout                                                                         |
+  | `jr2.custodian`      | `proxy`, in a Custodian (ADR-0059)                                                                                                          | stdout for each decision; stderr for a start that fails                        |
+  | `jr2.effector`       | the Effector, with its guest agents' listener (ADR-0068)                                                                                    | stdout                                                                         |
+  | `jr2.guest`          | the guest agent and its memory guard, in the Sandbox (ADR-0061)                                                                             | stderr                                                                         |
+  | `jr2.install`        | `jr2-install`, the init container that puts the guest agent in place                                                                        | stdout for the install; stderr for a failure                                   |
+  | `jr2.instance-cache` | the Repo cache's server (ADR-0051)                                                                                                          | stderr                                                                         |
+  | `jr2.function`       | the program of jr2 in a script pod or a query pod, which runs the function (ADR-0090), and `jr2-launch` before it in a query pod (ADR-0089) | stderr                                                                         |
+  | `jr2.connector`      | the connector that the Effector serves for git (ADR-0068)                                                                                   | the logger that its caller gives; no caller gives one, so no pod writes it     |
+
+  `jr2.function` has `kind=script` or `kind=query` as its head, and no `run=`: the pod is told no run. A line has one
+  head, so there is no `action=` beside it, and the word for what happened is `event=`: `ready`, `refuse-dial` (a peer
+  that did not prove the key), `refuse` (a connection that broke a rule of the wire), `listener-error`, and `exit`. So a
+  start that cannot serve is `event=exit error=…` in this family, and it has no `kind=` when the kind itself is wrong.
+  `jr2-launch` writes the same line with no `kind=`, and with `step=filter` or `step=launch`, when the program did not
+  start. A line that a function writes with `console.log` or `$.log` is a line of the run's feed and no log line
+  (ADR-0090). What a function writes straight to its stdout or stderr is on the pod's stderr, in no form.
 
   `jr2.preflight` has no `action=`: a line names what it checked (`model=`, `mcp=`, or `guest=<n>`, the place of the
   guest harness in the check's argv) and its `result=` (`start`, `ok`, `fault`, `listed`, `models` and others). A list
@@ -577,13 +586,13 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   labels all have fixed words. For each Workflow that is registered now, each counter whose labels are `workflow` alone
   or `workflow` and one label of fixed words is 0 until it counts: `jr2_runs_started`, `jr2_runs_ended` (each status),
   `jr2_usage_unknown_submissions`, `jr2_incidents` (each kind) and `jr2_custodian_refusals` (each reason), 19 series for
-  each Workflow. `jr2_effects_ended` has two labels of fixed words, 75 pairs of kind and outcome, and most pairs never
-  happen, so it has no zeros. A counter with a name label besides `workflow` (`agent`, `model`, `gate`) cannot know its
-  values before they count. These zeros are written at the scrape and not kept: a Workflow that a publish drops loses
-  them, and they do not count toward the bound of 1000 series. A level is read from what the Orchestrator holds when a
-  scrape comes, and a scrape never awaits the store: `jr2_standing_workflows` counts the standing Workflows that the run
-  host holds in memory. The lag of the event loop is the mean of the last full window of 15 s, which the Orchestrator's
-  own timer starts, so two scrapers read the same value.
+  each Workflow. `jr2_effects_ended` has two labels of fixed words, a pair for each kind and each outcome, and most
+  pairs never happen, so it has no zeros. A counter with a name label besides `workflow` (`agent`, `model`, `gate`)
+  cannot know its values before they count. These zeros are written at the scrape and not kept: a Workflow that a
+  publish drops loses them, and they do not count toward the bound of 1000 series. A level is read from what the
+  Orchestrator holds when a scrape comes, and a scrape never awaits the store: `jr2_standing_workflows` counts the
+  standing Workflows that the run host holds in memory. The lag of the event loop is the mean of the last full window of
+  15 s, which the Orchestrator's own timer starts, so two scrapers read the same value.
 
 - **The metrics read jr2's events through one tap.** The tap is made with the Instance. A part of the Orchestrator emits
   an event of a closed set on it. The metrics are one listener that maps each event to its metrics, and the span builder
@@ -609,6 +618,44 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 - **A Turn is counted from its open to its end.** A nudge, a wake, a reroll and a new admission are in the same Turn. A
   Turn that the Orchestrator's stop parks has not ended: a restore re-attaches it, with its true start. A Turn ends by
   `pick`, `aborted` (something else ended it) or `fault`.
+
+- **A Script and a Query count as each other Effect, and what waits for them and runs in them has counts of its own**
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). `jr2_effects_ended` and
+  `jr2_effect_duration_seconds` have the kinds `script` and `query`. That duration starts at the intent, so it holds the
+  wait for a pod, which the timeout of a function does not hold. So the wait has a metric of its own, and so have the
+  pods, the reads and the parts of a function:
+
+  | Metric                       | Type      | Labels                                 | What it counts                                                                                                    |
+  | ---------------------------- | --------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+  | `jr2_function_ready_seconds` | histogram | `workflow`, `kind`                     | The time from the intent of a Script or a Query to the first start of its function in a pod.                      |
+  | `jr2_functions_waiting`      | gauge     | `kind`                                 | The Scripts and Queries that wait now: each one that `on: "function"` names in the status of its run (ADR-0064).  |
+  | `jr2_function_pods`          | gauge     | `kind`, `state`                        | The script pods and query pods of the Instance now: `ready` in the pool, or `serving`.                            |
+  | `jr2_script_pods_taken`      | counter   | `result`                               | A Workspace's first Script, or a pinned Script, took a pod of the pool (`ready`) or waited for a new one (`new`). |
+  | `jr2_reads_ended`            | counter   | `workflow`, `kind`, `cause`, `outcome` | The reads of a look (`look`) and of a Source (`source`), each `passed` or `failed` (ADR-0011, ADR-0017).          |
+  | `jr2_pools_ended`            | counter   | `workflow`, `status`                   | The Pools that ended, by the status of the end, `unread` included (ADR-0017).                                     |
+  | `jr2_script_programs_ended`  | counter   | `workflow`, `outcome`                  | The programs that Scripts started, by the outcome of each.                                                        |
+  | `jr2_query_calls_ended`      | counter   | `workflow`, `kind`, `outcome`          | The calls of Queries (`http`, `mcp`), by the outcome of each. A call that `retry()` sends again counts.           |
+
+  The `kind` of the first three is `script` or `query`. The `cause` of a read says what started it: `timer` (the `every`
+  of a look, the `pollEvery` of a Source, or its wait after a failed read), `relook` (a Hook's `relook()` or `reread()`,
+  or the `wake` of a Source), `start` (the Gate opened, also at a restore, or the Pool started) or `settled` (a worker
+  of the Pool ended). A read that its Gate or its run stopped did not end, and the `next` of a pull Source is no read.
+  The outcome `aborted` of a program or of a call says that its function ended first. Each label here has fixed words,
+  but for `workflow`. The counters here with the label `workflow` have no zeros, as `jr2_effects_ended`: most Workflows
+  have no Pool, no Script and no Query. The rule of a reader holds for each one: the build puts each on a panel of a
+  shipped dashboard. This decision states the data, and not the panels.
+
+- **The Orchestrator counts what it refuses of a pod of a function.** `jr2_function_refusals` is a counter with the
+  labels `kind` (`script`, `query`) and `reason`: `value` (the pod did not give the random value of its object,
+  ADR-0058; a value of the function that its schema refuses is the outcome `invalid`, and no refusal), `frame` (a frame
+  past a bound, or one that is no plain tree), `request` (a name, an input or a count of calls that the run's Assembly
+  does not accept) and `late` (a frame after the end of the function). The Orchestrator writes a line
+  `action=function-refused` for each of the first 10 refusals of one function with one `reason`, and at the end of the
+  function one line with the count of the others in `more=`. The counter has each one. `jr2_script_pods_taken` counts a
+  take as `ready` when the operator accepted it. A Script whose take the operator refused waits for a new pod, and it
+  counts as `new` alone. A pod that refuses a dial prints a `jr2.function` line, and no metric counts it, because the
+  Orchestrator alone serves metrics. A function runs as the user of that line's writer, so it can write such a line
+  itself: a `jr2.function` line is the word of its pod, and no part of jr2 reads one.
 
 - **`jr2 up` writes a ServiceMonitor only when the config asks.** `metrics.serviceMonitor` is `true`, or `{ labels }`:
   the labels by which the cluster's Prometheus selects a ServiceMonitor (a default kube-prometheus-stack selects by
@@ -647,19 +694,23 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   Effect's id, a Gate's id and the time it opened, a Workspace's name and the start of its placement. So a span has the
   same id before and after a restart, and a child names its parent with no saved id.
 
-- **The spans are of a run, a Turn, a tool call, a pick, an Incident, a Gate, an Effect and a Workspace's start.**
+- **The spans are of a run, a Turn, a tool call, a pick, an Incident, a Gate, an Effect and a Workspace's start, and
+  under a Script or a Query, of the wait for its pod, each program and each call.**
 
-  | Span              | Parent                           | From, to                                                                                    |
-  | ----------------- | -------------------------------- | ------------------------------------------------------------------------------------------- |
-  | `run <workflow>`  | none: the root of the trace      | the run's start; its end                                                                    |
-  | `turn <agent>`    | the run                          | the Turn's start; its end                                                                   |
-  | `tool <name>`     | the Turn                         | the call's kept entry; the first later entry that is not of its answer, else the Turn's end |
-  | `pick <event>`    | the Turn                         | the pick's kept entry; the entry of its answer                                              |
-  | `incident <kind>` | the Turn at its time, or the run | the Incident's time, with no length                                                         |
-  | `gate <gate>`     | the run                          | the Gate opens; it closes                                                                   |
-  | `effect <kind>`   | the run                          | the Effect's first intent; its settle or its abort                                          |
-  | `workspace start` | the run                          | the start of the placement; the start of the body                                           |
-  | `placing`         | the span `workspace start`       | the Sandbox waits for capacity; it is placed                                                |
+  | Span              | Parent                                     | From, to                                                                                    |
+  | ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+  | `run <workflow>`  | none: the root of the trace                | the run's start; its end                                                                    |
+  | `turn <agent>`    | the run                                    | the Turn's start; its end                                                                   |
+  | `tool <name>`     | the Turn                                   | the call's kept entry; the first later entry that is not of its answer, else the Turn's end |
+  | `pick <event>`    | the Turn                                   | the pick's kept entry; the entry of its answer                                              |
+  | `incident <kind>` | the Turn at its time, or the run           | the Incident's time, with no length                                                         |
+  | `gate <gate>`     | the run                                    | the Gate opens; it closes                                                                   |
+  | `effect <kind>`   | the run                                    | the Effect's first intent; its settle or its abort                                          |
+  | `workspace start` | the run                                    | the start of the placement; the start of the body                                           |
+  | `placing`         | the span `workspace start`                 | the Sandbox waits for capacity; it is placed                                                |
+  | `function wait`   | the span `effect script` or `effect query` | the Effect's intent; the first start of the function in a pod                               |
+  | `program`         | the span `effect script`                   | the Script asks for the program, so a wait for room is in it; its end                       |
+  | `call <kind>`     | the span `effect query`                    | the Query asks for the call, so a wait for room is in it; its answer or its end             |
 
   `SPANS` (`trace.ts`) is the only source of each span's name, parent, times, attributes, events, links and status. The
   span builder and the Reference page "Spans" read it, and a test checks each span that the builder makes against it.
@@ -716,10 +767,16 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **Gates, Effects and Workspaces.** A Gate's span goes when the Gate closes, with the time that it opened, which the
   run's record keeps. A Gate that hears only Hooks has no span. An Effect's span starts at its first intent row: a
-  `push` and a credentialed `command` keep the time of their first intent when the row is written again, so
-  `jr2_effect_duration_seconds` of those kinds also starts there. An Effect that ends with no intent row has a span with
-  no length. The start of a Workspace's placement is saved in its wrapper's context, so a span that ends after a restart
-  has its true start.
+  `push` and a `command` in a Command pod keep the time of their first intent when the row is written again with the
+  commit, and when jr2 starts the Effect again after a loss (a `push` with its pinned commit; a command only when it is
+  marked `idempotent`, which needs fixed bytes, ADR-0067), so `jr2_effect_duration_seconds` of those kinds also starts
+  there. An Effect that ends with no intent row has a span with no length. The start of a Workspace's placement is saved
+  in its wrapper's context, so a span that ends after a restart has its true start. The span of a Script has the count
+  of its programs, and that of a Query the count of its calls. A call has no row in the ledger, so a restart can lose
+  some calls from that count, and a call that it interrupts is a new call when the pod asks for it again. One function
+  gives at most 128 spans of programs or calls; a later one is only in the count. A `program` span has its outcome word
+  and its exit code, and never its argv. A `call` span has the name of the call in the Query's `uses`, the outcome word
+  and the status, and never the url or a body. The `kind` of a call is `http` or `mcp`.
 
 - **A standing run sends no span.** It sends no root, no Gate, no Effect and no event: a standing run lives for as long
   as its Pool, and one trace of it would grow with no end. Each worker of its Pool is a trace of its own. A run that a

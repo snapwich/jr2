@@ -38,7 +38,7 @@ var opensCall = map[string]bool{
 	"spawn": true, "stdin": false, "stdin_end": false, "signal": false, "pause": false, "resume": false,
 	"read": true, "write": true, "stat": true, "lstat": true, "readdir": true, "unlink": true, "env": true,
 	"stream_read": true, "credit": false, "stream_write": true, "chunk": false, "close": false, "cancel": false,
-	"mkdir": true, "rename": true, "remove": true, "default_acl": true,
+	"mkdir": true, "rename": true, "remove": true, "default_acl": true, "fill_file": true,
 }
 
 // calls are the numbers of the calls that the peer opened, as spans of numbers that follow each other. A peer that

@@ -228,7 +228,10 @@ export const LOOKUP_TOOL: FakeMcpTool = {
   answer: (args) => ({ text: `lookup-ok:${String(args.query)}`, structured: { query: args.query, found: true } }),
 };
 
-/** The @model tier's one tool (the `mcp-then-pick` claim): it gives the payment status of an order,
+/** The start of what the order system says of an order that it does not have. */
+export const NO_ORDER = "No order has the id";
+
+/** The @model tier's one tool (the `mcp-then-pick` and `chart-borrow` claims): it gives the payment status of an order,
  * from `orders`, which each trial's driver fills before it starts its run. Plain words, as a real
  * service would answer; the status is what the pick depends on. */
 export function orderLookupTool(orders: ReadonlyMap<string, string>): FakeMcpTool {
@@ -243,7 +246,7 @@ export function orderLookupTool(orders: ReadonlyMap<string, string>): FakeMcpToo
     answer: (args) => {
       const id = String(args.order_id ?? "");
       const status = orders.get(id);
-      if (status === undefined) return { text: `No order has the id ${JSON.stringify(id)}.`, isError: true };
+      if (status === undefined) return { text: `${NO_ORDER} ${JSON.stringify(id)}.`, isError: true };
       return {
         text: `Order ${id}: 1 x desk lamp, 1 x extension cable. Payment status: ${status}.`,
         structured: { order_id: id, payment: status },

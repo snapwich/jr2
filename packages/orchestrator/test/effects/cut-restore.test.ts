@@ -7,6 +7,7 @@ import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
 import { arg, type CommandOutput } from "../../src/effects/effect.ts";
 import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
+import { createExecPort } from "../../src/turns/harness-client.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
 import { createApp } from "../../src/server/http.ts";
 import { observe, RunHost, type RunStatus, type WorkflowDef } from "../../src/runs/run-host.ts";
@@ -78,6 +79,24 @@ const restored = async (store: Awaited<ReturnType<typeof mkStore>>, fake: FakeHa
   await host.restore();
   return host;
 };
+/** The stages of the cut on the feed, from now on. */
+const cutStages = (host: RunHost, runId: string): string[] => {
+  const stages: string[] = [];
+  host.subscribe(runId, (e) => {
+    if (e.kind === "effect" && e.slot === "cut") stages.push(e.stage);
+  });
+  return stages;
+};
+/** What the cut wrote is for jr2, so the feed has its end and no output of it (ADR-0067). */
+const noOutputOf = (stages: string[]) => {
+  assert.equal(stages.at(-1), "settled");
+  assert.equal(stages.includes("output"), false, stages.join(", "));
+};
+/** The cut's program writes its answer to its stream and ends, as the real one does. */
+const answerCut = (fake: FakeHarnessExec) => {
+  fake.write(JSON.stringify(answer("none")) + "\n");
+  fake.settle(exited(answer("none")));
+};
 const cutRequest = (req: { argv: string[] }) => JSON.parse(req.argv[req.argv.length - 1]!) as Record<string, unknown>;
 
 test("the cut's argument: the input, the Effect's id, the base the Orchestrator holds, and the Effect's timeout", async () => {
@@ -110,9 +129,11 @@ test("Orchestrator restart mid-cut, the Harness runs it: re-attach, one cut, the
   await first.stop(runId);
 
   const host = await restored(store, fake);
+  const stages = cutStages(host, runId);
   await waitFor(() => fake.reads.filter((r) => r.offset === undefined).length === 1);
-  fake.settle(exited(answer("none")));
+  answerCut(fake);
   await waitFor(() => host.status(runId)?.value === "parked");
+  noOutputOf(stages);
   assert.equal(fake.starts.length, 1);
   assert.equal((host.status(runId)?.context as Ctx).wt?.path, "/work/app/run");
 });
@@ -128,12 +149,14 @@ test("Orchestrator restart mid-cut, the Harness lost it: the cut goes again, und
   fake.forgetAll();
 
   const host = await restored(store, fake);
+  const stages = cutStages(host, runId);
   await waitFor(() => fake.starts.length === 2);
   assert.equal(fake.starts[0]!.id, fake.starts[1]!.id, "one Effect, one id");
   assert.deepEqual(fake.starts[0]!.req.argv, fake.starts[1]!.req.argv, "the same cut: the input is in the snapshot");
   // The cut sees its own id, and answers the first `found` (cut.test.ts): a restart is no resumed work.
-  fake.settle(exited(answer("none")));
+  answerCut(fake);
   await waitFor(() => host.status(runId)?.value === "parked");
+  noOutputOf(stages);
   assert.equal((host.status(runId)?.context as Ctx).wt?.found, "none");
 });
 
@@ -142,12 +165,14 @@ test("Harness restart while a cut runs: it goes again, and it settles; the live 
   const host = new RunHost({ store: await mkStore() });
   host.register(defOf(fake.factory));
   const { runId } = await host.start("fx");
+  const stages = cutStages(host, runId);
   await waitFor(() => fake.starts.length === 1);
   fake.forgetAll();
   await waitFor(() => fake.starts.length === 2);
   assert.equal(fake.starts[0]!.id, fake.starts[1]!.id);
-  fake.settle(exited(answer("none")));
+  answerCut(fake);
   await waitFor(() => host.status(runId)?.value === "parked");
+  noOutputOf(stages);
 });
 
 test("a Harness that keeps restarting: a bounded number of sends, then `unknown`, and the Machine routes", async () => {
@@ -194,8 +219,7 @@ test("after the cut, a restart: the path is plain data in the snapshot, and the 
   await waitFor(() => host.gates(runId).length === 1);
   host.sendToGate(runId, "hold", { type: "go" });
   await waitFor(() => fake.starts.length === 2);
-  assert.equal(fake.starts[1]!.req.cwd, "/work/app/run");
-  assert.equal(fake.starts[1]!.req.root, true);
+  assert.equal(fake.starts[1]!.req.worktree, "/work/app/run");
   assert.equal(fake.starts.filter((s) => s.req.argv[0] === "/opt/jr2/bin/node").length, 1, "no second cut");
   fake.settle({ outcome: "exited", code: 0, tail: "" });
   await waitFor(() => host.status(runId)?.value === "done");
@@ -248,7 +272,7 @@ function commandMachine(fake: FakeHarnessExec, input: unknown, repos: Record<str
   return { name: "fx", machine, provide: () => ({}) } satisfies WorkflowDef;
 }
 
-test("a command's bad Worktree is `exited` 127 with the reason in its tail, and nothing runs (C's form)", async () => {
+test("a command's bad Worktree is `exited` 127 with the reason in its `stderr`, and nothing runs (C's form)", async () => {
   for (const [worktree, why] of [
     ["/work/other/x", /Repo Slot "other"/],
     ["/work/app/../docs", /not a Worktree path/],
@@ -261,10 +285,10 @@ test("a command's bad Worktree is `exited` 127 with the reason in its tail, and 
     const { runId } = await host.start("fx");
     await waitFor(() => host.status(runId)?.value === "done");
     assert.equal(fake.starts.length, 0);
-    const out = (host.status(runId)?.context as { out: { outcome: string; code: number; tail: string } }).out;
+    const out = (host.status(runId)?.context as { out: { outcome: string; code: number; stderr: string } }).out;
     assert.equal(out.outcome, "exited");
     assert.equal(out.code, 127);
-    assert.match(out.tail, why);
+    assert.match(out.stderr, why);
   }
 });
 
@@ -283,7 +307,8 @@ test("a command with no Repo Slot runs in /work, and names no Worktree", async (
   host.register(commandMachine(fake, undefined, {}));
   await host.start("fx");
   await waitFor(() => fake.starts.length === 1);
-  assert.equal(fake.starts[0]!.req.cwd, "/work");
+  const { req } = fake.starts[0]!;
+  assert.deepEqual([req.worktree, req.cwd], [undefined, undefined], "a call with neither runs in the work root");
 });
 
 // `GET /runs/:runId` carries the cuts, read off the ledger: the row is what a push trusts, and an
@@ -333,4 +358,23 @@ test("a run's status lists each Worktree its cuts made: slot, path, branch, one 
   assert.equal("worktrees" in observe(host.status(runId)!), false, "a branch name stays behind the token");
   await host.stop(runId);
   assert.deepEqual((await read()).worktrees, worktrees, "the store's blob gives the same answer");
+});
+
+test("a Harness whose answer to the read of a cut is no answer of one: `unknown`, and no second read", async () => {
+  let reads = 0;
+  const fetch = (async (_url: string, init?: RequestInit) => {
+    if (init?.method !== "GET") return new Response("{}", { status: 201 });
+    reads++;
+    return Response.json({ state: "running", stream: "", next: "0&x=1" });
+  }) as typeof globalThis.fetch;
+  const host = new RunHost({ store: await mkStore() });
+  host.register(defOf((endpoint) => createExecPort({ baseUrl: endpoint, fetch })));
+  const { runId } = await host.start("fx");
+  await waitFor(() => host.status(runId)?.value === "bad");
+  const out = (host.status(runId)?.context as Ctx).out;
+  assert.ok(
+    out?.outcome === "unknown" && /the read of an exec is not the wire's shape/.test(out.reason),
+    JSON.stringify(out),
+  );
+  assert.equal(reads, 1);
 });

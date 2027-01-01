@@ -33,7 +33,7 @@ const WRITTEN: ReadonlyArray<[group: string, resources: readonly string[]]> = [
   ["", ["pods", "services", "configmaps"]],
   ["networking.k8s.io", ["networkpolicies"]],
   ["agents.x-k8s.io", ["sandboxes"]],
-  ["jr2.dev", ["workspaces", "commands"]],
+  ["jr2.dev", ["workspaces", "commands", "functions"]],
 ];
 
 type Json = Record<string, unknown>;

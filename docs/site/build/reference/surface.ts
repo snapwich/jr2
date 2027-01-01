@@ -22,6 +22,8 @@ import {
   renderInline,
   resolveAlias,
   sourceFile,
+  classFields,
+  classSignature,
   typeAliasSignature,
   variableSignature,
   type Doc,
@@ -39,7 +41,7 @@ import {
 import { fieldsOf, propertyFields, renderFieldBlock, renderFields, type Field } from "./fields.ts";
 import { dependencyNames, namedBy, renderTypes, typeBlocks, type NamedType, type TypeClosure } from "./types.ts";
 
-export type Kind = "function" | "const" | "type";
+export type Kind = "function" | "const" | "class" | "type";
 export type Entry = { name: string; kind: Kind; symbol: ts.Symbol; decls: ts.Declaration[]; anchor: string };
 /** `file`: the module that a group of a module page reads. Its entries do not repeat it. */
 export type EntryGroup = { title?: string; intro?: string; file?: string; entries: Entry[] };
@@ -71,6 +73,7 @@ function headComment(sf: ts.SourceFile, stmt: ts.Statement): string | undefined 
 function kindOf(d: ts.Declaration): Kind | undefined {
   if (ts.isFunctionDeclaration(d)) return "function";
   if (ts.isVariableDeclaration(d)) return "const";
+  if (ts.isClassDeclaration(d)) return "class";
   if (ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d)) return "type";
   return undefined;
 }
@@ -91,7 +94,7 @@ function entryOf(ctx: RefContext, name: string, sym: ts.Symbol, at: ts.Node): En
     ctx.errors.push({
       file: relative(ctx.repo, at.getSourceFile().fileName),
       line: line + 1,
-      message: `docs:build cannot document the export ${name}: no function, const or type declares it`,
+      message: `docs:build cannot document the export ${name}: no function, const, class or type declares it`,
     });
     return undefined;
   }
@@ -201,6 +204,7 @@ function namesHiddenValue(ctx: RefContext, node: ts.Node): boolean {
 function signatureOf(ctx: RefContext, e: Entry, d: ts.Declaration): string {
   if (ts.isFunctionDeclaration(d)) return functionSignature(d);
   if (ts.isVariableDeclaration(d)) return variableSignature(ctx.program, d, e.symbol);
+  if (ts.isClassDeclaration(d)) return classSignature(d);
   if (ts.isTypeAliasDeclaration(d) && namesHiddenValue(ctx, d.type)) {
     // `z.infer<typeof door>`, with `door` the module's own: show the type the compiler resolves.
     const { checker } = ctx.program;
@@ -337,7 +341,7 @@ function typeLine(ctx: RefContext, sym: ts.Symbol, named: TypeClosure, from: str
   return `Type: ${code(sym.name)}${pkg ? `, from ${code(pkg)}` : ""}.`;
 }
 
-const KIND_TITLE: Record<Kind, string> = { function: "Function", const: "Constant", type: "Type" };
+const KIND_TITLE: Record<Kind, string> = { function: "Function", const: "Constant", class: "Class", type: "Type" };
 
 /** An entry as Markdown blocks after its heading: its kind, then each overload's signature and
  * TSDoc. `back` is the line that leads from an entry's own page to its contents page. An overload
@@ -400,6 +404,7 @@ export function firstSentence(summary: string | undefined): string | undefined {
 function signatureNodes(d: ts.Declaration): ts.Node[] {
   if (ts.isFunctionDeclaration(d)) return [...(d.typeParameters ?? []), ...d.parameters, ...(d.type ? [d.type] : [])];
   if (ts.isVariableDeclaration(d)) return d.type ? [d.type] : [];
+  if (ts.isClassDeclaration(d)) return [...(d.heritageClauses ?? []), ...classFields(d).flatMap((f) => f.type ?? [])];
   return [d];
 }
 

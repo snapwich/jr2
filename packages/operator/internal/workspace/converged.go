@@ -34,7 +34,7 @@ const ConvergedPrefix = "jr2-converged-"
 const ConvergedKey = "converged.json"
 
 // ConvergedVersion is the version of the content that this operator reads.
-const ConvergedVersion = 3
+const ConvergedVersion = 4
 
 // MaxConverged bounds the content that the operator parses. A ConfigMap holds at most 1 MiB.
 const MaxConverged = 1 << 20
@@ -105,6 +105,10 @@ type Converged struct {
 	// pair. A Custodian never gets them. Absent: none.
 	// +optional
 	SandboxEnv UserEnv `json:"sandboxEnv,omitzero"`
+	// Functions is what the operator makes the pods of the Assembly's functions from: a script pod and a query pod
+	// (ADR-0090). Absent: no Workflow of the Assembly has a Script or a Query, and the operator makes no such pod.
+	// +optional
+	Functions *FunctionFacts `json:"functions,omitempty"`
 	// Workspaces holds the facts of each Workspace of the Assembly, by its id.
 	Workspaces map[string]WorkspaceFacts `json:"workspaces"`
 }
@@ -186,6 +190,71 @@ type Orchestrator struct {
 	PodLabels map[string]string `json:"podLabels"`
 }
 
+// FunctionFacts are the facts of the pods of the Assembly's functions (ADR-0090). A Function object names the Assembly,
+// and for a ready script pod the name of a selection.
+type FunctionFacts struct {
+	// Image is the Orchestrator's Kit image, by its full ref: the image of each script pod and each query pod, so a
+	// module resolves in the pod as in the Orchestrator (ADR-0069).
+	Image string `json:"image"`
+	// ReadyScriptPods holds each selection that a Workspace with a Script has, one time each (ADR-0052). `jr2 up` writes
+	// the size from `functions.readyScriptPods` of the config. Empty: no Workflow has a Script.
+	// +optional
+	ReadyScriptPods []ReadyScriptPods `json:"readyScriptPods,omitempty"`
+}
+
+// ReadyScriptPods is one selection of the Instance's ready script pods, and how many the Instance holds for it.
+type ReadyScriptPods struct {
+	// NodeClass is the name of the selection: the Node class of `sandbox.nodeClasses`. Absent: the Instance's own
+	// selection. A Function object names the selection by it.
+	// +optional
+	NodeClass string `json:"nodeClass,omitempty"`
+	// Size is how many ready script pods the Instance holds for the selection, 0 or more. The operator makes no more.
+	// With 0, a Script waits for a pod that is made for its Workspace.
+	Size *int `json:"size"`
+	// Placement is where the ready pods land: the same value as the `placement` of a Workspace of the selection.
+	Placement Placement `json:"placement"`
+}
+
+// MaxReadyScriptPods is the most ready script pods of one selection.
+const MaxReadyScriptPods = 256
+
+// Ready is the selection with this name, or nil.
+func (f *FunctionFacts) Ready(nodeClass string) *ReadyScriptPods {
+	for i := range f.ReadyScriptPods {
+		if f.ReadyScriptPods[i].NodeClass == nodeClass {
+			return &f.ReadyScriptPods[i]
+		}
+	}
+	return nil
+}
+
+// validNodeClass checks the form of the name of a Node class, which the CRD of the Function object has too.
+func validNodeClass(n string) bool {
+	return len(n) <= 253 && !strings.ContainsFunc(n, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+func (f *FunctionFacts) check() error {
+	if err := checkImage("image", f.Image); err != nil {
+		return err
+	}
+	for i := range f.ReadyScriptPods {
+		s := &f.ReadyScriptPods[i]
+		if !validNodeClass(s.NodeClass) {
+			return fmt.Errorf("readyScriptPods[%d].nodeClass %q is not the name of a Node class", i, Bound(s.NodeClass))
+		}
+		if f.Ready(s.NodeClass) != s {
+			return fmt.Errorf("readyScriptPods[%d]: the selection %q is named two times", i, s.NodeClass)
+		}
+		if s.Size == nil || *s.Size < 0 || *s.Size > MaxReadyScriptPods {
+			return fmt.Errorf("readyScriptPods[%d].size is not 0 to %d", i, MaxReadyScriptPods)
+		}
+		if err := s.Placement.check(); err != nil {
+			return fmt.Errorf("readyScriptPods[%d].%w", i, err)
+		}
+	}
+	return nil
+}
+
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
 type Placement struct {
 	// NodeSelector is the `nodeSelector` of the Workspace's Node class, or `sandbox.nodeSelector`.
@@ -204,6 +273,13 @@ type Placement struct {
 // maxLeftOut bounds the nodes of one RuntimeClass in Placement.LeftOut: 5000 is the largest cluster
 // that Kubernetes supports.
 const maxLeftOut = 5000
+
+func (p *Placement) check() error {
+	if err := checkLabels("placement.nodeSelector", p.NodeSelector); err != nil {
+		return err
+	}
+	return p.checkLeftOut()
+}
 
 func (p *Placement) checkLeftOut() error {
 	for class, nodes := range p.LeftOut {
@@ -291,17 +367,25 @@ type WorkspaceFacts struct {
 	// (EffectorFile). Absent: no target.
 	// +optional
 	Effector EffectorFacts `json:"effector"`
-	// Commands holds the facts of each credentialed `command` Effect of the Workspace, by its
-	// slot in the Assembly (ADR-0068). A Command object names one of them.
+	// Commands holds the facts of each Command pod of the Workspace (ADR-0068): of each `command` Effect that runs in
+	// one, and of each pinned Script (ADR-0090). The key is the id of the Effect in its Workspace, `cmd-` and 16 hex
+	// digits from its route and its slot (`assemblyCommandId` of packages/orchestrator), because two Machines of one
+	// Workspace can each have a command at one slot name. A Command object names one of them.
 	// +optional
 	Commands map[string]CommandFacts `json:"commands,omitempty"`
 }
 
-// CommandFacts are the facts of one credentialed `command` Effect: what its Command pod runs with
-// (ADR-0068). The pod has its Workspace's Size, Fence, placement and RuntimeClass.
+// CommandFacts are the facts of one `command` Effect with a secret, a `pin` or `files`, or of one pinned Script: what
+// its Command pod runs with (ADR-0068, ADR-0090). The pod has its Workspace's Size, Fence (and so its Egress list),
+// placement and RuntimeClass.
 type CommandFacts struct {
-	// Image is the image that the command states, or the Workspace's Sandbox Image, by digest
-	// (ADR-0037). It needs `git` on the PATH, as a Sandbox Image does.
+	// Slot is the slot of the Effect in its Machine. A message of this reader names it.
+	Slot string `json:"slot"`
+	// Script is true for a pinned Script. Its pod has no secret: a Script with one is refused.
+	// +optional
+	Script bool `json:"script,omitempty"`
+	// Image is the image that the Workspace states for its Command pods, or its Sandbox Image, by
+	// digest (ADR-0037, ADR-0068). No command states an image. It needs `git` on the PATH, as a Sandbox Image does.
 	Image string `json:"image"`
 	// FallbackUser is true for a built image that declares no user, as for a Sandbox Image.
 	// +optional
@@ -311,7 +395,8 @@ type CommandFacts struct {
 	// +optional
 	Env []EnvVar `json:"env,omitempty"`
 	// Secrets are the secrets that the command names, and no other (ADR-0068): each one a file
-	// `/run/jr2/secrets/<name>` of mode 0400, from one key of one Secret.
+	// `/run/jr2/secrets/<name>` of mode 0400, from one key of one Secret. A command with only a
+	// `pin` or `files` has none, and its pod gets no secret.
 	// +optional
 	Secrets []SecretFile `json:"secrets,omitempty"`
 	// DeadlineSeconds is the pod's own deadline, above the command's timeout, so that the pod
@@ -577,6 +662,11 @@ func (c *Converged) check(assembly string) error {
 			}
 		}
 	}
+	if c.Functions != nil {
+		if err := c.Functions.check(); err != nil {
+			return fmt.Errorf("functions.%w", err)
+		}
+	}
 	for id, w := range c.Workspaces {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("workspaces[%q].%w", id, err)
@@ -622,10 +712,7 @@ func (w *WorkspaceFacts) check() error {
 	if w.Size.Memory.Cmp(resource.MustParse(MinSandboxMemory)) < 0 {
 		return fmt.Errorf("size.memory %s is below the floor of the sandbox container, %s", w.Size.Memory.String(), MinSandboxMemory)
 	}
-	if err := checkLabels("placement.nodeSelector", w.Placement.NodeSelector); err != nil {
-		return err
-	}
-	if err := w.Placement.checkLeftOut(); err != nil {
+	if err := w.Placement.check(); err != nil {
 		return err
 	}
 	if w.WorkGroup != nil && (*w.WorkGroup < 1 || *w.WorkGroup > 2147483647) {
@@ -667,18 +754,21 @@ func (w *WorkspaceFacts) check() error {
 
 func checkCommands(commands map[string]CommandFacts) error {
 	if len(commands) > maxCommands {
-		return fmt.Errorf("commands holds %d slots, above %d", len(commands), maxCommands)
+		return fmt.Errorf("commands holds %d commands, above %d", len(commands), maxCommands)
 	}
-	for slot, cf := range commands {
-		if slot == "" || len(slot) > 253 || strings.ContainsFunc(slot, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return fmt.Errorf("commands: the slot %q is not a slot name", slot)
+	for id, cf := range commands {
+		if !commandID.MatchString(id) {
+			return fmt.Errorf("commands: %q is not the id of a command: cmd- and 16 hex digits", Bound(id))
 		}
 		if err := cf.check(); err != nil {
-			return fmt.Errorf("commands[%q].%w", slot, err)
+			return fmt.Errorf("commands[%q] (the slot %q): %w", id, Bound(cf.Slot), err)
 		}
 	}
 	return nil
 }
+
+// commandID is the form of the id of a command in its Workspace, which the CRD of the Command object has too.
+var commandID = regexp.MustCompile(`^cmd-[0-9a-f]{16}$`)
 
 // The bounds of the parts of a Workspace's facts that grow with the Machine.
 const (
@@ -689,6 +779,12 @@ const (
 )
 
 func (c *CommandFacts) check() error {
+	if c.Slot == "" || len(c.Slot) > 253 || strings.ContainsFunc(c.Slot, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return errors.New("slot is not a slot name")
+	}
+	if c.Script && len(c.Secrets) > 0 {
+		return errors.New("secrets: the Command pod of a pinned Script has none (ADR-0068, ADR-0090)")
+	}
 	if err := checkImage("image", c.Image); err != nil {
 		return err
 	}

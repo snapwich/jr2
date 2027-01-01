@@ -107,6 +107,19 @@ test("the policy's rules cover each write that the operator's ClusterRole grants
   }
 });
 
+test("the operator's rights for the Function objects: it reads them and writes their status, it makes no Function object, and no role of its manifest names a Secret, pods/exec or pods/log (ADR-0001, ADR-0090)", () => {
+  const rules = rulesOf("ClusterRole", "jr2-manager-role");
+  const verbs = (resource: string) =>
+    rules.filter((r) => r.resources.includes(resource)).flatMap((r) => r.verbs.map((v) => v));
+  assert.deepEqual(verbs("functions"), ["get", "list", "update", "watch"]);
+  assert.deepEqual(verbs("functions/status"), ["get", "patch"]);
+  assert.deepEqual(verbs("functions/finalizers"), ["update"]);
+  assert.deepEqual(verbs("pods"), ["create", "delete", "get", "list", "patch", "watch"]);
+  const all = docs.filter((d) => /^kind: (Cluster)?Role$/m.test(d));
+  assert.ok(all.length >= 3);
+  for (const doc of all) assert.doesNotMatch(doc, /^ *- (secrets|pods\/(exec|log|attach)|\*|'\*'|"\*")$/m);
+});
+
 test("the operator's Role in jr2-system gives no right on its ConfigMaps: the election uses Leases, and jr2's record of the nodes and the public half of the capability key are there (H-11)", () => {
   const rules = rulesOf("Role", "jr2-leader-election-role");
   assert.deepEqual(

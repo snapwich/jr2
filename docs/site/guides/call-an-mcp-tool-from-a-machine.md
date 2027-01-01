@@ -48,9 +48,14 @@ invoke it by its key from a state. The options:
   the arguments of the tool. With no schema, the input of the invoke is the arguments as it is.
 - `timeout`: how long jr2 waits for the answer, such as `"30s"`. The default is the `timeout` of the server in
   `jr2.config.ts`, 60 seconds when it sets none. After it, the outcome is `unknown`.
-- `maxBody`: how many bytes of `text`, and of `structured` as JSON, the output keeps. The default is 65536.
-- `idempotent`: `true` when it is safe to send the call two times, such as a search. The default is `false`. jr2 does
-  not read the `idempotentHint` of the tool, because the server is not the author of the Machine.
+- `maxBody`: how many bytes of `text`, and of `structured` as JSON, the output keeps. The default is 65536, and 1048576
+  (1 MiB) with an `output` schema. The most is 16777216 (16 MiB).
+- `idempotent`: `true` when it is safe to send the call two times, because the tool finds a repeat itself. The default
+  is `false`.
+- `reads`: `true` when the call changes nothing, such as a search. It includes `idempotent`. It is your statement: jr2
+  does not read the `readOnlyHint` or the `idempotentHint` of the tool, because the server is not the author of the
+  Machine.
+- `output`: a zod schema of the result. See [Get a typed value](#get-a-typed-value).
 
 An `mcp` Effect runs in the [Instance Effector](../reference/glossary.md#instance-effector). The `secret` of the server
 is its [Effect secret](../reference/glossary.md#effect-secret): `jr2 up` puts it in the Instance Effector, and the
@@ -65,7 +70,9 @@ Each outcome is output for `onDone`. Route on `outcome`
 
 - `returned`, with `isError`, `text`, and `structured` when the result has `structuredContent`. `isError` is `true` when
   the tool ran and says that it failed. `text` joins the text of the result. A part that is not text is one line that
-  names its kind. Past `maxBody`, jr2 cuts `text`, drops `structured`, and sets `truncated`.
+  names its kind. Past `maxBody`, jr2 cuts `text`, drops `structured`, and sets `truncated`. With an `output` schema, a
+  result that is not an error has `value` in place of `text` and `structured`.
+- `invalid`: only with an `output` schema. The tool ran, but the schema does not accept its result.
 - `refused`: the call did not run. The server answered an HTTP 3xx or 4xx status, such as 401 for a wrong token. Or it
   refused the request as one that it cannot run, such as an unknown tool or bad arguments.
 - `unreachable`: jr2 sent nothing of the call. The server did not answer, or it does not speak MCP, or it speaks a
@@ -73,13 +80,31 @@ Each outcome is output for `onDone`. Route on `outcome`
 - `input-required`: the server asked for input, which jr2 does not give. The tool can have started. jr2 does not send
   the call again.
 - `unknown`: jr2 sent the call, and no answer came, or the server answered with an error after it got the call. The tool
-  can have acted. jr2 does not send it again, unless it is `idempotent`.
+  can have acted. jr2 does not send it again, unless it is `idempotent` or `reads`.
 
-Each outcome other than `returned` has a `reason` in words. The union is open: give the rest a last arm with no guard.
-jr2 changes each value of an Effect secret in the output to `[secret:<name>]`.
+Each outcome other than `returned` has a `reason` in words. [`passed(output)`](../reference/authoring-surface/passed.md)
+is true for `returned` with a result that is not an error, and
+[`faultOf(output)`](../reference/authoring-surface/faultof.md) gives the reason in words when it is false. The union is
+open: give the rest a last arm with no guard. jr2 changes each value of an Effect secret in the output to
+`[secret:<name>]`.
 
 In the example, the writer reads the result of each call as the answer to its pick. After `unknown`, it reads that jr2
 cannot tell if the call acted. The Machine does not send the call again by itself: the writer decides if it posts again.
+
+## Get a typed value
+
+A tool that gives data can have a schema for it. jr2 checks the result with the schema before the Machine gets the
+output. This Workflow has no Agent. It finds the id of a channel and posts to it. Save it as `workflows/notify.ts`:
+
+<<< @/examples/guides/call-an-mcp-tool-from-a-machine/notify.ts
+
+jr2 reads `structuredContent` when the result has it, and else the text of the result as JSON. In the `assign`,
+[`returnedOf(output)`](../reference/authoring-surface/returnedof.md) gives the value with the type of the schema. When
+the schema does not accept the result, the outcome is `invalid`, and `passed` is false. A tool that says that it failed
+keeps its `text`, and the schema does not read it.
+
+The search has `reads: true`. The post changes the channel, so it has a state of its own and no mark. See
+[Why a write is a state](../concepts/effects.md#why-a-write-is-a-state).
 
 ## Approve the call first
 
@@ -111,9 +136,9 @@ of `fromPick`.
   arguments of the prompt, and each field is a string. The output is `returned` with `text`, the text of the messages,
   and `structured`, the list of the messages.
 
-Their other outcomes are those of a call, with no `isError`. `uri` and `name` are always yours. The options are the
-options of a call: `input` for a prompt, `timeout`, `maxBody` and `idempotent`. A read and most prompts change nothing,
-so the example marks them `idempotent`.
+Their other outcomes are those of a call, with no `isError`. `uri` and `name` are always yours. The options are
+`timeout`, `maxBody` and `idempotent`, with `input` for a prompt and `output` for a read. The schema of a read reads
+`text` as JSON. A read and most prompts change nothing, so the example marks them `idempotent`.
 
 ## Bind the server or the tool of a packaged Machine
 
@@ -162,7 +187,15 @@ When you call `mcp.call()`, `mcp.read()` or `mcp.prompt()`, it refuses:
 - `open` for a URI or a prompt name:
   `mcp.<op>(): its <what> is the author's, never Open — only a call's tool is (ADR-0079)`
 - a timeout that is not a positive duration: `mcp: timeout "<timeout>" is not a positive duration (like "30s", "2m")`
-- a `maxBody` that is not a positive whole number: `mcp({ maxBody }): a positive number of bytes`
+- a `maxBody` that is not a positive whole number, or is more than 16 MiB:
+  `mcp({ maxBody }): a positive number of bytes, at most 16777216 (16 MiB)`
+- `reads` on a read or a prompt:
+  ``mcp.<op>({ reads }): `reads` is for mcp.call — a <op> that is safe to send again is `idempotent: true` (ADR-0067)``
+- `reads: true` beside `idempotent: false`:
+  ``mcp.call({ reads }): `reads: true` says that the call changes nothing, so it is safe to send again — do not write `idempotent: false` beside it (ADR-0067)``
+- an `output` that is not a zod schema: ``mcp.<op>({ output }): `output` is a zod schema``
+- an `output` schema on a prompt:
+  ``mcp.prompt(): a prompt takes no `output` schema — its text is a prompt, not data (ADR-0067)``
 - a field of a prompt's `input` that is not a string:
   `mcp.prompt("<name>"): the input field "<key>" is not a string schema, and a prompt's arguments are strings (MCP's prompts/get)`
 
@@ -192,8 +225,10 @@ argument that is not a string: `mcp.prompt: the argument "<key>" is <type>, and 
 - [Give an Agent MCP tools](give-an-agent-mcp-tools.md): the `mcp` block, and the tools that an Agent calls itself.
 - [Gates](../concepts/gates.md) and [Answer a Gate](answer-a-gate.md): the approval.
 - [The Menu](../concepts/the-menu.md): how a pick waits for its answer.
+- [Read with a Query](read-with-a-query.md): more than one call that reads, and the logic between them.
 - Reference: [`mcp`](../reference/authoring-surface/mcp.md),
-  [`McpOptions`](../reference/authoring-surface/type-mcpoptions.md),
+  [`McpCallOptions`](../reference/authoring-surface/type-mcpcalloptions.md),
+  [`McpReadOptions`](../reference/authoring-surface/type-mcpreadoptions.md),
   [`McpCallOutput`](../reference/authoring-surface/type-mcpcalloutput.md),
   [`McpReadOutput`](../reference/authoring-surface/type-mcpreadoutput.md),
   [`fromPick`](../reference/authoring-surface/frompick.md) and [`answer`](../reference/authoring-surface/answer.md).

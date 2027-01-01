@@ -23,7 +23,11 @@ import { jr2Setup } from "../../src/authoring/setup.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { workspace } from "../../src/authoring/workspace.ts";
 import { pool, source } from "../../src/authoring/pool.ts";
-import { fromPromise } from "xstate";
+import { fromPromise, type AnyStateMachine } from "xstate";
+import { z } from "zod";
+import { mcp } from "../../src/effects/mcp-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { placementWalkOf } from "../../src/assembly/assembly-checks.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import {
   refuseEffectSecrets,
@@ -384,6 +388,22 @@ const credentialed = (name: string, secrets: string[]): CarriedEffect =>
     argv: ["terraform", "apply"],
     timeoutMs: 60_000,
     secrets,
+    commit: true,
+  }) as CarriedEffect;
+/** A command that a Command pod runs with no secret, or with what `of` adds (ADR-0067, ADR-0068). */
+const inAPod = (
+  name: string,
+  of: Partial<Pick<Extract<CarriedEffect, { kind: "command" }>, "pin" | "commit" | "files" | "worktree" | "secrets">>,
+): CarriedEffect =>
+  ({
+    name,
+    path: [],
+    route: [],
+    kind: "command",
+    placement: "sandbox",
+    argv: ["pnpm", "test"],
+    timeoutMs: 60_000,
+    ...of,
   }) as CarriedEffect;
 const pusher = (name: string, extra: Partial<Extract<CarriedEffect, { kind: "push" }>> = {}): CarriedEffect =>
   ({
@@ -440,8 +460,28 @@ test("jr2 up refuses a push and a credentialed command in a Workspace with no Re
     );
     assert.throws(
       () => check(config, slotless([credentialed("deploy", ["aws"])])),
-      /command "deploy" runs in Workspace of workflow "ticket", which has no Repo Slot: a command with an Effect secret runs against one commit .*name no secret in its env, and it runs in \/work/,
+      /command "deploy" runs in Workspace of workflow "ticket", which has no Repo Slot: a command with an Effect secret runs against one commit .*write `worktree: false`.*in `files`/,
     );
+    // A `pin` chooses a commit, with a secret or with none: only a Repo Slot can fix it.
+    for (const secrets of [undefined, ["aws"]]) {
+      assert.throws(
+        () =>
+          check(
+            config,
+            slotless([inAPod("tests", { pin: true, commit: true, files: ["x"], ...(secrets ? { secrets } : {}) })]),
+          ),
+        /command "tests" runs in Workspace of workflow "ticket", which has no Repo Slot: a command with `pin: true` runs against one commit of a Repo Slot, and there is none — declare one: repos: \{ app: "<url>" \}/,
+      );
+    }
+    // The two forms that run against no commit (ADR-0067), and `files` with no secret.
+    for (const of of [
+      { secrets: ["aws"], worktree: false as const },
+      { secrets: ["aws"], files: ["config.json"] },
+      { files: ["report.json"] },
+      { files: ["note.txt"], worktree: false as const },
+    ]) {
+      assert.doesNotThrow(() => check(config, slotless([inAPod("deploy", of)])), JSON.stringify(of));
+    }
   }
   assert.doesNotThrow(() => refuseEffectSecrets(config, slotless([fileBodyHttp("report", ["files"])])));
   // An Open map has no binding `jr2 up` can read either, and it is not "no slot": nothing is refused.
@@ -476,6 +516,37 @@ test("a secret a credentialed command or a file-body http names is an Effect sec
   assert.deepEqual(plan.values, { aws: VALUE, files: VALUE });
   assert.deepEqual(plan.targets, [{ scheme: "https", host: "files.example.com", port: 443, secrets: ["files"] }]);
   assert.deepEqual(plan.effects, ["ticket/deploy", "ticket/report"]);
+});
+
+test("the line of a Workspace states each Command pod with no secret and what it runs (ADR-0068)", () => {
+  const lineOf = (effects: CarriedEffect[], effector?: { image: string }) => {
+    const pod = ws({
+      effects,
+      bindings: { app: "https://github.com/ourorg/app.git" },
+      ...(effector ? { effector } : {}),
+    });
+    const placed = walk({ effects: effects.map((effect) => ({ workflow: "ticket", effect })), workspaces: [pod] });
+    return secretPlacementsOf({ secrets: [{ name: "aws", value: VALUE }] }, placed);
+  };
+  const plain = lineOf([inAPod("tests", { pin: true }), inAPod("scan", { files: ["report.json"] })]);
+  assert.equal(
+    plain.report.at(-1),
+    'Workspace of workflow "ticket": the Workspace\'s Effector holds no Effect secret; a Command pod with no secret ' +
+      "runs each command with only pin or files, on the Sandbox Image",
+  );
+  assert.deepEqual([plain.sandbox[0]!.commands, plain.sandbox[0]!.plainCommands], [false, true]);
+  assert.deepEqual(plain.sandbox[0]!.secrets, []);
+  const both = lineOf([credentialed("deploy", ["aws"]), inAPod("tests", { pin: true })], { image: "reg.example/t:1" });
+  assert.equal(
+    both.report.at(-1),
+    'Workspace of workflow "ticket": the Workspace\'s Effector holds aws; a Command pod runs each credentialed ' +
+      "command, on reg.example/t:1; a Command pod with no secret runs each command with only pin or files, on " +
+      "reg.example/t:1",
+  );
+  assert.deepEqual([both.sandbox[0]!.commands, both.sandbox[0]!.plainCommands], [true, true]);
+  // A command with a secret and a `pin` or `files` is a credentialed one.
+  const one = lineOf([inAPod("deploy", { secrets: ["aws"], pin: true, files: ["config.json"] })]);
+  assert.doesNotMatch(one.report.at(-1)!, /with no secret/);
 });
 
 test("a Sandbox kind's secret missing from the list, or shorter than 8 characters, is refused as an http one is", () => {
@@ -1100,4 +1171,46 @@ test("the Workspace's Effector holds a header secret in any form, toward any por
     plan.secrets.map((s) => s.name),
     ["user", "pass", "aws"],
   );
+});
+
+test("each call of a Query is placed in the Instance Effector as the same Effect in a state is, also in a Workspace (ADR-0068, ADR-0090)", () => {
+  const ci = query(async () => 1, {
+    output: z.number(),
+    uses: {
+      runs: http({
+        method: "GET",
+        url: "https://api.example.com/runs",
+        auth: bearer(secret("gh")),
+        idempotent: true,
+        timeout: "45s",
+      }),
+      find: mcp.call("tickets", "find", { reads: true }),
+    },
+  });
+  const body = jr2Setup({ actors: { ci } }).createMachine({ id: "m", on: { "workspace.lost": {} } } as never);
+  const machine = workspace(body as never, {}) as unknown as AnyStateMachine;
+  const out = secretPlacementsOf(
+    {
+      secrets: [
+        { name: "gh", value: VALUE },
+        { name: "tickets-token", value: VALUE },
+      ],
+      mcp: { tickets: { url: "https://mcp.example.com/tickets", secret: "tickets-token", timeout: "10s" } },
+    },
+    placementWalkOf([{ name: "w", machine }]),
+  );
+  assert.deepEqual(
+    out.instance?.secrets.map((s) => s.name),
+    ["gh", "tickets-token"],
+  );
+  assert.deepEqual(out.instance?.targets, [
+    { scheme: "https", host: "api.example.com", port: 443, secrets: ["gh"] },
+    { scheme: "https", host: "mcp.example.com", port: 443, secrets: ["tickets-token"] },
+  ]);
+  assert.deepEqual(Object.keys(out.instance!.mcp), ["tickets"]);
+  assert.equal(out.instance?.longestTimeoutMs, 45_000);
+  assert.deepEqual(out.instance?.effects, ["w/ci.runs", "w/ci.find"]);
+  assert.ok(out.report.includes("secret gh: an Effect secret in the Instance Effector (w/ci.runs)"));
+  assert.deepEqual(out.sandbox, []);
+  assert.deepEqual(out.warnings, []);
 });

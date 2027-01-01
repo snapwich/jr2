@@ -1,0 +1,447 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: functions.jr2.dev
+spec:
+  group: jr2.dev
+  names:
+    kind: Function
+    listKind: FunctionList
+    plural: functions
+    shortNames:
+    - jfn
+    singular: function
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.take.workspace.name
+      name: Workspace
+      type: string
+    - jsonPath: .spec.take.unit.kind
+      name: Unit
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Function is a Function object: the Orchestrator's ask for the pod of a function, a script pod or a query
+          pod (ADR-0001, ADR-0090). The operator makes one pod for it, one time. The Orchestrator deletes the
+          object, and the pod goes with it. The Workspace object owns the object of a script pod that it took.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              FunctionSpec is what the Orchestrator asks for: one script pod or one query pod (ADR-0001, ADR-0090).
+              It names no image, no Secret, no volume, no RuntimeClass and no node: this spec has no field for
+              them, and the operator reads them from the converged ConfigMap.
+
+              A Function object is in one of these forms:
+
+                - a query pod: `kind: query` with `query`;
+                - a ready script pod of the pool: `kind: script` with `selection`, and later also `take`;
+                - a script pod that is made for its unit (the pool had none, or its size is 0): `kind: script`
+                  with `take` from the start.
+
+              The one change that the API server accepts is the take: `take` comes one time, whole, and each later
+              change or removal of it is refused. Each other field is fixed at create. So a pod that served one unit
+              never serves another one, also after a restart of the Orchestrator.
+            properties:
+              kind:
+                description: Kind is `script` or `query`.
+                enum:
+                - script
+                - query
+                type: string
+                x-kubernetes-validations:
+                - message: kind is immutable
+                  rule: self == oldSelf
+              orchestratorKey:
+                description: |-
+                  OrchestratorKey is the Orchestrator's public key for this one pod (ADR-0058): the base64 of a raw
+                  32-byte Ed25519 public key. The operator gives it to the pod in its env, and the pod answers no
+                  dialer that does not prove it.
+                pattern: ^[A-Za-z0-9+/]{43}=$
+                type: string
+                x-kubernetes-validations:
+                - message: orchestratorKey is immutable
+                  rule: self == oldSelf
+              query:
+                description: Query is what a query pod needs beside the fields of
+                  each Function object.
+                properties:
+                  assembly:
+                    description: |-
+                      Assembly is the hash of the Assembly that the run holds (ADR-0069): 12 hex digits. The operator reads
+                      the image of the pod from the ConfigMap `jr2-converged-<assembly>`.
+                    pattern: ^[0-9a-f]{12}$
+                    type: string
+                  deadlineSeconds:
+                    description: |-
+                      DeadlineSeconds becomes the pod's `activeDeadlineSeconds`: the timeout of the Query and a margin
+                      (ADR-0001). So the pod ends also when no Orchestrator lives to delete this object.
+                    format: int64
+                    maximum: 31536000
+                    minimum: 1
+                    type: integer
+                required:
+                - assembly
+                - deadlineSeconds
+                type: object
+                x-kubernetes-validations:
+                - message: query is immutable
+                  rule: self == oldSelf
+              selection:
+                description: |-
+                  Selection is the selection of a ready script pod: where it lands, for no Workspace yet (ADR-0052).
+                  A script pod with a `take` and no `selection` has the selection of its Workspace.
+                properties:
+                  assembly:
+                    description: 'Assembly is the hash of the Assembly whose converged
+                      ConfigMap holds the selection: 12 hex digits.'
+                    pattern: ^[0-9a-f]{12}$
+                    type: string
+                  nodeClass:
+                    description: |-
+                      NodeClass is the name of the selection: the Node class that `sandbox.nodeClasses` maps. Absent, it
+                      is the Instance's own selection, which has no name.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[^\x00-\x1f\x7f]+$
+                    type: string
+                required:
+                - assembly
+                type: object
+                x-kubernetes-validations:
+                - message: selection is immutable
+                  rule: self == oldSelf
+              take:
+                description: |-
+                  Take is the unit that the script pod serves (ADR-0001). The Orchestrator writes it before it sends
+                  anything to the pod.
+                properties:
+                  unit:
+                    description: Unit is the part of the Workspace that the pod serves.
+                    properties:
+                      effect:
+                        description: 'Effect is the id of the Effect of the pinned
+                          Script: the id of its row in the run''s ledger (ADR-0067).'
+                        pattern: ^[A-Za-z0-9._-]{1,128}$
+                        type: string
+                      kind:
+                        description: Kind is `unpinned` or `pinned`.
+                        enum:
+                        - unpinned
+                        - pinned
+                        type: string
+                    required:
+                    - kind
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a pinned unit names its `effect`, and the unpinned
+                        unit names none
+                      rule: (self.kind == 'pinned') == has(self.effect)
+                  workspace:
+                    description: Workspace is the Workspace object that the unit is
+                      of, in this object's own namespace.
+                    properties:
+                      name:
+                        description: Name is the name of the Workspace object.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      uid:
+                        description: UID is the UID of the Workspace object.
+                        pattern: ^[A-Za-z0-9-]{1,64}$
+                        type: string
+                    required:
+                    - name
+                    - uid
+                    type: object
+                required:
+                - unit
+                - workspace
+                type: object
+                x-kubernetes-validations:
+                - message: take is immutable
+                  rule: self == oldSelf
+              value:
+                description: |-
+                  Value is the random value that the pod gives first on each connection, by which the Orchestrator
+                  knows the pod (ADR-0058): 256 random bits as 64 lowercase hex digits, so that the Orchestrator reads
+                  a fixed length. The operator gives it to the pod in its env. It is no secret from the function.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+                x-kubernetes-validations:
+                - message: value is immutable
+                  rule: self == oldSelf
+            required:
+            - kind
+            - orchestratorKey
+            - value
+            type: object
+            x-kubernetes-validations:
+            - message: a query pod has `query` alone; a script pod has `selection`,
+                `take` or both, and no `query`
+              rule: 'self.kind == ''query'' ? has(self.query) && !has(self.selection)
+                && !has(self.take) : !has(self.query) && (has(self.selection) || has(self.take))'
+            - message: query is immutable
+              rule: has(self.query) == has(oldSelf.query)
+            - message: selection is immutable
+              rule: has(self.selection) == has(oldSelf.selection)
+            - message: take cannot be removed
+              rule: '!has(oldSelf.take) || has(self.take)'
+          status:
+            description: |-
+              FunctionStatus is what the operator writes for the Orchestrator (ADR-0063). The Orchestrator's Role has
+              no right on it.
+            properties:
+              accepted:
+                description: |-
+                  Accepted is the UID of the Workspace object whose `take` the operator accepted. The operator writes it when the
+                  live pod has the selection of that Workspace, and the live node each Level that its Sandbox needs (ADR-0052). It
+                  is empty for a ready pod and for a query pod. The Orchestrator sends nothing to a script pod before it reads here
+                  the UID that is in `spec.take`. A take that the operator does not accept ends the pod: the phase is Refused.
+                pattern: ^[A-Za-z0-9-]{1,64}$
+                type: string
+              levels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Levels are the Levels of the Proofs of the pod's node (ADR-0089), for the RuntimeClass of the pod:
+                  the word of the Requirement, such as `kernel`, and its Level, such as `own`. The Orchestrator takes a
+                  ready script pod only when it has each Level that the Sandbox of the Workspace needs (ADR-0052), and it dials
+                  a query pod only when `query` is `full`.
+                  Empty until the pod has a node.
+                maxProperties: 16
+                type: object
+              lost:
+                description: Lost is the verdict, when the phase is Lost. Its `pod`
+                  is the kind of the function, `script` or `query`.
+                properties:
+                  at:
+                    description: At is when the operator judged it.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      Message holds the words that go with Reason: the pod's own status.message, the message of the
+                      kubelet's Evicted Event of the pod, or the operator's words.
+                    type: string
+                  name:
+                    description: Name is the pod's name.
+                    type: string
+                  pod:
+                    description: 'Pod is `custodian` or `sandbox`: which pod of the
+                      pair is lost.'
+                    type: string
+                  reason:
+                    description: |-
+                      Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`. When the pod has no reason of
+                      its own, it is the reason of the kubelet's Evicted Event of the pod (found by the pod's UID),
+                      or `PodFailed` or `PodSucceeded` when no such Event came in 10 seconds after the pod's last
+                      container ended. Else it is one of `PodDeleted`, `PodReplaced`, `PodTerminating`,
+                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                    type: string
+                  uid:
+                    description: UID is the pod's recorded UID.
+                    type: string
+                required:
+                - at
+                - name
+                - pod
+                - reason
+                type: object
+              message:
+                description: Message says what the pod waits on, why the object is
+                  refused, or how the pod ended.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec that
+                  the operator last read.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the operator's one word for the pod.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                - Lost
+                - Refused
+                type: string
+              pod:
+                description: |-
+                  Pod is the pod of the function: its name, its UID, its IP address, the scheduler's words and each
+                  container's last end. The Orchestrator takes an IP address from here, and never a port or a name
+                  (ADR-0058). A Pod with a name and no UID is the operator's intent: it is written before the
+                  create, so the pod is made one time.
+                properties:
+                  containers:
+                    description: Containers is each container of the pod, init containers
+                      first.
+                    items:
+                      description: ContainerState is the copy of one container's status
+                        (ADR-0063).
+                      properties:
+                        init:
+                          description: Init is true for an init container.
+                          type: boolean
+                        lastEnd:
+                          description: |-
+                            LastEnd is how the container last ended: its current end when it is ended, else its end
+                            before the last restart.
+                          properties:
+                            exitCode:
+                              description: ExitCode is the exit code of the container's
+                                process.
+                              format: int32
+                              type: integer
+                            finishedAt:
+                              description: FinishedAt is when the container ended.
+                              format: date-time
+                              type: string
+                            message:
+                              description: |-
+                                Message is the termination message: with `FallbackToLogsOnError`, the last log lines of a
+                                container that failed (ADR-0063). It is bounded to 4096 bytes.
+                              type: string
+                            reason:
+                              description: 'Reason is the kubelet''s reason: `OOMKilled`,
+                                `Error`, `Completed`.'
+                              type: string
+                          required:
+                          - exitCode
+                          type: object
+                        name:
+                          description: Name is the container's name in the pod (ADR-0005).
+                          type: string
+                        ready:
+                          description: Ready is the container's readiness.
+                          type: boolean
+                        restarts:
+                          description: |-
+                            Restarts is the container's restart count. A restart of `harness` ends the Turns that wait
+                            on it (ADR-0021).
+                          format: int32
+                          type: integer
+                        waiting:
+                          description: Waiting is why the container does not run,
+                            when it does not.
+                          properties:
+                            message:
+                              description: Message is the kubelet's message, bounded
+                                to 4096 bytes.
+                              type: string
+                            reason:
+                              description: 'Reason is the kubelet''s reason: `ImagePullBackOff`,
+                                `CrashLoopBackOff`, ...'
+                              type: string
+                          type: object
+                      required:
+                      - name
+                      - ready
+                      - restarts
+                      type: object
+                    maxItems: 16
+                    type: array
+                  ip:
+                    description: IP is the pod's address.
+                    type: string
+                  name:
+                    description: Name is the pod's name.
+                    type: string
+                  node:
+                    description: Node is the pod's `spec.nodeName`.
+                    type: string
+                  ready:
+                    description: Ready is the pod's Ready condition.
+                    type: boolean
+                  readyToStartContainers:
+                    description: |-
+                      ReadyToStartContainers is the pod's PodReadyToStartContainers condition: False while the
+                      kubelet waits on a volume or the runtime fails to make the pod's sandbox (ADR-0063).
+                    properties:
+                      message:
+                        description: |-
+                          Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                          waits (ADR-0052, ADR-0064).
+                        type: string
+                      reason:
+                        description: Reason is the condition's reason.
+                        type: string
+                      status:
+                        description: Status is True, False or Unknown.
+                        type: string
+                    required:
+                    - status
+                    type: object
+                  scheduled:
+                    description: Scheduled is the pod's PodScheduled condition.
+                    properties:
+                      message:
+                        description: |-
+                          Message is the condition's message: for PodScheduled, the scheduler's words for a pod that
+                          waits (ADR-0052, ADR-0064).
+                        type: string
+                      reason:
+                        description: Reason is the condition's reason.
+                        type: string
+                      status:
+                        description: Status is True, False or Unknown.
+                        type: string
+                    required:
+                    - status
+                    type: object
+                  uid:
+                    description: |-
+                      UID is the pod's UID, recorded when the operator first saw it (ADR-0021). The Orchestrator
+                      attaches only a pair whose status holds both UIDs.
+                    type: string
+                required:
+                - name
+                - ready
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'the name of a Function object is a DNS label of at most 63 characters
+            that ends with - and 32 random hex digits: the Orchestrator''s key of
+            the pod is made from the name, and no name is used two times'
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?-[0-9a-f]{32}$')
+            && self.metadata.name.size() <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

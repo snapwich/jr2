@@ -7,6 +7,6 @@
   "state": "settled",
   "output": {
     "outcome": "refused",
-    "reason": "path segment 1 is \"..\", which a path may not hold; nothing was sent"
+    "reason": "path segment 1 is \"../../admin\": a segment is not empty and has no part . or .. between / or \\; nothing was sent"
   }
 }

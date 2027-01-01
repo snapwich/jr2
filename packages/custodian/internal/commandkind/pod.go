@@ -1,4 +1,5 @@
-// Package commandkind runs a credentialed `command` (ADR-0067): a command whose env names a secret.
+// Package commandkind runs a `command` in a Command pod (ADR-0067): one that names a secret, pins a commit or names
+// files. It also runs the programs and the file calls of a pinned Script in one (script.go, ADR-0090).
 // It is a kind of the Effector of a Sandbox's Custodian: it runs in a Command pod (ADR-0068), and
 // the Effector drives it. The Effector mounts nothing of the Sandbox or of the pod:
 // it talks to the guest agent of each, on the connection that each one opened to the Effector's
@@ -8,9 +9,14 @@
 //  1. The start names the Command object's random value (`command.value`). The Effector expects that
 //     value on its listener while the command lives, and takes the one connection that gives it as
 //     the Command pod: neither the Sandbox nor another Command pod has the value. It waits for that
-//     connection within the command's own timeout. At most MaxPods commands wait for or hold a pod
-//     at one time; one more could not start.
-//  2. The commit (the pin, read from the Sandbox's guest agent when the start came) comes from the
+//     connection within the command's own timeout. The Effector does not bound how many wait: the operator bounds the
+//     Command pods of a Workspace that live at one time, and a Command object above that bound waits (ADR-0001).
+//     A Command pod takes one start: the Effector keeps each value that it used, and it makes a mark
+//     in the pod before anything else there, which a restarted Effector finds. A second start
+//     settles `unknown` and runs nothing, because the first one's command may have acted.
+//  2. A command with no clone (`worktree: false`, or `files` with no `pin`) starts in an empty folder,
+//     and this step is not for it. For a command with one, the commit (the pin, read from the
+//     Sandbox's guest agent when the start came) comes from the
 //     Repo cache first, and the Effector carries only what the cache does not hold (ADR-0068,
 //     ADR-0051). The pod's guest agent clones the Repo as a Sandbox's attach does: its own https
 //     url, the blob filter, no checkout (clone). The pod is behind the Fence of its Sandbox, so the
@@ -41,21 +47,25 @@
 //     of a missing object, as a Sandbox's checkout does. A commit's id is the hash of its content,
 //     so a Sandbox that bundles another commit, or other objects, cannot put another tree under the
 //     pin, and neither can a cache. No LFS filter is configured, so each Git LFS file is its pointer (ADR-0053).
-//  3. The command is spawned in the pod, in the checkout, with PATH (the pod's own), HOME and TMPDIR
-//     (folders of the pod that are not the checkout), and each variable the author named as a
+//  3. The files are written into a folder of their own beside the checkout (files.go), after each
+//     git of the pod has ended: no program starts there between the first file and the command.
+//  4. The command is spawned in the pod, in the checkout or in the empty folder, with PATH (the pod's
+//     own), HOME and TMPDIR (folders of the pod that are neither the checkout nor the folder of the
+//     files), each plain variable, and each variable of `secrets` as a
 //     `secret_env` (guest.proto): the pod's guest agent reads each value from its own secret file. The Effector
-//     sends the names, never a value. The output is scrubbed as it streams, and only a bounded tail
-//     is kept. At the timeout the process group gets SIGKILL; at a stop (ADR-0067) SIGTERM, then
+//     sends the names, never a value. Each stream of the output is scrubbed as it comes, and only its bounded
+//     tail is kept. At the timeout the process group gets SIGKILL; at a stop (ADR-0067) SIGTERM, then
 //     SIGKILL after StopGrace. The spawn has AT_END_KILL: when the pod's connection ends, its guest agent
 //     kills the command, and the Effect settles `unknown` (the command ran, and was cut).
 //
-// It never spawns a command in the Sandbox: a command that names no secret is the Harness's, in the
-// Sandbox (ADR-0067), and the wire refuses it here.
+// It never spawns a command in the Sandbox: a command with no secret, no `pin` and no `files` is the
+// Harness's, in the Sandbox (ADR-0067), and the wire refuses it here.
 package commandkind
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -78,27 +88,57 @@ import (
 // DefaultMaxBundle is the bound on the bytes of a commit's bundle: the bound of a Handoff (ADR-0080).
 const DefaultMaxBundle = 1 << 30
 
-// DefaultMaxPods is how many credentialed commands of one Effector may wait for or hold a Command
-// pod at one time. A Workspace's Machine invokes its Effects one state at a time, so a few are many.
-const DefaultMaxPods = 8
-
 // KillWait is how long the Effector waits for a command's exit after its SIGKILL.
 var KillWait = 10 * time.Second
 
 // PodRoot is the work folder of a Command pod, which the operator gives it writable: the checkout,
-// HOME, TMPDIR and the bundle's folder are in it.
+// the files, HOME, TMPDIR and the bundle's folder are in it.
 const PodRoot = "/work"
+
+// ScriptClone is the clone of a pinned Script in its Command pod: `$.cwd` there.
+const ScriptClone = PodRoot + "/" + checkoutDir
 
 // maxGitAnswer bounds the stdout of each git whose answer the Effector reads.
 const maxGitAnswer = 4096
 
+// The names in the pod's work folder where a command starts: its checkout, or an empty folder when it has no clone.
+const (
+	checkoutDir = "checkout"
+	emptyDir    = "empty"
+)
+
+// The names there of HOME and of TMPDIR.
+const (
+	homeDir = "home"
+	tmpDir  = "tmp"
+)
+
+// startedMark is the file in the pod's work folder that says that the pod took its one start.
+const startedMark = "started"
+
+// secondStart is the reason of a second start in one Command pod. What the first one ran may have acted, so it does
+// not say that nothing ran.
+const secondStart = "the Command pod had a start already, and it takes one: what that start ran may have acted, and " +
+	"nothing ran again (ADR-0068)"
+
+// errSecondStart is the error of a pod that had its start already.
+var errSecondStart = errors.New(secondStart)
+
 // commandRef is the one ref of the bundle.
 const commandRef = "refs/heads/command"
 
-// errTimedOut is the cause of a command whose timeout passed.
-var errTimedOut = errors.New("the command's timeout passed")
+// timedOut is the cause of a context whose timeout passed: of what it is, and what had not come yet.
+type timedOut struct{ what, before string }
 
-// PodRunner runs the credentialed commands of the Effector of a Sandbox's Custodian.
+func (t *timedOut) Error() string { return t.what + "'s timeout passed" }
+
+// errTimedOut is the cause of a command whose timeout passed.
+var errTimedOut = &timedOut{what: theCommand, before: "the command started"}
+
+// theCommand is a command in the words of an outcome.
+const theCommand = "the command"
+
+// PodRunner runs the commands in Command pods of the Effector of a Sandbox's Custodian.
 type PodRunner struct {
 	// Guests is the Effector's listener for guest agents: the Command pods connect there.
 	Guests *guestwire.Listener
@@ -107,31 +147,37 @@ type PodRunner struct {
 	// SandboxRoot is the Sandbox's work root ("" is /work), PodRoot the Command pod's work folder
 	// ("" is PodRoot). Only tests, whose guest agents run on the test's host, set them.
 	SandboxRoot, PodRoot string
+	// Tmp is the temporary folder of a Command pod's image ("" is /tmp), where a pinned Script can read and write files
+	// beside its clone and TMPDIR. Only tests set it.
+	Tmp string
 	// Secrets are the secrets this Effector holds: a command may name only these. The Effector
 	// sends none of them; it holds them to scrub the output (ADR-0068).
 	Secrets  map[string]string
 	Scrubber *scrub.Scrubber
 	// MaxBundle is the bound on a bundle's bytes; 0 is DefaultMaxBundle.
 	MaxBundle int64
-	// MaxPods is the most commands that wait for or hold a pod; 0 is DefaultMaxPods.
-	MaxPods int
+	// MaxFiles is the bound on the bytes of all files of one command; 0 is wire.MaxCommandFilesBytes.
+	MaxFiles int64
 	// CloneURL gives the url that the Command pod clones for the Repo's url; nil is the Repo's own
 	// https url. Only tests, whose guest agents run on the test's host, set it.
 	CloneURL func(repoURL string) (string, error)
 
-	mu   sync.Mutex
-	pods int
+	mu sync.Mutex
+	// used are the values that a command or a Script had, by their sha256: each one names a pod that had its start.
+	used map[[sha256.Size]byte]bool
 }
 
 // Missing names what makes the start a defect of jr2 or config: a secret this Effector does not
 // hold, or no Command object's value.
 func (r *PodRunner) Missing(req *wire.StartRequest) string {
 	if req.Command.Value == "" {
-		return "none, and no Command object's value (command.value): a credentialed command runs in a Command pod (ADR-0068)"
+		return "none, and no Command object's value (command.value): the command runs in a Command pod (ADR-0068)"
 	}
-	if _, err := proxy.RepoHTTPSURL(req.Command.URL); err != nil {
-		return "none, and no Repo url that the cache takes (command.url): the Command pod clones the Repo from the " +
-			"cache (ADR-0068): " + err.Error()
+	if clone := req.Command.Clone; clone != nil {
+		if _, err := proxy.RepoHTTPSURL(clone.URL); err != nil {
+			return "none, and no Repo url that the cache takes (command.clone.url): the Command pod clones the Repo from " +
+				"the cache (ADR-0068): " + err.Error()
+		}
 	}
 	for _, name := range req.Secrets() {
 		if _, ok := r.Secrets[name]; !ok {
@@ -142,13 +188,16 @@ func (r *PodRunner) Missing(req *wire.StartRequest) string {
 }
 
 // Pin reads the tip of the cut's branch from the Sandbox's guest agent, when the start names no
-// commit; "" when it could not be read (the run then says why).
+// commit; "" when it could not be read (the run then says why), or when the command has no clone.
 func (r *PodRunner) Pin(req *wire.StartRequest) string {
-	if req.Command.Pin == "" {
-		req.Command.Pin, _ = pushkind.ReadPin(context.Background(), r.Sandbox, r.SandboxRoot, req.Command.Repo,
-			req.Command.Branch)
+	clone := req.Command.Clone
+	if clone == nil {
+		return ""
 	}
-	return req.Command.Pin
+	if clone.Pin == "" {
+		clone.Pin, _ = pushkind.ReadPin(context.Background(), r.Sandbox, r.SandboxRoot, clone.Repo, clone.Branch)
+	}
+	return clone.Pin
 }
 
 // Run runs the command in its Command pod, and answers the outcome scrubbed.
@@ -158,15 +207,15 @@ func (r *PodRunner) Run(ctx context.Context, req *wire.StartRequest) wire.Output
 	defer cancel()
 	out := r.run(ctx, run, req.Command)
 	out.Reason = r.Scrubber.String(out.Reason)
-	if out.Command != nil {
-		out.Command.Tail = r.Scrubber.String(out.Command.Tail)
+	if c := out.Command; c != nil {
+		c.Stdout, c.Stderr = new(r.Scrubber.String(*c.Stdout)), new(r.Scrubber.String(*c.Stderr))
 	}
 	return out
 }
 
 // couldNotStart is the outcome of a command whose program did not start. A stop (ADR-0067) is
-// `unknown`, it did not run; the Effector's own end too; else it is `exited` 127 with the reason in
-// its tail, the Effector's form for a command that could not start (ADR-0067).
+// `unknown`, it did not run; the Effector's own end too; else it is `not-started` with the reason, the
+// Effector's word apart from any output (ADR-0068). That outcome says that nothing ran, so the reason does not.
 func couldNotStart(ctx context.Context, why string) wire.Output {
 	switch {
 	case errors.Is(context.Cause(ctx), wire.ErrStopped):
@@ -175,15 +224,14 @@ func couldNotStart(ctx context.Context, why string) wire.Output {
 		return wire.Output{Outcome: wire.OutcomeUnknown,
 			Reason: "the Effector stopped before the command started; it did not run"}
 	}
-	return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Code: new(127),
-		Tail: why + "; it did not run\n"}}
+	return wire.Output{Outcome: wire.OutcomeNotStarted, Reason: why}
 }
 
 // failure is the words of a step's error: a timeout says so, and a pod's or a Sandbox's own words
 // are bounded.
 func failure(run context.Context, step string, err error) string {
-	if errors.Is(context.Cause(run), errTimedOut) {
-		return step + ": the command's timeout passed before the command started"
+	if t := timeoutOf(run); t != nil {
+		return step + ": " + t.Error() + " before " + t.before
 	}
 	var big *guestwire.ErrTooLarge
 	if errors.As(err, &big) {
@@ -192,61 +240,104 @@ func failure(run context.Context, step string, err error) string {
 	return step + ": " + guestwire.Words(err.Error(), 300)
 }
 
-func (r *PodRunner) take() bool {
-	most := r.MaxPods
-	if most <= 0 {
-		most = DefaultMaxPods
-	}
+// timeoutOf is the timeout that ended run, or nil.
+func timeoutOf(run context.Context) *timedOut {
+	var t *timedOut
+	errors.As(context.Cause(run), &t)
+	return t
+}
+
+// firstUse says whether nothing had value before, and keeps it.
+func (r *PodRunner) firstUse(value string) bool {
+	d := sha256.Sum256([]byte(value))
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.pods >= most {
+	if r.used[d] {
 		return false
 	}
-	r.pods++
+	if r.used == nil {
+		r.used = map[[sha256.Size]byte]bool{}
+	}
+	r.used[d] = true
 	return true
 }
 
-func (r *PodRunner) give() {
-	r.mu.Lock()
-	r.pods--
-	r.mu.Unlock()
+// podRoot is the Command pod's work folder.
+func (r *PodRunner) podRoot() string {
+	if r.PodRoot == "" {
+		return PodRoot
+	}
+	return r.PodRoot
 }
 
-func or(s, def string) string {
-	if s == "" {
-		return def
+// reserve makes value good on the listener. release takes it back: a pod that dials after it is refused, and its live
+// connection is closed. The error is errSecondStart, or says in words for a person why the value is refused.
+func (r *PodRunner) reserve(value string) (release func(), err error) {
+	// A value that the listener expects already (the Sandbox's, or one in flight) is refused before anything is done:
+	// it names another pod.
+	if r.Guests.Expect(value) != nil {
+		return nil, errors.New("the value of the Command object is one that the Effector expects already: the " +
+			"Sandbox's, or that of another Command pod in flight")
 	}
-	return s
+	release = func() { r.Guests.Forget(value) }
+	if !r.firstUse(value) {
+		release()
+		return nil, errSecondStart
+	}
+	return release, nil
 }
 
-func (r *PodRunner) run(outer, run context.Context, spec *wire.CommandSpec) wire.Output {
-	if !r.take() {
-		return couldNotStart(outer, "too many credentialed commands of this Effector wait for or hold a Command pod")
+// enter waits for the Command pod that gives value, and takes its one start: it makes the mark before anything else
+// there. The error is as that of reserve.
+func (r *PodRunner) enter(run context.Context, value string) (*guestwire.Conn, error) {
+	pod, err := r.Guests.Peer(run, value)
+	if err != nil {
+		return nil, errors.New(failure(run, "the Command pod's guest agent did not connect to the Effector", err))
 	}
-	defer r.give()
-	if spec.Pin == "" {
-		return couldNotStart(outer, "the command has no commit: the Agent's branch "+spec.Branch+" could not be read")
+	if err := writeSmall(run, pod, r.podRoot(), startedMark, ""); err != nil {
+		if guestwire.Is(err, "EEXIST") {
+			return nil, errSecondStart
+		}
+		return nil, errors.New(failure(run, "the Command pod's work folder could not be written", err))
 	}
-	// The value is good on the listener only while this command lives: a pod that dials after it
-	// ended is refused, and its live connection is closed.
-	// A value that the listener expects already (the Sandbox's, or a command's in flight) is
-	// refused before anything is done: it names a pod that is not this command's.
-	if err := r.Guests.Expect(spec.Value); err != nil {
-		return couldNotStart(outer, "the command's value (command.value) is one that the Effector expects already: "+
-			"the Sandbox's, or another command's in flight")
-	}
-	defer r.Guests.Forget(spec.Value)
+	return pod, nil
+}
 
-	sandbox, err := r.Sandbox(run)
-	if err != nil {
-		return couldNotStart(outer, failure(run, "the Sandbox's guest agent is not connected", err))
+// notEntered is the outcome of a command that got no pod, for the error of reserve or enter.
+func notEntered(outer context.Context, err error) wire.Output {
+	if errors.Is(err, errSecondStart) {
+		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: secondStart}
 	}
-	dirty := r.dirty(run, sandbox, spec)
-	pod, err := r.Guests.Peer(run, spec.Value)
-	if err != nil {
-		return couldNotStart(outer, failure(run, "the Command pod's guest agent did not connect to the Effector", err))
+	return couldNotStart(outer, err.Error())
+}
+
+func (r *PodRunner) run(outer, run context.Context, spec *wire.CommandPodSpec) wire.Output {
+	if spec.Clone != nil && spec.Clone.Pin == "" {
+		return couldNotStart(outer, "the command has no commit: the Agent's branch "+spec.Clone.Branch+
+			" could not be read")
 	}
-	if why := r.checkout(run, sandbox, pod, spec); why != "" {
+	release, err := r.reserve(spec.Value)
+	if err != nil {
+		return notEntered(outer, err)
+	}
+	defer release()
+
+	var sandbox *guestwire.Conn
+	if spec.Clone != nil || slices.ContainsFunc(spec.Files, func(f wire.CommandFile) bool { return f.From != nil }) {
+		if sandbox, err = r.Sandbox(run); err != nil {
+			return couldNotStart(outer, failure(run, "the Sandbox's guest agent is not connected", err))
+		}
+	}
+	var dirty *bool
+	if spec.Clone != nil {
+		dirty = new(r.dirty(run, sandbox, spec.Clone))
+	}
+	pod, err := r.enter(run, spec.Value)
+	if err != nil {
+		return notEntered(outer, err)
+	}
+	files, why := r.fill(run, sandbox, pod, spec)
+	if why != "" {
 		if pod.IsDone() && run.Err() == nil {
 			why = "the Command pod's connection ended before the command started (" + why + ")"
 		}
@@ -254,9 +345,35 @@ func (r *PodRunner) run(outer, run context.Context, spec *wire.CommandSpec) wire
 	}
 	out := r.execute(outer, run, pod, spec)
 	if out.Command != nil {
-		out.Command.Dirty = dirty
+		out.Command.Dirty, out.Command.Files = dirty, files
 	}
 	return out
+}
+
+// fill makes what the pod holds: the folders, the checkout of the command's commit when it has one, and then its
+// files. It gives the sha256 of each file that it carried, and "" or the words of why the command could not start.
+func (r *PodRunner) fill(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandPodSpec) (
+	[]wire.CarriedFile, string) {
+	podRoot := r.podRoot()
+	for _, dir := range []string{homeDir, tmpDir, startDir(spec)} {
+		if err := pod.Mkdir(run, podRoot, dir); err != nil {
+			return nil, failure(run, "the Command pod's folders could not be made", err)
+		}
+	}
+	if spec.Clone != nil {
+		if why := r.checkout(run, sandbox, pod, spec.Clone); why != "" {
+			return nil, why
+		}
+	}
+	return r.writeFiles(run, sandbox, pod, spec)
+}
+
+// startDir is the folder that the command starts in, beneath the pod's work folder.
+func startDir(spec *wire.CommandPodSpec) string {
+	if spec.Clone != nil {
+		return checkoutDir
+	}
+	return emptyDir
 }
 
 // dirty says whether the Agent's Worktree held edits that were not committed: `git status` of the
@@ -267,7 +384,7 @@ func (r *PodRunner) run(outer, run context.Context, spec *wire.CommandSpec) wire
 // name, and the Agent's config can name a program for it (a process filter that never answers holds
 // the status). So the filters of the repository's config are each set empty first: what runs is git
 // alone, as the clean config of every other git of the Effector has it.
-func (r *PodRunner) dirty(run context.Context, sandbox *guestwire.Conn, spec *wire.CommandSpec) bool {
+func (r *PodRunner) dirty(run context.Context, sandbox *guestwire.Conn, spec *wire.CommandClone) bool {
 	ctx, cancel := context.WithTimeout(run, DirtyTimeout)
 	defer cancel()
 	tree := guestwire.In(r.SandboxRoot, spec.Repo.Worktree)
@@ -366,14 +483,12 @@ const commitRemote = "jr2-commit"
 // checkout clones the Repo from the cache into the pod, carries what the clone lacks of the pinned
 // commit from the Sandbox, and checks the commit out there. It gives "" or the words of why the
 // command could not start.
-func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec) string {
-	podRoot := or(r.PodRoot, PodRoot)
-	for _, dir := range []string{"in", "checkout", "home", "tmp"} {
-		if err := pod.Mkdir(run, podRoot, dir); err != nil {
-			return failure(run, "the Command pod's folders could not be made", err)
-		}
+func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandClone) string {
+	podRoot := r.podRoot()
+	if err := pod.Mkdir(run, podRoot, "in"); err != nil {
+		return failure(run, "the Command pod's folders could not be made", err)
 	}
-	clone := path.Join(podRoot, "checkout")
+	clone := path.Join(podRoot, checkoutDir)
 	if why := r.clone(run, pod, spec, podRoot, clone); why != "" {
 		return why
 	}
@@ -409,7 +524,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 // of the Effector. The pod's resolver and its Fence send it to the pair's `proxy`, and `proxy` to
 // the cache. It gives "" or the words of why the command could not start: git's last lines, which
 // hold the cache's reason.
-func (r *PodRunner) clone(run context.Context, pod *guestwire.Conn, spec *wire.CommandSpec, podRoot,
+func (r *PodRunner) clone(run context.Context, pod *guestwire.Conn, spec *wire.CommandClone, podRoot,
 	clone string) string {
 	cloneURL := r.CloneURL
 	if cloneURL == nil {
@@ -510,7 +625,7 @@ func tips(run context.Context, conn *guestwire.Conn, who, gitDir, pin string) ([
 // bundle's prerequisites: the clone's tips that the Sandbox holds, and the Sandbox's own remote tips
 // that the clone holds. Each list of tips is one pod's word, and the other pod says which of them
 // it holds, so a commit is common only by the word of both.
-func (r *PodRunner) common(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+func (r *PodRunner) common(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandClone,
 	cloneGit string) ([]string, string) {
 	sandboxGit := guestwire.In(r.SandboxRoot, spec.Repo.GitDir)
 	var both []string
@@ -544,7 +659,7 @@ func (r *PodRunner) common(run context.Context, sandbox, pod *guestwire.Conn, sp
 
 // carryMissing carries the commits of the pin that the pod's clone lacks from the Sandbox into the
 // clone, as refs/jr2/command. It gives "" or the words of why it could not.
-func (r *PodRunner) carryMissing(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+func (r *PodRunner) carryMissing(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandClone,
 	podRoot, clone string) string {
 	cloneGit := path.Join(clone, ".git")
 	prerequisites, why := r.common(run, sandbox, pod, spec, cloneGit)
@@ -638,7 +753,7 @@ func (r *PodRunner) carryMissing(run context.Context, sandbox, pod *guestwire.Co
 // that connection moves, at most until the command's timeout. The bytes count against the bound of
 // a Handoff. The Effector does not parse the pack: the pod's git checks it. It gives "" or the words
 // of why it could not.
-func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandClone,
 	podRoot string, prerequisites []string) string {
 	maxBundle := r.MaxBundle
 	if maxBundle <= 0 {
@@ -702,44 +817,66 @@ func bundleHeader(pin string, prerequisites []string) string {
 	return b.String()
 }
 
-// execute spawns the command in the pod's checkout and follows it to its outcome.
-func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spec *wire.CommandSpec) wire.Output {
-	podRoot := or(r.PodRoot, PodRoot)
-	secret := make(map[string]*guestpb.SecretRef, len(spec.Env))
-	for name, ref := range spec.Env {
-		if ref.Path {
-			secret[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_PathOf{PathOf: ref.Secret}}
-		} else {
-			secret[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_ValueOf{ValueOf: ref.Secret}}
-		}
+// execute runs the command in the pod to its outcome.
+func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spec *wire.CommandPodSpec) wire.Output {
+	// Each stream is scrubbed as it comes, across the parts' borders, BEFORE it is cut to its tail (ADR-0068).
+	out := newOutput(spec, r.Scrubber)
+	end := program(run, pod, theCommand, spawnOf(r.podRoot(), pod.Path(run), spec), out.write)
+	switch end.outcome {
+	case wire.OutcomeNotStarted:
+		return couldNotStart(outer, end.reason)
+	case wire.OutcomeUnknown:
+		return wire.Output{Outcome: end.outcome, Reason: end.reason}
 	}
-	spawn := guestwire.Spawn{
-		Argv: spec.Argv,
-		Env: map[string]string{"PATH": pod.Path(run), "HOME": path.Join(podRoot, "home"),
-			"TMPDIR": path.Join(podRoot, "tmp")},
-		SecretEnv: secret,
-		Cwd:       path.Join(podRoot, "checkout"),
+	return wire.Output{Outcome: end.outcome, Command: out.result(end.code, end.signal)}
+}
+
+// ending is how a program of a Command pod ended: a command, or a program of a pinned Script.
+type ending struct {
+	// outcome is exited, killed, timeout, not-started or unknown. The last two have a reason.
+	outcome string
+	code    *int
+	signal  string
+	reason  string
+}
+
+// program starts spawn in the pod and follows it to its end. It is the one way to start a program in a Command pod.
+// what names the program in a reason, and out gets each part of its output, as the stream of run
+// does (wire.WithOutput). When run ends, the process group ends.
+func program(run context.Context, pod *guestwire.Conn, what string, spawn guestwire.Spawn,
+	out func(stream guestpb.OutputStream, data []byte)) ending {
+	if run.Err() != nil || pod.IsDone() {
+		return ending{outcome: wire.OutcomeNotStarted, reason: failure(run, what+" did not start", guestwire.ErrClosed)}
 	}
-	// Scrubbed as it streams, across the parts' borders, BEFORE it is cut to its tail (ADR-0068).
-	tail := newTailBuffer(spec.Tail, r.Scrubber.Stream())
-	proc, err := pod.Start(run, spawn, func(_ guestpb.OutputStream, data []byte) { _, _ = tail.Write(data) })
+	stream := wire.OutputHook(run)
+	proc, err := pod.Start(run, spawn, func(from guestpb.OutputStream, data []byte) {
+		out(from, data)
+		stream(from == guestpb.OutputStream_OUTPUT_STREAM_STDERR, data)
+	})
 	if err != nil {
 		if errors.Is(err, guestwire.ErrClosed) || run.Err() != nil {
-			return couldNotStart(outer, failure(run, "the command did not start", err))
+			// The Spawn went and no answer came: the program can have run until its guest agent ended it.
+			why := "the Command pod did not say whether " + what + " started: " + guestwire.Words(err.Error(), 300)
+			if t := timeoutOf(run); t != nil {
+				why = t.Error() + " before the Command pod said whether " + what + " started"
+			}
+			return ending{outcome: wire.OutcomeUnknown, reason: why + "; it may have acted"}
 		}
 		// The guest agent's own words: a program not found, a secret file that is not there.
-		return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Code: new(127),
-			Tail: guestwire.Words(spec.Argv[0], 200) + ": " + guestwire.Words(err.Error(), 300) + "\n"}}
+		return ending{outcome: wire.OutcomeNotStarted,
+			reason: guestwire.Words(spawn.Argv[0], 200) + ": " + guestwire.Words(err.Error(), 300)}
 	}
-	defer proc.Close()
+	defer func() {
+		proc.Close()
+		// The group ends with its program, however it ended: nothing that it started runs on beside a later program.
+		proc.Signal(sigkill)
+	}()
 	select {
 	case <-proc.Done():
-		return ended(proc, tail, spec.Tail, "")
+		return ended(proc, what, "")
 	case <-run.Done():
 	}
-	cause := context.Cause(run)
-	switch {
-	case errors.Is(cause, wire.ErrStopped):
+	if errors.Is(context.Cause(run), wire.ErrStopped) {
 		// The stop route (ADR-0067): SIGTERM, then SIGKILL past the grace; the outcome is `exited`
 		// with the signal the stop sent last, and the code when the program caught SIGTERM.
 		sent := "SIGTERM"
@@ -749,19 +886,60 @@ func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spe
 		select {
 		case <-proc.Done():
 		case <-grace.C:
-			sent = "SIGKILL"
+			sent = sigkill
 			proc.Signal(sent)
 			waitExit(proc)
 		}
-		return ended(proc, tail, spec.Tail, sent)
-	case errors.Is(cause, errTimedOut):
-		proc.Signal("SIGKILL")
-		waitExit(proc)
-		return wire.Output{Outcome: wire.OutcomeTimeout, Command: &wire.CommandResult{Tail: tail.tail(spec.Tail)}}
+		return ended(proc, what, sent)
 	}
-	proc.Signal("SIGKILL")
+	proc.Signal(sigkill)
 	waitExit(proc)
-	return wire.Output{Outcome: wire.OutcomeUnknown, Reason: "the Effector stopped while the command ran"}
+	if timeoutOf(run) != nil {
+		return ending{outcome: wire.OutcomeTimeout}
+	}
+	if _, err := proc.Result(); err != nil {
+		// The connection ended, and run ended because of it.
+		return ended(proc, what, "")
+	}
+	return ending{outcome: wire.OutcomeUnknown, reason: "the Effector stopped while " + what + " ran"}
+}
+
+// sigkill is the signal that ends a process group for certain.
+const sigkill = "SIGKILL"
+
+// spawnOf is the command as the pod's guest agent starts it. Its env is what the author named, plus PATH (the pod's
+// own), HOME and TMPDIR, and a secret is a name (ADR-0068).
+func spawnOf(podRoot, pathEnv string, spec *wire.CommandPodSpec) guestwire.Spawn {
+	word := func(v wire.PlainOrFile) string {
+		if v.FileAt != "" {
+			return path.Join(podRoot, filesDir, v.FileAt)
+		}
+		return v.Plain
+	}
+	s := guestwire.Spawn{
+		Argv:      make([]string, 0, len(spec.Argv)),
+		Env:       make(map[string]string, len(spec.Env)+3),
+		SecretEnv: make(map[string]*guestpb.SecretRef, len(spec.Secrets)),
+		Cwd:       path.Join(podRoot, startDir(spec)),
+	}
+	for _, v := range spec.Argv {
+		s.Argv = append(s.Argv, word(v))
+	}
+	for name, v := range spec.Env {
+		s.Env[name] = word(v)
+	}
+	s.Env["PATH"], s.Env["HOME"], s.Env["TMPDIR"] = pathEnv, path.Join(podRoot, homeDir), path.Join(podRoot, tmpDir)
+	for name, ref := range spec.Secrets {
+		if ref.Path {
+			s.SecretEnv[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_PathOf{PathOf: ref.Secret}}
+		} else {
+			s.SecretEnv[name] = &guestpb.SecretRef{Give: &guestpb.SecretRef_ValueOf{ValueOf: ref.Secret}}
+		}
+	}
+	if spec.Stdin != nil {
+		s.Stdin = []byte(*spec.Stdin)
+	}
+	return s
 }
 
 // waitExit waits KillWait at most for the exit of a process that was sent SIGKILL.
@@ -774,11 +952,10 @@ func waitExit(proc *guestwire.Process) {
 	}
 }
 
-// ended is the outcome of a process whose exit came, or whose connection ended (stopped: the
+// ended is how a process ended whose exit came, or whose connection ended (stopped: the
 // signal a stop sent last, or ""). The pod's exit frame is its word: a code, or a signal.
-func ended(proc *guestwire.Process, tail *tailBuffer, n int, stopped string) wire.Output {
+func ended(proc *guestwire.Process, what, stopped string) ending {
 	exit, err := proc.Result()
-	text := tail.tail(n)
 	select {
 	case <-proc.Done():
 	default:
@@ -787,26 +964,24 @@ func ended(proc *guestwire.Process, tail *tailBuffer, n int, stopped string) wir
 	if err != nil {
 		if stopped != "" {
 			// The stop's signals went: the connection's end kills what is left (AT_END_KILL).
-			return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Signal: stopped, Tail: text}}
+			return ending{outcome: wire.OutcomeExited, signal: stopped}
 		}
-		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: "the Command pod's connection to the Effector ended " +
-			"while the command ran, and its guest agent ended the command: it may have acted (ADR-0068)"}
+		return ending{outcome: wire.OutcomeUnknown, reason: "the Command pod's connection to the Effector ended " +
+			"while " + what + " ran, and its guest agent ended it: it may have acted (ADR-0068)"}
 	}
 	if exit.Signal == "" && exit.Code < 0 {
-		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: "the Command pod's guest agent said the command " +
-			"ended with no code and no signal"}
+		return ending{outcome: wire.OutcomeUnknown, reason: "the Command pod's guest agent said that " + what +
+			" ended with no code and no signal"}
 	}
-	if stopped != "" {
-		r := &wire.CommandResult{Signal: stopped, Tail: text}
-		if exit.Signal == "" {
-			code := exit.Code
-			r.Code = &code
-		}
-		return wire.Output{Outcome: wire.OutcomeExited, Command: r}
+	var code *int
+	if exit.Signal == "" {
+		code = &exit.Code
 	}
-	if exit.Signal != "" {
-		return wire.Output{Outcome: wire.OutcomeKilled, Command: &wire.CommandResult{Signal: exit.Signal, Tail: text}}
+	switch {
+	case stopped != "":
+		return ending{outcome: wire.OutcomeExited, code: code, signal: stopped}
+	case exit.Signal != "":
+		return ending{outcome: wire.OutcomeKilled, signal: exit.Signal}
 	}
-	code := exit.Code
-	return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Code: &code, Tail: text}}
+	return ending{outcome: wire.OutcomeExited, code: code}
 }

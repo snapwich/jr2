@@ -1,9 +1,9 @@
 // Package kinds routes a start to the kind that runs it (ADR-0067): `http` — a file body (ADR-0067)
-// included — to the http runner, `push` to the push runner, a credentialed `command` to the command
+// included — to the http runner, `push` to the push runner, a `command` in a Command pod to the command
 // runner, a `dispatch` to another Orchestrator (ADR-0071) to the dispatch runner, an `mcp` request
 // to a remote MCP server (ADR-0079) to the mcp runner. The Instance Effector holds http, dispatch and
 // mcp, and the Hook door's `mac` check (package mackind); the Effector of a Sandbox's Custodian holds
-// http, push and command, and drives a credentialed command in a Command pod (commandkind.PodRunner,
+// http, push and command, and drives each command in its Command pod (commandkind.PodRunner,
 // ADR-0068).
 //
 // Every Effect's processes are its own group (package reaper), ended when it settles: an Effect
@@ -28,7 +28,7 @@ import (
 type Runner struct {
 	HTTP *httpkind.Runner
 	Push *pushkind.Runner
-	// CommandPod runs a credentialed command in a Command pod (ADR-0068): the Effector of a Sandbox's
+	// CommandPod runs a command in its Command pod (ADR-0068): the Effector of a Sandbox's
 	// Custodian.
 	CommandPod *commandkind.PodRunner
 	Dispatch   *dispatchkind.Runner
@@ -51,7 +51,7 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 		return r.Push.Check(req)
 	case wire.KindCommand:
 		if r.CommandPod == nil {
-			return "a credentialed command, which runs in the Effector of a Sandbox's Custodian"
+			return "a command in a Command pod, which runs in the Effector of a Sandbox's Custodian"
 		}
 		return r.CommandPod.Missing(req)
 	case wire.KindDispatch:
@@ -73,10 +73,10 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 	return r.HTTP.Missing(req)
 }
 
-// Pin fixes the commit a push or a credentialed command runs against, when the start names none:
+// Pin fixes the commit a push or a command with a clone runs against, when the start names none:
 // the Agent's branch tip, read as data now. It answers the commit, which the start's answer
 // carries so the Orchestrator writes it to the ledger's intent row; "" when it could not be read
-// (the run then answers why) or the kind runs against none — an http or a dispatch.
+// (the run then answers why) or the start runs against none — an http, a dispatch or a command with no clone.
 func (r *Runner) Pin(req *wire.StartRequest) string {
 	switch {
 	case req.Push != nil && r.Push != nil:

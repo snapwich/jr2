@@ -1200,3 +1200,22 @@ test("finalRead: the last report and the pod's kills over the mutual TLS, with t
     port.stop();
   }
 });
+
+test("the Workspace object of a Sandbox: its UID and the Assembly that it names, and a destroy says the UID before the delete (ADR-0001)", async () => {
+  const heard: Array<[string, boolean]> = [];
+  const { api, port } = cluster({
+    onDestroy: (uid) => void heard.push([uid, api.object("workspaces", NAME) !== undefined]),
+  });
+  try {
+    api.seed("workspaces", {
+      metadata: { name: NAME, uid: "uid-of-the-object", labels: { "jr2.dev/run": "run-1" } },
+      spec: { assembly: ASSEMBLY },
+    });
+    assert.deepEqual(await port.workspaceObject(NAME), { uid: "uid-of-the-object", assembly: ASSEMBLY });
+    assert.equal(await port.workspaceObject("ws-other"), undefined);
+    await port.destroy(NAME);
+    assert.deepEqual(heard, [["uid-of-the-object", true]]);
+  } finally {
+    port.stop();
+  }
+});

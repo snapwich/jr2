@@ -11,7 +11,7 @@
 // it with the secret its command named.
 //
 // Membership is the process group. jr2's own kinds start no daemon that leaves its group (the
-// push's gpg-agent keeps its group), and a credentialed command runs in a Command pod, not in the
+// push's gpg-agent keeps its group), and a command of a Command pod runs there, not in the
 // Effector's container (ADR-0068).
 //
 // The scan and every start hold one lock, so a child that has just been forked is registered

@@ -1,0 +1,8 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "program",
+    "outcome": "not-started",
+    "reason": "could not start npm: ENOENT"
+  }
+}

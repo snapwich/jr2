@@ -31,6 +31,9 @@ export type AmbientHandles = {
    * Orchestrator's own record, never from the pod: the push reads the LFS server from `.lfsconfig`
    * at this base (ADR-0067). */
   bindingBases?: Record<string, string>;
+  /** What the pod of a Script needs of its nodes (ADR-0052): the Node class of the `workspace()`, and whether it has Docker
+   * access. Read off the Machine at each start of the registrar, never persisted. */
+  nodes?: { nodeClass?: string; docker: boolean };
 };
 
 const byRef = new WeakMap<AnyActorRef, AmbientHandles>();

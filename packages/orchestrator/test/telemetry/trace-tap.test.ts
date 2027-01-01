@@ -6,7 +6,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AppendedEntries } from "../../src/runs/conversations.ts";
 import type { TapEvent, TurnNames } from "../../src/turns/tap.ts";
-import { checkSpan, SPANS, spanIdOf, spanKey, type Span, type SpanKind } from "../../src/telemetry/trace.ts";
+import {
+  checkSpan,
+  isErrorSpan,
+  MAX_PART_SPANS,
+  SPANS,
+  spanIdOf,
+  spanKey,
+  type Span,
+  type SpanKind,
+} from "../../src/telemetry/trace.ts";
 import { traceIdOf } from "../../src/turns/trace-id.ts";
 import { workingToolNames } from "../../src/turns/actor.ts";
 import {
@@ -992,6 +1001,35 @@ test("a Workspace's start span and its child Placing", () => {
 
 // --- Every span, close, failures, text ------------------------------------------------------------------
 
+/** The events of the parts of the Effect `fx`: its first start, its program and its call, at this place of the Effect. */
+const functionEvents = (at: number, nth: number): TapEvent[] => {
+  const of = { runId: RUN, at: at + 9, startedAt: at + 5, effectId: "fx", nth, function: "fx" };
+  return [
+    {
+      type: "function-started",
+      runId: RUN,
+      at: at + 4,
+      startedAt: at,
+      effectId: "fx",
+      labels: { ...WF, kind: "script" },
+    },
+    { type: "program-ended", ...of, program: nth, code: 1, labels: { ...WF, outcome: "exited" } },
+    { type: "call-ended", ...of, request: nth, name: "page", labels: { ...WF, kind: "mcp", outcome: "unknown" } },
+  ];
+};
+
+test("one Effect gives at most 128 spans of programs and 128 of calls, and a program that failed is no ERROR (ADR-0087)", () => {
+  const r = rig();
+  for (let nth = 1; nth <= MAX_PART_SPANS + 5; nth++) r.emit(...functionEvents(r.at(0), nth).slice(1));
+  checked(r.spans);
+  for (const kind of ["program", "call"]) {
+    const spans = r.spans.filter((s) => s.kind === kind);
+    assert.equal(spans.length, MAX_PART_SPANS);
+    assert.equal(new Set(spans.map((s) => s.spanId)).size, MAX_PART_SPANS);
+    assert.ok(spans.every((s) => !isErrorSpan(s)));
+  }
+});
+
 test("the builder makes each span of SPANS, and each passes its row's check", () => {
   const r = rig();
   r.emit(started("t1", r.at(0)));
@@ -1041,6 +1079,7 @@ test("the builder makes each span of SPANS, and each passes its row's check", ()
     name: "w",
     outcome: "ready",
   });
+  r.emit(...functionEvents(r.at(0), 1));
   r.emit(ended("t1", r.at(0), r.at(200)), runEnded(r.at(300)));
   r.advance(USAGE_WAIT_MS);
   checked(r.spans);

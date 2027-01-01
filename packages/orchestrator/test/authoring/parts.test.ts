@@ -697,7 +697,7 @@ test("each Workspace's pod carries the Effects placed in its Workspace's Effecto
     events: [],
     actors: {
       tests: command(["pnpm", "test"]),
-      deploy: command(["terraform", "apply"], { env: { AWS: secret("aws") } }),
+      deploy: command(["terraform", "apply"], { secrets: { AWS: secret("aws") } }),
       publish: push(),
       helper: jr2Setup({
         events: [],

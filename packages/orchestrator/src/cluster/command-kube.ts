@@ -3,7 +3,7 @@
 // read the command's outcome. The operator makes the pod one time, owned by the object, and the
 // object is owned by its Workspace object, so a release of the Workspace takes it too.
 //
-//   create   write one Command object: its Workspace object, the Effect's slot, a new random value,
+//   create   write one Command object: its Workspace object, the command's id, a new random value,
 //            and the labels of the run and the Effect.
 //   view     the newest Command object of an Effect, as the watch last saw it.
 //   release  delete each Command object of an Effect (found by its label, from a fresh list, so a

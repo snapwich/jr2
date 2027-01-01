@@ -189,8 +189,9 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   markers and Emits keep their order. A Harness that answers slowly holds at most one status plus the markers since its
   last push, and a burst of transitions across a Pool's workers costs each Harness one push per flush, not one per
   transition. The replay buffer follows the same rule: it keeps the markers and Emits (bounded) and the latest status,
-  so the preamble reads "the story so far, and where the run stands now" — old statuses are not interleaved between old
-  markers; the live tail keeps the interleaving (scaling review R10, 2026-09-30).
+  but not the lines of an Effect, which the echo does not print and which have its whole output, so the preamble reads
+  "the story so far, and where the run stands now" — old statuses are not interleaved between old markers; the live tail
+  keeps the interleaving (scaling review R10, 2026-09-30).
 - **The print lasts as long as the pod; the kept conversation lasts as long as the run.** A pod's log goes with its
   Sandbox (ADR-0012, ADR-0021) and rotates at the kubelet's bound; a cluster that ships logs keeps them by its own
   rules, and no jr2 behavior depends on that. The kept conversation is jr2's: it is kept while its run is kept
@@ -263,7 +264,9 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   `message_end` authoritative, so a reader that attaches mid-generation can miss earlier fragments until they arrive.
   Correct for a watcher; anything wanting exactness reads the kept conversation, which holds the completed message.
 - **`jr2 logs` prints conversations, and `jr2 watch` prints a run's status feed**
-  ([ADR-0009](0009-cli-and-instance-interface.md)). A pod's log stays `kubectl logs`.
+  ([ADR-0009](0009-cli-and-instance-interface.md)), with `--output` also what the run's Effects write. The kept
+  conversation and the echo have no output of an Effect, other than what a pick's answer gives the model. A pod's log
+  stays `kubectl logs`.
 - **The Orchestrator's state volume holds the kept conversations.** Its default size is `5Gi` (`runs.volume`, ADR-0065).
 - **The Console's conversation drawer has a source.** It reads the kept conversation through the routes above; it is a
   reader of one store, not a second way of collecting the data.

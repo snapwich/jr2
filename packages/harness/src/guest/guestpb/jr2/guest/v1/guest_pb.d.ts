@@ -297,6 +297,14 @@ export declare type ToGuest = Message<"jr2.guest.v1.ToGuest"> & {
      */
     value: DefaultAcl;
     case: "defaultAcl";
+  } | {
+    /**
+     * Opens a call, in a Command pod alone: make a file whose text can hold secrets.
+     *
+     * @generated from field: jr2.guest.v1.FillFile fill_file = 25;
+     */
+    value: FillFile;
+    case: "fillFile";
   } | { case: undefined; value?: undefined };
 };
 
@@ -588,9 +596,27 @@ export declare type Spawn = Message<"jr2.guest.v1.Spawn"> & {
   /**
    * The folder that the process starts in, absolute.
    *
-   * @generated from field: string cwd = 3;
+   * @generated from oneof jr2.guest.v1.Spawn.folder
    */
-  cwd: string;
+  folder: {
+    /**
+     * This one. The guest agent follows each link of the path.
+     *
+     * @generated from field: string cwd = 3;
+     */
+    value: string;
+    case: "cwd";
+  } | {
+    /**
+     * This one, and no part of the path is a link. The guest agent opens the folder with openat2(2), and the process
+     * starts in the folder that it opened, so a link that a program puts there later has no effect. A link is ELOOP,
+     * and a kernel with no openat2 is ENOSYS. The peer names a folder in this way after it judged the path.
+     *
+     * @generated from field: string cwd_no_link = 10;
+     */
+    value: string;
+    case: "cwdNoLink";
+  } | { case: undefined; value?: undefined };
 
   /**
    * True: its stdin is a pipe, which Stdin and StdinEnd use. False: its stdin is /dev/null.
@@ -1631,6 +1657,87 @@ export declare type DefaultAcl = Message<"jr2.guest.v1.DefaultAcl"> & {
  * Use `create(DefaultAclSchema)` to create a new message.
  */
 export declare const DefaultAclSchema: GenMessage<DefaultAcl>;
+
+/**
+ * FillFile makes one new file of `files` of a command: one of the form `{ to, text }`, whose text the author wrote
+ * and which can hold secrets (ADR-0068). The text comes in parts, and a secret is a name and never a value. The guest
+ * agent reads each value from the pod's secret files, as for `value_of` of a SecretRef, and writes the parts one after
+ * the other with nothing between them. The file has the mode 0644, whatever the umask is. The folder of the file is
+ * there, and a name that is there, also a link, is EEXIST. A FillFile that fails leaves no file. EINVAL where the pod
+ * is not a Command pod, and when the parts hold more than 1 MiB of literal text in all. The answer: Done or Error. No
+ * answer says the size or a hash of the file, and no Error holds a value, because each one tells something about a
+ * secret.
+ * A `from` file of a command needs no request of its own. The Effector reads it from the Sandbox's guest agent with a
+ * StreamRead, where ReadOpened gives the count of its hard links, and writes it here with a StreamWrite of the mode
+ * 0644. It makes the sha256 of the bytes on the way and compares it before it sends a Spawn.
+ *
+ * @generated from message jr2.guest.v1.FillFile
+ */
+export declare type FillFile = Message<"jr2.guest.v1.FillFile"> & {
+  /**
+   * The root of the path: the folder that the guest agent's peer made for the files of the command.
+   *
+   * @generated from field: string root = 1;
+   */
+  root: string;
+
+  /**
+   * The file, beneath the root: the `to` of the entry.
+   *
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * The text, in its order. None makes an empty file.
+   *
+   * @generated from field: repeated jr2.guest.v1.FillPart parts = 3;
+   */
+  parts: FillPart[];
+};
+
+/**
+ * Describes the message jr2.guest.v1.FillFile.
+ * Use `create(FillFileSchema)` to create a new message.
+ */
+export declare const FillFileSchema: GenMessage<FillFile>;
+
+/**
+ * FillPart is one part of the text of a FillFile.
+ *
+ * @generated from message jr2.guest.v1.FillPart
+ */
+export declare type FillPart = Message<"jr2.guest.v1.FillPart"> & {
+  /**
+   * What the part is.
+   *
+   * @generated from oneof jr2.guest.v1.FillPart.part
+   */
+  part: {
+    /**
+     * Literal text of the author.
+     *
+     * @generated from field: string text = 1;
+     */
+    value: string;
+    case: "text";
+  } | {
+    /**
+     * The value of the secret of this name, with one newline at its end taken off. A secret that is not there is
+     * ENOENT.
+     *
+     * @generated from field: string secret = 2;
+     */
+    value: string;
+    case: "secret";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message jr2.guest.v1.FillPart.
+ * Use `create(FillPartSchema)` to create a new message.
+ */
+export declare const FillPartSchema: GenMessage<FillPart>;
 
 /**
  * MemoryKill says that processes of the Sandbox were killed for memory. The guest agent sends a kill of its

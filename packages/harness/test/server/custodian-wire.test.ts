@@ -42,6 +42,22 @@ function linkedPair(): [Duplex, Duplex] {
   return [a, b];
 }
 
+/** One `GET` as a client that checks no server and keeps the session that it gets. */
+async function visitKeeping(
+  socket: Duplex,
+  options: { key?: string; cert?: string; session?: Buffer },
+): Promise<{ got: string; session?: Buffer }> {
+  const client = tlsConnect({ socket, rejectUnauthorized: false, ...options });
+  let got = "";
+  let session: Buffer | undefined;
+  client.on("session", (s: Buffer) => (session = s));
+  client.on("data", (d: Buffer) => (got += d.toString("latin1")));
+  client.on("error", () => {});
+  client.write("GET /agents HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+  await new Promise((resolve) => client.once("close", resolve));
+  return { got, ...(session ? { session } : {}) };
+}
+
 function counted() {
   let runs = 0;
   const app = harnessApp({
@@ -255,6 +271,33 @@ test("8443: a genuine certificate of the Orchestrator's key, with a private key 
   tls.emit("connection", real.connection);
   assert.match(await real.said, /HTTP\/1\.1 404/, "the real key reaches the Harness's routes");
   assert.equal(secure, 1);
+});
+
+test("8443: a dialer with a kept session and no key gets no answer, and its handshake never ends", async () => {
+  const own = makeKeyCert();
+  const orchestrator = placementKey(SIGNING, "ws-1");
+  const { app, runs } = counted();
+  const { tls } = orchestratorListener({
+    own,
+    orchestratorKey: orchestrator.publicKey,
+    fetch: (r) => app.fetch(r),
+    log: () => {},
+  });
+  let secure = 0;
+  tls.prependListener("secureConnection", () => secure++);
+  const connect = () => {
+    const [server, client] = linkedPair();
+    tls.emit("connection", server);
+    return client;
+  };
+  // The Orchestrator's key, by a client that keeps the session that the listener gives.
+  const first = await visitKeeping(connect(), { key: orchestrator.keyPem, cert: orchestrator.certPem });
+  assert.match(first.got, /HTTP\/1\.1 404/);
+  assert.equal(secure, 1);
+  const second = await visitKeeping(connect(), { session: first.session ?? assert.fail("node gave no session") });
+  assert.equal(second.got, "", "no byte of an answer");
+  assert.equal(secure, 1, "the gate saw no connection");
+  assert.equal(runs(), 0);
 });
 
 test("8443: the bytes of a good connection, sent again on a new connection, reach no route", async () => {

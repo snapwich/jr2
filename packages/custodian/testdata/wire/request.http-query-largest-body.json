@@ -1,0 +1,18 @@
+{
+  "kind": "http",
+  "method": "GET",
+  "url": [
+    {
+      "text": "https://api.example.com/search?v=1"
+    }
+  ],
+  "path": ["issues"],
+  "query": {
+    "q": "is:open label:\"needs review\"",
+    "page": "2",
+    "": "&=",
+    "\u00fc": "%2e"
+  },
+  "timeoutMs": 30000,
+  "maxBody": 16777216
+}

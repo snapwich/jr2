@@ -1,8 +1,9 @@
 package guestwire
 
 // The files of the guest agent's pod: a file that the Effector reads in parts (OpenStream), a new file that it
-// writes in parts (CreateFile), and Mkdir and Remove. Each is a safe file operation beneath a root (ADR-0076), and
-// each answer is the pod's word.
+// writes in parts (CreateFile), a new file that the guest agent fills (FillFile), and Mkdir, Replace and Remove. Each
+// is a safe file operation beneath a root (ADR-0076). Stat alone takes an absolute path and follows links. Each answer
+// is the pod's word.
 
 import (
 	"context"
@@ -342,6 +343,63 @@ func (c *Conn) Mkdir(ctx context.Context, root, rel string) error {
 		return err
 	}
 	_, err := c.ask(ctx, mkdirRequest(root, rel), isDone)
+	return err
+}
+
+func statRequest(name string) *guestpb.ToGuest {
+	return &guestpb.ToGuest{Frame: &guestpb.ToGuest_Stat{Stat: &guestpb.Stat{Path: &name}}}
+}
+
+func isStat(m *guestpb.FromGuest) bool { return m.GetStatResult() != nil }
+
+// Stat asks what the absolute path name is, with each link followed, and gives its kind and its path with each link
+// resolved.
+func (c *Conn) Stat(ctx context.Context, name string) (guestpb.StatKind, string, error) {
+	m, err := c.ask(ctx, statRequest(name), isStat)
+	if err != nil {
+		return 0, "", err
+	}
+	return m.GetStatResult().GetKind(), m.GetStatResult().GetRealpath(), nil
+}
+
+func replaceRequest(root, from, to string) *guestpb.ToGuest {
+	return &guestpb.ToGuest{Frame: &guestpb.ToGuest_Rename{Rename: &guestpb.Rename{
+		Root: &root, From: &from, To: &to, IfThere: guestpb.IfThere_IF_THERE_REPLACE.Enum()}}}
+}
+
+// Replace moves from to to, both beneath root, in one step. A file or a link that is at to is replaced.
+func (c *Conn) Replace(ctx context.Context, root, from, to string) error {
+	for _, rel := range []string{from, to} {
+		if err := pathError(rel); err != nil {
+			return err
+		}
+	}
+	_, err := c.ask(ctx, replaceRequest(root, from, to), isDone)
+	return err
+}
+
+// FillPart is one part of the text of a FillFile: Text, or the value of the secret that Secret names.
+type FillPart struct{ Text, Secret string }
+
+func fillRequest(root, rel string, parts []FillPart) *guestpb.ToGuest {
+	f := &guestpb.FillFile{Root: &root, Path: &rel, Parts: make([]*guestpb.FillPart, 0, len(parts))}
+	for _, p := range parts {
+		if p.Secret != "" {
+			f.Parts = append(f.Parts, &guestpb.FillPart{Part: &guestpb.FillPart_Secret{Secret: p.Secret}})
+		} else {
+			f.Parts = append(f.Parts, &guestpb.FillPart{Part: &guestpb.FillPart_Text{Text: p.Text}})
+		}
+	}
+	return &guestpb.ToGuest{Frame: &guestpb.ToGuest_FillFile{FillFile: f}}
+}
+
+// FillFile makes rel beneath root as a new file of parts, with the mode 0644, in a folder that is there. The guest
+// agent of a Command pod reads each secret from the pod's own file: no value goes on the wire (ADR-0068).
+func (c *Conn) FillFile(ctx context.Context, root, rel string, parts []FillPart) error {
+	if err := pathError(rel); err != nil {
+		return err
+	}
+	_, err := c.ask(ctx, fillRequest(root, rel, parts), isDone)
 	return err
 }
 

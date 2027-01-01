@@ -10,6 +10,10 @@ import { join } from "node:path";
 import { countedFetch, startInstance, watchEventLoopLag } from "../../src/server/instance.ts";
 import { SqliteSnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { KIT_VERSION } from "../../src/config/config.ts";
+import { kubeClient } from "../../src/cluster/kube-client.ts";
+import { kubeFunctions } from "../../src/cluster/function-kube.ts";
+import { fakeKube } from "../_fake-kube.ts";
+import { waitFor } from "../_fixtures.ts";
 import { plainSrc, publishTree, scratchInstance } from "../_assembly.ts";
 
 const KEY = Buffer.alloc(32, 3);
@@ -104,6 +108,38 @@ test("an Instance on its volume serves the figures of its state volume; one with
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("an Instance serves the pods of its functions, read from the objects that the cluster has (ADR-0087)", async (t) => {
+  const kube = fakeKube();
+  const pods = kubeFunctions({
+    namespace: "ns",
+    client: kubeClient({ baseUrl: "http://kube", token: async () => kube.token, fetch: kube.fetch }),
+    signingKey: KEY,
+    backoffMs: 5,
+    log: () => {},
+  });
+  const dir = await mkdtemp(join(tmpdir(), "jr2-metrics-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const inst = await startInstance({
+    dir,
+    store: new SqliteSnapshotStore(":memory:"),
+    signingKey: KEY,
+    metricsCacheMs: 0,
+    functions: { pods, workspaceObject: async () => undefined },
+  });
+  t.after(() => inst.close());
+  const ready = async () => sample(await scrape(inst.metricsUrl), 'jr2_function_pods{kind="script",state="ready"}');
+  assert.equal(await ready(), undefined);
+  pods.keepReady([{ assembly: "0123456789ab", size: 1 }]);
+  const written = () => kube.writes.find((w) => w.method === "POST");
+  await waitFor(() => written() !== undefined);
+  const { name } = (written()!.body as { metadata: { name: string } }).metadata;
+  assert.equal(await ready(), undefined, "its pod is not ready");
+  const pod = { name, uid: "u", ip: "10.0.0.1", ready: true };
+  kube.setStatus("functions", name, { phase: "Running", pod, levels: { kernel: "own" } });
+  await waitFor(() => pods.counts().length === 1);
+  assert.equal(await ready(), 1);
 });
 
 test("the event-loop lag is the mean lag of the last full window, none before the first window ends", async () => {

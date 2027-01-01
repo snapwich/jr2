@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fenceSeenOf, PEER_PREFIX, STAND_IN_PREFIX } from "../src/converge/fence-trial.ts";
 import { DOCKER_READ_PREFIX, judgeFunction, WORK_TRIAL_PREFIX } from "../src/converge/function-trials.ts";
+import { functionSeenOf } from "../src/converge/query-trial.ts";
 import { judgeGuest } from "../src/converge/guest-trial.ts";
 import { nodeReadOf } from "../src/converge/node-read.ts";
 import { type Verdict } from "../src/converge/requirements.ts";
@@ -89,6 +90,7 @@ const READ: Record<string, (line: string) => Record<string, unknown>> = {
     const r = resultLineOf<{ from?: string; port?: string }>(PEER_PREFIX, line);
     return { from: r?.from, port: r?.port };
   },
+  "function-trial": (line) => ({ seen: functionSeenOf(line) ?? null }),
   "fence-trial": (line) => ({ targets: fenceSeenOf(line) ?? null }),
 };
 

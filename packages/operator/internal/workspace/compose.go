@@ -345,18 +345,21 @@ func diskDir(name string, limit string) corev1.Volume {
 	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &q}}}
 }
 
-// The sizeLimits of the Custodian's volumes on disk (ADR-0060, ADR-0068).
+// The sizeLimits of the volumes on disk of the Custodian and of the pod of a function (ADR-0060, ADR-0068).
 const (
 	// conversationsLimit holds the conversations of the Workspace's Agents: text, far below 1Gi.
 	conversationsLimit = "1Gi"
-	// tmpLimit is the /tmp of `harness` and of `effector`: temporary files of their programs.
+	// tmpDir is where a program of jr2's writes its temporary files: the one folder of a pod of a function that it writes.
+	tmpDir = "/tmp"
+	// tmpLimit is the /tmp of `harness`, of `effector` and of the pod of a function: temporary files of their programs.
 	tmpLimit = "1Gi"
 	// effectorScratchLimit holds a push's new bare repository: the commits that it fetches from
 	// the cache (one Repo of the cache is at most 5 GiB, instancecache MaxRepoBytes), the
 	// Sandbox's bundle (at most 1 GiB, pushkind DefaultMaxPack) and its index, with room for a
 	// second push. The LFS objects that a push stages there are at most 1 GiB too: the Effector
 	// refuses a push whose objects are more than DefaultMaxPack before it reads one (pushkind
-	// lfsPastBound).
+	// lfsPastBound). It also holds the file bodies of `http` calls while they are hashed and sent: at
+	// most 1 GiB for all of them at one time (httpkind).
 	effectorScratchLimit = "10Gi"
 )
 
@@ -478,9 +481,11 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "harness-keys", MountPath: KeyDir},
 			{Name: "conversations", MountPath: ConversationsDir},
-			{Name: "harness-tmp", MountPath: "/tmp"},
+			{Name: "harness-tmp", MountPath: tmpDir},
 		},
-		Resources:                kitResources("100m", "512Mi"),
+		// Room for a Turn with a large conversation beside the 64 MiB of output that the Harness holds
+		// for all Effects, DEFAULT_HELD_BYTES in packages/harness/src/guest/exec-calls.ts (ADR-0060).
+		Resources:                kitResources("100m", "768Mi"),
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
@@ -589,7 +594,7 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 			{Name: "effector-keys", MountPath: KeyDir},
 			{Name: "effector-config", MountPath: EffectorConfigDir, ReadOnly: true},
 			{Name: "effector-scratch", MountPath: EffectorScratch},
-			{Name: "effector-tmp", MountPath: "/tmp"},
+			{Name: "effector-tmp", MountPath: tmpDir},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
 		// An exception to request = limit (ADR-0060): a push imports its bundle with

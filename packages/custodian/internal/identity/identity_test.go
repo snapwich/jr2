@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -141,10 +142,99 @@ func TestTheOrchestratorsListenerServesOnlyTheOrchestratorsKey(t *testing.T) {
 	if served.Load() != 1 {
 		t.Fatalf("a refused client reached the handler %d times", served.Load())
 	}
+	// The refusal is a TLS alert: with no session ticket, it is all that tells the Orchestrator that
+	// its key was refused (pinned-tls.ts).
+	conf := pinnedClient(&otherCert, effPub).Transport.(*http.Transport).TLSClientConfig
+	conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "bad certificate") {
+		t.Fatalf("the refusal of another key is no alert: %v", err)
+	}
 	// The client pins the Effector's key: a server with another key is no Effector.
 	if resp, err := pinnedClient(&orchCert, orchPub).Get(srv.URL + "/effects/x"); err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("a client that pins another key took the answer")
+	}
+}
+
+// kept is a client's session store that also counts what the server gave.
+type kept struct {
+	tls.ClientSessionCache
+	given atomic.Int32
+}
+
+func (k *kept) Put(name string, cs *tls.ClientSessionState) {
+	if cs != nil {
+		k.given.Add(1)
+	}
+	k.ClientSessionCache.Put(name, cs)
+}
+
+// ADR-0058: the Orchestrator's listener gives no session ticket, and a dialer with a kept session
+// and no key gets no answer. The second server gives tickets, so that a session exists: there the
+// check of the connection refuses it, before the handler reads a request.
+func TestADialerWithAKeptSessionAndNoKeyGetsNoAnswer(t *testing.T) {
+	_, effPriv, _ := ed25519.GenerateKey(rand.Reader)
+	effCert, _ := Certificate(effPriv)
+	effPub := effPriv.Public().(ed25519.PublicKey)
+	orchPub, orchPriv, _ := ed25519.GenerateKey(rand.Reader)
+	orchCert, _ := Certificate(orchPriv)
+	for name, tickets := range map[string]bool{"as it ships": false, "with tickets": true} {
+		t.Run(name, func(t *testing.T) {
+			conf := OrchestratorTLS(effCert, orchPub)
+			if tickets {
+				conf.SessionTicketsDisabled = false
+			}
+			var served, offered atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served.Add(1)
+				_, _ = io.WriteString(w, "ok")
+			}))
+			verify := conf.VerifyConnection
+			conf.VerifyConnection = func(cs tls.ConnectionState) error {
+				if cs.DidResume {
+					offered.Add(1)
+				}
+				return verify(cs)
+			}
+			srv.TLS = conf
+			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+			srv.StartTLS()
+			defer srv.Close()
+			sessions := &kept{ClientSessionCache: tls.NewLRUClientSessionCache(4)}
+			dial := func(own *tls.Certificate) error {
+				c := pinnedClient(own, effPub)
+				tr := c.Transport.(*http.Transport)
+				tr.TLSClientConfig.ClientSessionCache = sessions
+				defer tr.CloseIdleConnections()
+				resp, err := c.Get(srv.URL + "/effects/x")
+				if err != nil {
+					return err
+				}
+				// The body is read to its end: the client reads each ticket on the way.
+				_, _ = io.Copy(io.Discard, resp.Body)
+				return resp.Body.Close()
+			}
+			if err := dial(&orchCert); err != nil {
+				t.Fatal(err)
+			}
+			if got := sessions.given.Load() > 0; got != tickets {
+				t.Fatalf("the listener gave a session: %v", got)
+			}
+			if err := dial(nil); err == nil {
+				t.Fatal("a dialer with no key got an answer")
+			}
+			if served.Load() != 1 {
+				t.Fatalf("the handler was called %d times", served.Load())
+			}
+			// The premise of the second server: the client did send the kept session.
+			if got := offered.Load() > 0; got != tickets {
+				t.Fatalf("a session was resumed: %v", got)
+			}
+		})
 	}
 }
 

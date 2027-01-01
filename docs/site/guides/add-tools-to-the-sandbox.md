@@ -10,8 +10,13 @@ Put the programs that your [Agents](../reference/glossary.md#agent) and
 A [Workspace](../reference/glossary.md#workspace) runs its body in a [Sandbox](../reference/glossary.md#sandbox): a pod
 of its own. The Sandbox Image is the image of the pod's `sandbox` container. The Agent's
 [Working tools](../reference/glossary.md#working-tools) run in that container, and so do the `command` Effects that name
-no secret and the shell that you get with `jr2 workspace shell`. Thus a program that is in the image is a program that
-they can run.
+no secret, the programs of a [Script](../reference/glossary.md#script), and the shell that you get with
+`jr2 workspace shell`. Thus a program that is in the image is a program that they can run.
+
+The image holds tools, and no logic of a [Workflow](../reference/glossary.md#workflow). Logic in the image needs a new
+image for each change, and no type joins it to the Machine. Write it beside the Machine as a Script, with
+[`script()`](../reference/authoring-surface/script.md): it starts the tools of the image, and decides on what they give.
+See [Run a Script](run-a-script.md).
 
 Use this table to choose:
 
@@ -21,6 +26,7 @@ Use this table to choose:
 | Different tools for the Workspaces of one file | Put a docker context beside the workflow module, and name it in the `image` option.                                                       |
 | An image that you build and push yourself      | Write its registry ref in the `image` option.                                                                                             |
 | A service that runs beside the Agent           | Name its image in the `user` option. It runs in the [User Container](../reference/glossary.md#user-container).                            |
+| Logic of the Workflow that starts programs     | Do not change the image. Write a Script. See [Run a Script](run-a-script.md).                                                             |
 | A tool that the model calls by name            | Put an MCP server in the image, and declare it in `jr2.config.ts`. See [Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md). |
 | Docker, to build images and run containers     | Put the `docker` CLI in the image, and set the `docker` option. See [Give a Workspace Docker access](give-a-workspace-docker-access.md).  |
 
@@ -211,10 +217,12 @@ The User Container is not a second Sandbox Image:
   [Size a Workspace](size-a-workspace.md).
 
 A `push` and an `http` Effect whose body is a Worktree file run in the [Effector](../reference/glossary.md#effector) of
-the Custodian, which uses jr2's own image. A `command` that names an Effect secret runs in a
-[Command pod](../reference/glossary.md#command-pod). By default the Command pod uses the Sandbox Image. The `effector`
-option gives it an image of its own. See [Run a command or call a URL with an Effect](run-a-command-or-call-a-url.md)
-and [Push and sign a branch](push-and-sign-a-branch.md).
+the Custodian, which uses jr2's own image. A `command` with an Effect secret, a `pin` or `files` runs in a
+[Command pod](../reference/glossary.md#command-pod), and so do the programs of a Script with a `pin`. The function of a
+Script runs in none of these images: it has Node and the packages of the Instance. By default the Command pod uses the
+Sandbox Image. The `effector` option gives it an image of its own. See
+[Run a command or call a URL with an Effect](run-a-command-or-call-a-url.md) and
+[Push and sign a branch](push-and-sign-a-branch.md).
 
 ### Reach a service in the User Container
 
@@ -308,6 +316,7 @@ Workspace code can reach the files and processes of the User Container, and thus
 - [Workspaces](../concepts/workspaces.md): the pod, the Sandbox Image and the User Container.
 - [Converge](../concepts/converge.md): how `jr2 up` builds and loads the images.
 - [Look inside a Sandbox](look-inside-a-sandbox.md)
+- [Run a Script](run-a-script.md): the logic that starts the tools of the image.
 - Reference: [`workspace`](../reference/authoring-surface/workspace.md),
   [`SandboxOptions`](../reference/authoring-surface/type-sandboxoptions.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md), [`jr2 up`](../reference/cli.md#up)

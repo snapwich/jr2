@@ -1,4 +1,4 @@
-// `jr2 run <workflow> [--input <json>] [--detach] [--drop-held]` (ADR-0009). BLOCKING + attach-by-default, mirroring
+// `jr2 run <workflow> [--input <json>] [--detach] [--output] [--drop-held]` (ADR-0009). BLOCKING + attach-by-default, mirroring
 // `flue run`: start the run, then attach to its SSE feed — status deltas + author emits go to stderr
 // as they happen; the terminal RunStatus is printed as JSON on stdout and we exit. So `jr2 run ping`
 // shows progress to a human while `jr2 run ping | jq` yields just the result.
@@ -16,6 +16,9 @@
 // one, with its held items (none with `--drop-held`). It prints the new run and returns, because a
 // standing run never ends by itself. The door refuses it with 409 while the Workflow is not paused.
 //
+// `--output` also prints the output of each Effect from the feed, one line for each line of it (effect-output.ts). It
+// changes only what goes to stderr.
+//
 // The exit code (ADR-0073): 0 only for a run that ended `done`. 1 for every other end — `failed`,
 // `error`, `cancelled`, `lost`, `drifted` — and for a run that was parked before it settled. 2 is a
 // usage error, as for every verb. The status line on stderr says which end it was, and a failed
@@ -23,12 +26,14 @@
 
 import type {
   ChildErrorMarker,
+  EffectMarker,
   GateMarker,
   HookRefusedMarker,
   PlacingMarker,
   PoolMarker,
 } from "@jr2/orchestrator/internal";
 import { JR2Client, JR2HttpError, type RunFeedEvent } from "../client.ts";
+import { OutputLines } from "../effect-output.ts";
 import { failureActivity } from "./status.ts";
 import { resolveTarget, targetOptions } from "../instance.ts";
 import { activity, result, type Io } from "../output.ts";
@@ -70,15 +75,28 @@ export async function run(args: string[], io: Io): Promise<number> {
     }
 
     activity(io, `run ${runId} (${workflow}) — attached`);
-    for await (const ev of client.events(runId)) {
-      activity(io, `  ${attachedLine(ev)}`);
-      if (ev.kind === "status" && ev.status.status !== "active") {
+    const output = new OutputLines();
+    const print = (lines: string[]): void => lines.forEach((line) => activity(io, `  ${line}`));
+    for await (const ev of client.events(runId, { effects: values.output === true })) {
+      if (ev.kind === "effect") {
+        print(output.take(ev));
+        continue;
+      }
+      if (ev.kind === "reattached") {
+        print(output.reattached());
+        continue;
+      }
+      const ended = ev.kind === "status" && ev.status.status !== "active";
+      if (ended) print(output.rest());
+      print([attachedLine(ev)]);
+      if (ended) {
         const failed = failureActivity(ev.status);
         if (failed) activity(io, failed);
         result(io, ev.status);
         return ev.status.status === "done" ? 0 : 1;
       }
     }
+    print(output.rest());
     // `events()` re-attaches until the run settles (ADR-0022), so reaching here means the run left
     // the live set without settling: stopped, parked for the next boot's restore (ADR-0025). Never
     // a success, and nothing on stdout to be mistaken for a result.
@@ -92,9 +110,10 @@ export async function run(args: string[], io: Io): Promise<number> {
 /**
  * One event of a run's feed as the line `jr2 run` prints while it is attached, and `jr2 watch`
  * prints (ADR-0009): an Emit, a retry, a wait for capacity, a child's error, a Gate's look, a
- * Hook's refused delivery, a Pool's mark, or where the run stands.
+ * Hook's refused delivery, a Pool's mark, or where the run stands. The output of an Effect is not here:
+ * one event of it is no line or many (`OutputLines`).
  */
-export function attachedLine(ev: RunFeedEvent): string {
+export function attachedLine(ev: Exclude<RunFeedEvent, EffectMarker | { kind: "reattached" }>): string {
   switch (ev.kind) {
     case "emit":
       return `emit ${JSON.stringify(ev.event)}`;

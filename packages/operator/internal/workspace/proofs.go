@@ -58,6 +58,7 @@ var provenLevels = map[ProofKey][]Level{
 	RequirementNodeReach: {LevelIsolated, LevelNoListeners},
 	RequirementLimits:    {LevelFull},
 	RequirementPrivilege: {LevelFull},
+	RequirementQuery:     {LevelFull},
 	FunctionWork:         {ValueFull, ValueGroup},
 	FunctionDocker:       {ValueFull},
 }
@@ -68,7 +69,7 @@ type proofsJSON struct {
 	// UID and Kernel are the node's `metadata.uid` and `status.nodeInfo.kernelVersion` at the Trials.
 	UID    string `json:"uid"`
 	Kernel string `json:"kernel"`
-	// Proofs holds the Proofs by RuntimeClass (or NoRuntimeClass), and then by Requirement.
+	// Proofs holds the Proofs by RuntimeClass (or NoRuntimeClass, or QueryPodClass), and then by Requirement.
 	Proofs map[string]map[ProofKey]proofJSON `json:"proofs"`
 }
 
@@ -94,10 +95,15 @@ func parseProofs(text string) (*proofsJSON, error) {
 		return nil, fmt.Errorf("version is %d; this operator reads version %d", p.Version, ProofsVersion)
 	}
 	for class, reqs := range p.Proofs {
-		if err := checkClass(class); err != nil {
-			return nil, err
+		if class != QueryPodClass {
+			if err := checkClass(class); err != nil {
+				return nil, err
+			}
 		}
 		for req, e := range reqs {
+			if (req == RequirementQuery) != (class == QueryPodClass) {
+				return nil, fmt.Errorf("a Proof of %q is not for %q", req, class)
+			}
 			if !slices.Contains(provenLevels[req], e.Level) {
 				return nil, fmt.Errorf("%q is no Level that a Trial of %q proves", e.Level, req)
 			}
@@ -109,7 +115,7 @@ func parseProofs(text string) (*proofsJSON, error) {
 	return &p, nil
 }
 
-// Proofs are the Proofs of a node that count, by RuntimeClass and Requirement. A label counts only
+// Proofs are the Proofs of a node that count, by RuntimeClass (or QueryPodClass) and Requirement. A label counts only
 // when the annotation states the same Level for it and holds the node's own uid and kernel version:
 // a node whose kernel changed has none, and neither has a node that another tool gave the labels of a
 // node that is gone. An annotation that the operator cannot read is no Proof.
@@ -219,6 +225,65 @@ type NodeLister func(labels.Selector) ([]corev1.Node, error)
 // the Workspace. An error of list is an error, never "no node" and never "no Proof needed".
 func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, repos []jr2v1alpha1.RepoSlot, class string, list NodeLister) (sn *SandboxNodes, why string, err error) {
 	docker := f.Docker != nil
+	return selectNodes(rec, docker, rec.Needs(docker, NeedsACL(f, repos)), &f.Placement, class, "Sandbox", list)
+}
+
+// ScriptNeeds are the Proofs that a script pod needs, for a Workspace with Docker access or with none (ADR-0052):
+// those of the four Requirements of each Sandbox, at the Levels that the Sandbox of that Workspace needs. It needs no
+// Proof of the Requirement that Docker access adds, and none of a function of a Sandbox: it has no /work and no daemon.
+func (r *ClusterRecord) ScriptNeeds(docker bool) []Need {
+	return slices.DeleteFunc(r.Needs(docker, false), func(n Need) bool {
+		return n.Requirement == RequirementPrivilege || n.Requirement == FunctionWork || n.Requirement == FunctionDocker
+	})
+}
+
+// SelectScriptNodes finds the nodes and the RuntimeClass of a script pod with this placement, as SelectNodes does
+// for a Sandbox. docker: the pod is made for a Workspace with Docker access. A ready pod is made for no Workspace.
+func SelectScriptNodes(rec *ClusterRecord, docker bool, place *Placement, list NodeLister) (*SandboxNodes, string, error) {
+	return selectNodes(rec, docker, rec.ScriptNeeds(docker), place, "", "script pod", list)
+}
+
+// SelectQueryNodes finds the nodes of a query pod (ADR-0052, ADR-0089): each node where an ordinary pod can land and
+// that has the Proof of RequirementQuery. The pod has no RuntimeClass. Unproven says why no pod is made.
+func SelectQueryNodes(list NodeLister) (*SandboxNodes, error) {
+	needs := []Need{{RequirementQuery, []Level{LevelFull}}}
+	tried, found, _, err := landings([]string{QueryPodClass}, needs, &Placement{}, list)
+	if err != nil {
+		return nil, err
+	}
+	if found != nil {
+		return found, nil
+	}
+	on := tried[0]
+	if on.Proven == 0 {
+		on.Unproven = "no query pod is made, because no node has the Proof of the Requirement that a query pod is closed. " +
+			"The cluster's admin " + proveHelp + "."
+	}
+	// A proven node that takes no new pod now, a cordoned one for example: the pod waits, and the scheduler tells why.
+	return on, nil
+}
+
+// Levels are the Levels of the Requirements that the node proves for class, by the word of each Requirement. The
+// value of a function (FunctionWork, FunctionDocker) is no Level, so it is not here.
+func Levels(node *corev1.Node, class string) map[string]string {
+	out := map[string]string{}
+	for req, l := range Proofs(node)[class] {
+		if req != FunctionWork && req != FunctionDocker {
+			out[string(req)] = string(l)
+		}
+	}
+	return out
+}
+
+// ProofClass is the RuntimeClass, or QueryPodClass, of the Proofs that a pod of the operator needs, as its node
+// affinity names them. Empty for a pod that needs none.
+func ProofClass(pod *corev1.Pod) string {
+	class, _, _ := proofNeeds(pod)
+	return class
+}
+
+// selectNodes is SelectNodes for a pod of the given kind (`Sandbox`, `script pod`), which needs the Proofs needs.
+func selectNodes(rec *ClusterRecord, docker bool, needs []Need, place *Placement, class, kind string, list NodeLister) (sn *SandboxNodes, why string, err error) {
 	classes := rec.Classes()
 	if class != "" {
 		if !slices.Contains(classes, class) {
@@ -233,8 +298,7 @@ func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, repos []jr2v1alpha1.Repo
 				"RuntimeClass with a name, which gives it a kernel of its own, can have Docker access (ADR-0085, ADR-0089)", nil
 		}
 	}
-	needs := rec.Needs(docker, NeedsACL(f, repos))
-	tried, found, proven, err := landings(classes, needs, &f.Placement, list)
+	tried, found, proven, err := landings(classes, needs, place, list)
 	if err != nil {
 		return nil, "", err
 	}
@@ -256,7 +320,7 @@ func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, repos []jr2v1alpha1.Repo
 	if err != nil {
 		return nil, "", err
 	}
-	tried, found, _, _ = landings(classes, needs, &f.Placement, func(sel labels.Selector) ([]corev1.Node, error) {
+	tried, found, _, _ = landings(classes, needs, place, func(sel labels.Selector) ([]corev1.Node, error) {
 		return slices.DeleteFunc(slices.Clone(nodes), func(n corev1.Node) bool { return !sel.Matches(labels.Set(n.Labels)) }), nil
 	})
 	if found != nil {
@@ -264,13 +328,13 @@ func SelectNodes(rec *ClusterRecord, f *WorkspaceFacts, repos []jr2v1alpha1.Repo
 	}
 	var causes []*unproven
 	for _, on := range tried {
-		c := unprovenCause(on.RuntimeClass, needs, sets.New(on.LeftOut...), &f.Placement, nodes)
+		c := unprovenCause(on.RuntimeClass, needs, sets.New(on.LeftOut...), place, nodes)
 		if c == nil {
 			return on, "", nil
 		}
 		causes = append(causes, c)
 	}
-	tried[0].Unproven = noSandboxWords(causes, needs)
+	tried[0].Unproven = notMadeWords(kind, causes, needs)
 	return tried[0], "", nil
 }
 
@@ -309,6 +373,9 @@ func landings(classes []string, needs []Need, place *Placement, list NodeLister)
 }
 
 func classWords(class string) string {
+	if class == QueryPodClass {
+		return "a query pod"
+	}
 	if class == NoRuntimeClass {
 		return "the cluster's default runtime"
 	}
@@ -359,7 +426,7 @@ func (p *Placement) admits(n *corev1.Node) bool {
 
 // runtimeClassName is the `runtimeClassName` of the pod.
 func (n *SandboxNodes) runtimeClassName() *string {
-	if n.RuntimeClass == NoRuntimeClass {
+	if n.RuntimeClass == NoRuntimeClass || n.RuntimeClass == QueryPodClass {
 		return nil
 	}
 	return ptr.To(n.RuntimeClass)
@@ -514,10 +581,10 @@ func (c *unproven) missing(who string) string {
 	return words
 }
 
-// noSandboxWords says why no Sandbox is made, from the cause of each RuntimeClass that the Workspace can
+// notMadeWords says why no pod of this kind (`Sandbox`, `script pod`) is made, from the cause of each RuntimeClass that the Workspace can
 // use, and what helps. No pod exists, so each cause is of the Proofs now or of the nodes that `jr2 up` left
 // out, whose one cause is their `/dev/shm` (Placement.LeftOut).
-func noSandboxWords(causes []*unproven, needs []Need) string {
+func notMadeWords(kind string, causes []*unproven, needs []Need) string {
 	var parts, help []string
 	for _, c := range causes {
 		if len(c.off) == 0 {
@@ -537,7 +604,11 @@ func noSandboxWords(causes []*unproven, needs []Need) string {
 	if slices.ContainsFunc(causes, func(c *unproven) bool { return len(c.off) == 0 }) {
 		help = append(help, "The cluster's admin "+proveHelp+".")
 	}
-	return "no Sandbox is made, because no node that it can use has the Proofs that the Workspace needs: " +
+	needer := "it"
+	if kind == "Sandbox" {
+		needer = "the Workspace"
+	}
+	return "no " + kind + " is made, because no node that it can use has the Proofs that " + needer + " needs: " +
 		strings.Join(parts, "; ") + ". " + strings.Join(help, " ")
 }
 

@@ -2,7 +2,8 @@
 // One body, four commands, one picked by the run's `mode`; the body's final output IS the
 // command's output, and the wrapper forwards it, so a scenario reads what the Machine routed on.
 //
-//   exit     `node -e process.exit(<code>)`  — the exit code is output, and the Machine routes on it
+//   exit     writes one line on stdout and one on stderr, and ends with <code> — the exit code is
+//            output, and so is each stream, apart
 //   argv     prints its own argv as JSON      — a shell metacharacter stays inside its one argument
 //   timeout  never ends, a 3s timeout        — the Harness kills the process group: `timeout`
 //   restart  counts its runs in a file, then waits 20s and prints the count — an Orchestrator
@@ -33,6 +34,7 @@ type BodyContext = BodyInput & { output?: CommandOutput };
 // A Machine with no Agent still declares a vocabulary; this one is never sent.
 const unused = defineEvent({ name: "noop", input: z.object({}) });
 
+const TWO_STREAMS = `console.log("to stdout");console.error("to stderr");process.exitCode=Number(process.argv[1])`;
 const COUNT_THEN_WAIT =
   `const fs=require("fs");fs.appendFileSync(".jr2-e2e-runs","x");` +
   `setTimeout(()=>console.log(fs.readFileSync(".jr2-e2e-runs","utf8")),20000)`;
@@ -43,7 +45,7 @@ export const body = jr2Setup({
   actors: {
     cut: worktree(),
     fail: fail(),
-    exit: command(["node", "-e", "process.exit(Number(process.argv[1]))", arg("code")]),
+    exit: command(["node", "-e", TWO_STREAMS, arg("code")]),
     argv: command(["node", "-e", "console.log(JSON.stringify(process.argv.slice(1)))", arg("text")]),
     timeout: command(["node", "-e", "setInterval(()=>{},1000)"], { timeout: "3s" }),
     restart: command(["node", "-e", COUNT_THEN_WAIT], { timeout: "2m" }),

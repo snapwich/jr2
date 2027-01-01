@@ -41,8 +41,18 @@ it bad text.
 A Chart gets nothing else. A lent Effect keeps its url, its argv and its secrets, so a Chart fills only its input. A
 lent [`worktree()`](../reference/authoring-surface/worktree.md) must state `expect`, because a Chart cannot state it. A
 Chart reads the cut with the kit guard `jr2.ready`, then gives the same literal path as `cwd` and `worktree`. A Chart
-has no url, no secret, no image and no Repo of its own. The Open body also decides where each Turn of the Chart runs: in
-the Sandbox of its `workspace()`, or on the [Instance Harness](../reference/glossary.md#instance-harness).
+has no url, no secret, no image and no Repo of its own.
+
+A lent [Script](../reference/glossary.md#script) or [Query](../reference/glossary.md#query) is a lent Effect too, by its
+slot in `lends.effects`. The Chart decides when it runs, and gives its input. The function, its programs, its calls,
+their secrets, its timeout and its `pin` stay in your code. The Chart reads its outcome with the guard `jr2.returned`,
+and it takes `event.output` whole. So give a lent function a narrow `input` schema: that schema is the one bound on what
+the Chart can ask for. A lent Gate slot keeps its look, and a lent Pool keeps its Source, also when each reads with a
+Query. A Chart gives a lent Gate slot only its `meta`.
+[Lend a Script or a Query](../guides/let-an-agent-write-a-chart.md#lend-a-script-or-a-query) has an example.
+
+The Open body also decides where each Turn of the Chart runs: in the Sandbox of its `workspace()`, or on the
+[Instance Harness](../reference/glossary.md#instance-harness).
 
 ## What a Chart holds
 
@@ -54,7 +64,8 @@ limits:
   and at most 2000 transitions, 2000 actions and 2000 invokes.
 - Each `invoke.src` is a lent slot key or an Agent of the Chart. Each guard, action and delay is a lent name. Each Chart
   also has the guard `jr2.failure`, which is true on an `onError` when the error is a Failure, the guard `jr2.ready`,
-  which is true on an `onDone` when the cut is `ready`, and the guard `jr2.sentBy` with `params = { id }`, which is
+  which is true on an `onDone` when the cut is `ready`, the guard `jr2.returned`, which is true on the `onDone` of a
+  lent Script or Query when its function returned a value, and the guard `jr2.sentBy` with `params = { id }`, which is
   [`sentBy`](../reference/authoring-surface/sentby.md) (see [The Sender](the-menu.md#the-sender)).
 - A state that invokes an Agent can route [`agent.fault`](../reference/mechanism-events.md#agent-fault) in its `on`, but
   it does not have to. When no transition of the Chart takes `agent.fault`, the Open body sends it, unchanged, to the
@@ -63,6 +74,9 @@ limits:
 - Its events, with a JSON Schema for the input of each, written as TOML tables. An Agent of the Chart picks these
   events.
 - Its own Agents, under `agents`, each with a model that the Open body allows.
+- A way to its end. A Chart ends at a final state directly under `states`, or as a
+  [Failure](../reference/glossary.md#failure) at a state that runs a lent `fail`. A final state inside another state
+  does not end it, and a parallel state does not end with its regions.
 - Its `context`, and its `output`, at the root beside `states`. jr2 resolves the `output` when the Chart gets to a final
   state. A state has no `output`: a Chart has no `onDone` on a state that could read one, and the door refuses it.
 - Only the values that JSON has. TOML has no `null`. A TOML date is not a Chart value, so write a date as a string, in
@@ -124,6 +138,9 @@ gives the line and the column. Then it reads the whole Chart, and gives one line
 - each event that no state handles, and each payload schema that uses a part that jr2 does not check
 - each model that the Open body does not allow
 - each loop with no guard, and each Agent state that nothing can end
+- a state from which the Chart can never end, such as a state whose edges have no `target`. The door does not find each
+  one: it does not read whether a guard can be true or whether an event comes, and it can miss one below a parallel
+  state or in a Chart with a history state. A ceiling stops such a Chart.
 - each Reference that nothing supplies, such as `{{context.summary}}` when no `set` writes `summary`
 
 A report has at most 50 lines, and a line has at most 1000 characters. When there are more problems, the last line gives
@@ -186,7 +203,8 @@ the states of the Chart while it runs.
 - An Agent of a Chart has a model that the Open body allows, and a Workspace access that it allows.
 - A Reference starts at `context`, `event` or `input`, and something must supply it.
 - The door refuses the whole Chart when it finds one problem, and it lists each problem.
-- A Chart cannot go past a ceiling. The Open body then stops it.
+- A Chart cannot go past a ceiling. The Open body then stops it. The data of a Chart that runs, such as its context, has
+  a bound too: 4 MiB as JSON, and 256 levels deep. The Open body then ends with the ceiling `size`.
 - Only a wrapper with a `chartSchema` field in its input takes a Chart in the run input, and keeps named Charts.
 - A Chart file and a runtime Chart with the same name: the Chart file wins, and the runtime Chart is unrunnable.
 

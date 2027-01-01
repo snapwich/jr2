@@ -1,8 +1,8 @@
 // `jr2 down [--all] [--yes] [-n <ns>] [--context <ctx>]` (ADR-0019): remove the instance from the
 // cluster — its namespace and everything `jr2 up` converged into it, its NetworkPolicies of the Fence
 // included (ADR-0084). Confirms unless `--yes` (deleting a namespace takes the runs, the store PVC, and
-// every Workspace object with its pair). `--all` also uninstalls the per-cluster operator with its two
-// CRDs (whose delete takes each Workspace and Command object of the cluster) and the admission policy that
+// every Workspace object with its pair). `--all` also uninstalls the per-cluster operator with its three
+// CRDs (whose delete takes each Workspace, Command and Function object of the cluster) and the admission policy that
 // bounds its writes, `jr2-operator-boundary`, with its binding (ADR-0001), the admission policy of
 // Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085), and jr2's admission policies of
 // agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD and its
@@ -13,7 +13,9 @@
 //
 // `jr2 down` installs and removes nothing on a node, as `jr2 up` does (ADR-0019): what `jr2 cluster init` installed
 // stays until `jr2 cluster remove` (ADR-0085). `--all` deletes the cluster's record, and then takes the Proofs off the
-// nodes: no Proof stays when its RuntimeClass leaves the record (ADR-0089).
+// nodes: no Proof stays when its RuntimeClass leaves the record (ADR-0089). It takes them one more time after
+// `jr2-system` went, because no record names the Proof of a query pod, so a command that runs at the same time and writes
+// that one back does not take it off.
 //
 // It also sweeps IMAGES — on the host daemon that built them and, on kind, on every node (ADR-0039).
 // Content addressing means ten Dockerfile iterations leave ten full images per store — invisible to
@@ -40,6 +42,7 @@ import {
   operatorManifest,
 } from "../converge/deploy.ts";
 import type { NodeObject } from "../converge/nodes.ts";
+import { proofLabel, QUERY_POD, QUERY_PROOF } from "../converge/proofs.ts";
 import { deleteTrialNamespaces } from "../converge/trial-namespace.ts";
 import { takeProofs } from "../converge/trials.ts";
 import { resolveRoot } from "../instance.ts";
@@ -71,8 +74,8 @@ export async function down(args: string[], io: Io): Promise<number> {
     return 1;
   }
 
-  // `--all` removes what each Instance of the cluster needs: the operator, its CRDs (with each Workspace and Command
-  // object of the cluster), the admission policies (with them, the refusal of a privileged pod in a namespace that
+  // `--all` removes what each Instance of the cluster needs: the operator, its CRDs (with each Workspace, Command
+  // and Function object of the cluster), the admission policies (with them, the refusal of a privileged pod in a namespace that
   // Docker access made `privileged`), jr2's record of the nodes and the capability key. So it refuses while another
   // namespace has the Instance label, and names each one. No flag overrides it: the user removes each other Instance
   // first, with a `jr2 down` of its own.
@@ -113,8 +116,8 @@ export async function down(args: string[], io: Io): Promise<number> {
   }
 
   const scope = values.all
-    ? " AND the per-cluster operator with its CRDs workspaces.jr2.dev and commands.jr2.dev, which deletes each " +
-      "Workspace and Command object of the cluster; the admission " +
+    ? " AND the per-cluster operator with its CRDs workspaces.jr2.dev, commands.jr2.dev and " +
+      "functions.jr2.dev, which deletes each Workspace, Command and Function object of the cluster; the admission " +
       `policy of Docker access ${SANDBOX_PRIVILEGED_POLICY} with its binding; and the admission ` +
       "policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 " +
       "installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, " +
@@ -138,14 +141,21 @@ export async function down(args: string[], io: Io): Promise<number> {
   // The record, then the Proofs, then the rest (ADR-0089). The admission policy `jr2-sandbox-privileged` reads the Proofs
   // alone, so one that stays would admit a privileged container on a RuntimeClass that a later record does not name. A
   // command that writes Proofs reads the record after its writes, so one that runs at the same time finds the record gone
-  // and takes its own Proofs off. Before the Instance too: `--all` runs only while the Instance is there, so after a
-  // refusal here, a later run can do it all.
+  // and takes its own Proofs off, but for the one of a query pod, which goes one more time below. Before the Instance too:
+  // `--all` runs only while the Instance is there, so after a refusal here, a later run can do it all.
+  const takeEachProof = async () =>
+    takeProofs(kube, {
+      nodes: await kube.listJson<NodeObject>({ kind: "node", ...ctx }),
+      kept: [],
+      queryPod: true,
+      ...ctx,
+    });
   if (values.all) {
     activity(io, `deleting the cluster's record (${RECORD_OBJECT})`);
     await kube.deleteObject({ kind: "configmap", name: CLUSTER_RECORD, namespace: OPERATOR_NAMESPACE, ...ctx });
     activity(io, "taking each Proof off each node");
     try {
-      await takeProofs(kube, { nodes: await kube.listJson<NodeObject>({ kind: "node", ...ctx }), kept: [], ...ctx });
+      await takeEachProof();
     } catch (err) {
       throw new Error(
         `${(err as Error).message}\nThe cluster's record is deleted, a node can still have a Proof, and nothing else was ` +
@@ -158,6 +168,7 @@ export async function down(args: string[], io: Io): Promise<number> {
   activity(io, `deleting namespace "${namespace}" (runs, store, and Sandboxes go with it)`);
   await kube.deleteObject({ kind: "Namespace", name: namespace, ...ctx });
 
+  let code = 0;
   // BEFORE the sweep, not after: while the operator Deployment stands, its pod is a live root and
   // the operator image would survive its own uninstall.
   if (values.all) {
@@ -174,6 +185,18 @@ export async function down(args: string[], io: Io): Promise<number> {
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });
     // The policy that bounds the operator's writes (ADR-0001), after the operator: it bounds the operator to the end.
     await removeOperatorBoundary(kube, { ...ctx, log: (line) => activity(io, line) });
+    // The pods of a Trial run in `jr2-system`, so no Trial of a query pod can pass from here.
+    try {
+      await takeEachProof();
+    } catch (err) {
+      activity(
+        io,
+        "warning: jr2 could not make sure that the Proof of a query pod is off each node: " +
+          `${err instanceof Error ? err.message : err}\nA jr2 command that ran at the same time can have written it back. ` +
+          `To take it off, run: kubectl label nodes --all ${proofLabel(QUERY_PROOF, QUERY_POD)}- (ADR-0089)`,
+      );
+      code = 1;
+    }
   }
 
   // AFTER both deletes, which is the whole mechanism (see the module doc): `deleteObject` waits, so
@@ -190,5 +213,5 @@ export async function down(args: string[], io: Io): Promise<number> {
   }
 
   activity(io, "removed");
-  return 0;
+  return code;
 }

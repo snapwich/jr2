@@ -11,11 +11,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// CommandSpec is what the Orchestrator asks for: one Command pod for one credentialed `command`
-// Effect (ADR-0001, ADR-0068). It names its Workspace object, the Effect by its slot in the
-// Assembly, and a random value. The image, the Size, the env and the Secrets of the pod are in the
-// converged ConfigMap under that Workspace and slot. So an object cannot name an image, a Secret,
-// a Size or a host: this spec has no field for them.
+// CommandSpec is what the Orchestrator asks for: one Command pod, for one `command` Effect with a
+// secret, a `pin` or `files`, or for the programs of one pinned Script (ADR-0001, ADR-0068, ADR-0090). It names
+// its Workspace object, the Effect by its id in that Workspace, and a random value. The image, the Size and the
+// Secrets of the pod are in the converged ConfigMap under that Workspace and id, and a command that names no secret
+// and a Script have none there. So an object cannot name an image, a Secret, a Size or a host: this spec has no field for them.
 //
 // Each field is fixed at create: the operator makes the pod one time, so a later change could
 // reach no pod.
@@ -28,14 +28,13 @@ type CommandSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="workspace is immutable"
 	Workspace string `json:"workspace"`
 
-	// Slot is the Effect's slot in the Assembly: the key of the command's facts under its
-	// Workspace in the converged ConfigMap (ADR-0067, ADR-0068).
+	// Command is the id of the command, or of the pinned Script, in its Workspace: the key of the facts of its
+	// Command pod in the converged ConfigMap (ADR-0067, ADR-0068). It is made from the route to the Machine of the
+	// Effect and from its slot there, because two Machines of one Workspace can each have a command at one slot name.
 	// +required
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f]+$`
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="slot is immutable"
-	Slot string `json:"slot"`
+	// +kubebuilder:validation:Pattern=`^cmd-[0-9a-f]{16}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="command is immutable"
+	Command string `json:"command"`
 
 	// Value is the random value that the Command pod's guest agent gives at the start of its
 	// connection to the Effector, by which the Effector knows the pod (ADR-0068, ADR-0084). It is
@@ -65,7 +64,7 @@ const (
 	// the operator makes no second pod.
 	CommandLost CommandPhase = "Lost"
 	// CommandRefused: the object asks for what the operator does not make: its Workspace object
-	// is absent or not Ready, or the converged ConfigMap holds no command at its slot. The
+	// is absent or not Ready, or the converged ConfigMap holds no command of its id. The
 	// operator makes nothing for it. A last phase.
 	CommandRefused CommandPhase = "Refused"
 )
@@ -96,7 +95,7 @@ type CommandStatus struct {
 // +kubebuilder:resource:shortName=jcmd
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Workspace",type=string,JSONPath=`.spec.workspace`
-// +kubebuilder:printcolumn:name="Slot",type=string,JSONPath=`.spec.slot`
+// +kubebuilder:printcolumn:name="Command",type=string,JSONPath=`.spec.command`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && self.metadata.name.size() <= 63",message="the name of a Command object is a DNS label of at most 63 characters: it is the value of the label jr2.dev/command of its pod"
 

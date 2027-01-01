@@ -272,8 +272,14 @@ const WAITS_FOR = {
   replacement: "its Sandbox, which the operator makes again",
 } as const;
 
-/** Why the selected run's Workspaces wait (ADR-0064, ADR-0021), one line each, in the scheduler's,
- *  the quota's or the operator's own words. The diagram lights `placing` for every viewer; this reason
+/** What waits: a Workspace for its capacity, or the Effect of a slot, whose message has the whole reason. */
+const waitingHead = (w: WaitingLine): string =>
+  "slot" in w
+    ? `${w.slot}${w.child ? ` in ${w.child}` : ""} waits`
+    : `${w.child || "Workspace"} waits for ${WAITS_FOR[w.on]}`;
+
+/** Why the selected run's Workspaces and Effects wait (ADR-0064, ADR-0021, ADR-0090), one line each, in the scheduler's,
+ *  the quota's, the operator's or the bound's own words. The diagram lights `placing` for every viewer; this reason
  *  is guarded, so it is here only with a live token. */
 function waitingStrip(waiting: WaitingLine[]): JSX.Element {
   return h(
@@ -282,8 +288,8 @@ function waitingStrip(waiting: WaitingLine[]): JSX.Element {
     waiting.map((w) =>
       h(
         "li",
-        { key: w.child },
-        h("span", { class: "waiting-head" }, `${w.child || "Workspace"} waits for ${WAITS_FOR[w.on]}`),
+        { key: "slot" in w ? `${w.child}/${w.slot}` : w.child },
+        h("span", { class: "waiting-head" }, waitingHead(w)),
         h("span", { class: "dim", title: w.since }, ` since ${new Date(w.since).toLocaleTimeString()}`),
         h("div", { class: "waiting-message" }, w.message),
       ),

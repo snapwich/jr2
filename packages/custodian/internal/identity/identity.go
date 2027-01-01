@@ -292,13 +292,15 @@ var errNotOrchestrator = errors.New("the client did not prove the Orchestrator's
 // and a client certificate that MUST carry orchestrator. Go checks, in the handshake, that the
 // client holds the private key of its certificate (CertificateVerify); VerifyConnection compares
 // the key, so a client with no certificate or another key ends the handshake before any request is
-// read. A resumed session is refused: each connection proves the key again.
+// read. It gives no session ticket, and it refuses a resumed session: each connection proves the key
+// again.
 func OrchestratorTLS(own tls.Certificate, orchestrator ed25519.PublicKey) *tls.Config {
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{own},
-		ClientAuth:   tls.RequireAnyClientCert,
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{own},
+		ClientAuth:             tls.RequireAnyClientCert,
+		SessionTicketsDisabled: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if cs.DidResume || cs.Version != tls.VersionTLS13 || len(cs.PeerCertificates) == 0 {
 				return errNotOrchestrator

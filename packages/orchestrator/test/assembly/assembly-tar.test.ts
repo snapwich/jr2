@@ -20,12 +20,15 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { AssemblyTarRefusal, packAssembly, unpackAssembly } from "../../src/assembly/assembly-tar.ts";
+import { functionTrees } from "../../src/assembly/function-tree.ts";
+import { AssemblyTarRefusal, packAssembly, packFunctionTree, unpackAssembly } from "../../src/assembly/assembly-tar.ts";
+import { encodeFrame, MAX_TREE_CHUNK_BYTES, orchestratorFrames } from "../../src/effects/function-wire.ts";
 import { assemblyHash } from "../../src/lib/content-hash.ts";
 
 const tmp = (tag: string) => mkdtemp(join(tmpdir(), `jr2-asmtar-${tag}-`));
@@ -158,6 +161,33 @@ test("a tree survives the round trip: directories (an empty one too), files with
   assert.equal(await assemblyHash(out), await assemblyHash(src));
 });
 
+test("the tree of a function is the Assembly without `images/` and `jr2.config.ts` of its root, and each other entry with such a name stays (ADR-0069, ADR-0090)", async () => {
+  const src = await fixtureTree();
+  await mkdir(join(src, "lib", "images"), { recursive: true });
+  await writeFile(join(src, "lib", "images", "logo.txt"), "x");
+  await writeFile(join(src, "lib", "jr2.config.ts"), "x");
+  await symlink("../images/box", join(src, "lib", "box"));
+  const out = join(await tmp("out"), "tree");
+  await unpackAssembly(await packFunctionTree(src), out);
+  const kept = (await listTree(src)).filter((line) => !/^[DFL] (images|jr2\.config\.ts)[ /]/.test(line));
+  assert.equal(kept.length, (await listTree(src)).length - 4, "images, images/box, its file, and the config");
+  assert.deepEqual(await listTree(out), kept);
+  assert.equal(await readlink(join(out, "lib", "box")), "../images/box");
+
+  // The same bytes, as the frames of the wire carry them to the pod.
+  const tree = await packFunctionTree(src);
+  const reader = orchestratorFrames();
+  const start = { frame: "start", function: "e1", kind: "query", assembly: "0123456789ab" } as const;
+  reader.push(encodeFrame({ ...start, address: { file: "workflows/ping.ts", path: [{ actor: "count" }] } }));
+  const got: Uint8Array[] = [];
+  for (let at = 0; at < tree.length; at += MAX_TREE_CHUNK_BYTES) {
+    const { frames, fault } = reader.push(encodeFrame({ frame: "tree" }, tree.subarray(at, at + MAX_TREE_CHUNK_BYTES)));
+    assert.equal(fault, undefined);
+    got.push(...frames.map((f) => f.body));
+  }
+  assert.ok(Buffer.concat(got).equals(tree));
+});
+
 test("unpack reads a stream as well as a buffer, in chunks that split headers and bodies", async () => {
   const src = await fixtureTree();
   const archive = await packAssembly(src);
@@ -210,6 +240,36 @@ test("a long path rides the ustar prefix split", async () => {
   const out = join(await tmp("out"), "tree");
   await unpackAssembly(await packAssembly(src), out);
   assert.deepEqual(await listTree(out), await listTree(src));
+});
+
+test("pack with a bound counts the archive to the byte, and refuses a tree above it before it reads a file", async () => {
+  const dir = await fixtureTree();
+  await writeFile(join(dir, `${"n".repeat(130)}.js`), "x");
+  const without = new Set(["images"]);
+  const { length } = await packAssembly(dir, without);
+  assert.equal((await packAssembly(dir, without, length)).length, length);
+  // A file of 8 GiB with no blocks: a read of it throws another error.
+  await truncate(join(dir, "big.bin"), 2 ** 33 - 1);
+  for (const most of [length, length - 1]) {
+    await assert.rejects(packAssembly(dir, without, most), (err: unknown) => {
+      assert.ok(err instanceof AssemblyTarRefusal);
+      assert.match(err.message, new RegExp(`more than ${most} bytes without images`));
+      return true;
+    });
+  }
+});
+
+test("a tree that is too large for the pod of a function is measured one time, and another failure is tried again", async () => {
+  const dir = await tmp("trees");
+  const root = join(dir, ".jr2", "assemblies", "0123456789ab");
+  const tree = functionTrees(dir);
+  await assert.rejects(tree("0123456789ab"), /ENOENT/);
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "a"), "");
+  await truncate(join(root, "a"), 2 ** 33 - 1);
+  await assert.rejects(tree("0123456789ab"), /more than 33554432 bytes without images and jr2\.config\.ts/);
+  await rm(join(root, "a"));
+  await assert.rejects(tree("0123456789ab"), /more than 33554432 bytes/);
 });
 
 test("pack refuses an absolute symlink target, naming the entry", async () => {

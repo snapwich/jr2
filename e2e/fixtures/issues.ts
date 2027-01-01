@@ -23,7 +23,7 @@ export const machine = pool(
       read: fromPromise(async (): Promise<Issue[]> => {
         const url = readFileSync(join(process.cwd(), "issues-api.url"), "utf8").trim();
         const res = await fetch(`${url}/issues?labels=jr2&state=open`);
-        if (res.status !== 200) return [];
+        if (res.status !== 200) throw new Error(`the issue API answered ${res.status}`);
         return (await res.json()) as Issue[];
       }),
       hooks: {

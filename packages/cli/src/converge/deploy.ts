@@ -17,6 +17,7 @@ import {
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
+  FUNCTION_PORT,
   GIT_SSH_SECRET,
   heldSecretsSecret,
   containerEnvLiterals,
@@ -67,21 +68,23 @@ export const ORCHESTRATOR_UID = 65532;
 
 /**
  * The rules of the Orchestrator's Role in its namespace, whole (ADR-0001): the Orchestrator only asks. It creates a
- * Workspace object for each Sandbox and a Command object for each credentialed command, reads them and their status
- * through a list and a watch, patches a Workspace object's hold and shutdown time, and deletes each one. It has no
- * right on a `/status` subresource, on pods, Secrets, ConfigMaps, Services, NetworkPolicies or the Sandbox CR: the
- * operator composes all of those, and a Role with them would let a defect of the Orchestrator compose a pod.
+ * Workspace object for each Sandbox, a Command object for each command in a Command pod and a Function object for each
+ * script pod and query pod, reads them and their status through a list and a watch, patches a Workspace object's hold and
+ * shutdown time and a Function object's take, and deletes each one. The CRD of a Function object accepts its take one
+ * time and no other change. The Role has no right on a `/status` subresource, on pods, Secrets, ConfigMaps, Services,
+ * NetworkPolicies or the Sandbox CR: the operator composes all of those, and a Role with them would let a defect of the
+ * Orchestrator compose a pod.
  */
 export const ORCHESTRATOR_ROLE_RULES = [
   {
     apiGroups: ["jr2.dev"],
-    resources: ["workspaces", "commands"],
+    resources: ["workspaces", "commands", "functions"],
     verbs: ["create", "get", "list", "watch", "patch", "delete"],
   },
 ] as const;
 
-/** The label whose value says what a pod of an Instance is (ADR-0001, ADR-0084): `custodian`, `sandbox`, `command` or
- * `repo-cache`. The operator writes it on each pod that it composes. */
+/** The label whose value says what a pod of an Instance is (ADR-0001, ADR-0084): `custodian`, `sandbox`, `command`,
+ * `script`, `query` or `repo-cache`. The operator writes it on each pod that it composes. */
 export const LABEL_ROLE = "jr2.dev/role";
 /** The label whose value is the random id of a pair (ADR-0001): the operator writes it on each object of a
  * Workspace's pair, its Sandbox CR and its Custodian pod among them. */
@@ -105,6 +108,8 @@ export const POLICY_DENY_CUSTODIAN = "jr2-deny-custodian-ingress";
 export const POLICY_ORCHESTRATOR = "jr2-orchestrator";
 /** The NetworkPolicy that admits the Orchestrator to the Harness and the Effector of each Custodian (ADR-0058). */
 export const POLICY_CUSTODIAN_FROM_ORCHESTRATOR = "jr2-custodian-from-orchestrator";
+/** The NetworkPolicy that closes the pods of a function, each script pod and each query pod (ADR-0084, ADR-0090). */
+export const POLICY_CLOSE_FUNCTION_PODS = "jr2-close-function-pods";
 
 /** The spec of {@link POLICY_DENY_WORKSPACE_CODE}. The Fence's Trial in `jr2-system` has a policy of the same form
  * (fence-trial.ts). */
@@ -122,6 +127,26 @@ export const DENY_CUSTODIAN = {
   ingress: [],
 };
 
+/** The roles of the pods that run a function (ADR-0090): a script pod and a query pod. */
+export const FUNCTION_ROLES = ["script", "query"] as const;
+export type FunctionRole = (typeof FUNCTION_ROLES)[number];
+
+/** The spec of {@link POLICY_CLOSE_FUNCTION_PODS}: no egress, and ingress from this Instance's Orchestrator alone, on the
+ * one port of the wire. The operator writes no policy for these pods, so this one is whole. The labels and this form are
+ * in `packages/operator/testdata/function-pods.json`. The Trial of a query pod in `jr2-system` has a policy of the same
+ * form (query-trial.ts). */
+export const CLOSE_FUNCTION_PODS = {
+  podSelector: { matchExpressions: [{ key: LABEL_ROLE, operator: "In", values: [...FUNCTION_ROLES] }] },
+  policyTypes: ["Ingress", "Egress"],
+  ingress: [
+    {
+      from: [{ podSelector: { matchLabels: { app: ORCHESTRATOR_SERVICE } } }],
+      ports: [{ protocol: "TCP", port: FUNCTION_PORT }],
+    },
+  ],
+  egress: [],
+};
+
 /** The ports where the Orchestrator dials a Custodian, with mutual TLS (ADR-0058): its Harness and its Effector. */
 export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
 
@@ -136,10 +161,13 @@ export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
  *   Custodian's dial guard and the Egress list decide it (ADR-0084). Its pair's policy admits its Sandbox, its Command
  *   pods and the operator;
  * - each Custodian admits this Instance's Orchestrator to the ports of its Harness and its Effector;
+ * - each pod with the role `script` or `query`, the pod of a function, gets no egress, and admits this Instance's
+ *   Orchestrator alone, on the port of its wire (ADR-0058). The operator writes no policy for them;
  * - the Orchestrator admits the Custodians of its namespace to its listener for Harnesses, and no other pod. Its API
  *   port stays open, as it is with no policy: the CLI's port-forward, an ingress (`--url`) and a foreign dispatch
  *   (ADR-0071) reach it there. Its metrics port is open too, because the scraper is in another namespace (ADR-0087).
- *   Its egress stays open: it dials the API server, each Custodian and the trace endpoint of the config.
+ *   Its egress stays open: it dials the API server, each Custodian, each pod of a function and the trace
+ *   endpoint of the config.
  *
  * Every selector is a label of the Instance's own pods in this namespace, never an address.
  */
@@ -174,6 +202,12 @@ export function namespacePolicies(opts: { name: string; namespace: string }): st
         policyTypes: ["Ingress"],
         ingress: [{ from: [{ podSelector: orchestrator }], ports: CUSTODIAN_ORCHESTRATOR_PORTS.map(tcp) }],
       },
+    },
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(POLICY_CLOSE_FUNCTION_PODS),
+      spec: CLOSE_FUNCTION_PODS,
     },
     {
       apiVersion: "networking.k8s.io/v1",
@@ -448,7 +482,7 @@ export function priorityClassObjects(classes: PriorityClasses | undefined): stri
             PRIORITY_CLASS_SANDBOX,
             1000,
             "Never",
-            "jr2 Sandboxes and the Instance Harness: never preempted by ordinary pods, never preempting (ADR-0060)",
+            "jr2 Sandboxes, their Custodians, Command pods, script pods and query pods: never preempted by ordinary pods, never preempting (ADR-0060)",
           ),
         ]
       : []),
@@ -596,7 +630,7 @@ export function instanceObjects(opts: {
     { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(ORCHESTRATOR_SA) },
     {
       // The Orchestrator only asks (ADR-0001): it writes a Workspace object for each Sandbox and a
-      // Command object for each credentialed command, reads their status, and deletes them. The
+      // Command object for each command in a Command pod, reads their status, and deletes them. The
       // operator composes every pod, Secret, ConfigMap, Service and NetworkPolicy of a pair from
       // them, so this Role has no rule on any of those kinds, none on a `/status` subresource (the
       // operator alone writes the status that the Orchestrator trusts), and none on the Sandbox CR.

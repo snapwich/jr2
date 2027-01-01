@@ -27,8 +27,7 @@ import {
 
 const leave = defineEvent({ name: "leave", input: z.object({}) });
 
-const tailOf = (output: CommandOutput): string =>
-  "tail" in output && typeof output.tail === "string" ? output.tail : JSON.stringify(output);
+const tailOf = (output: CommandOutput): string => ("stdout" in output ? output.stdout : JSON.stringify(output));
 
 // --- the child ---------------------------------------------------------------------------------
 

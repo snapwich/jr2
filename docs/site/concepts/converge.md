@@ -40,13 +40,13 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
     - **Orchestrator**: loads your Workflows
       - **Assembly**: your Workflows and your config
     - **jr2-instance Secret**: holds the Instance token
-    - **Fence**: the NetworkPolicies of the namespace
+    - **NetworkPolicies**: the Fence, and the policy that closes each pod of a function
     - **ServiceMonitor**: when the config sets `metrics.serviceMonitor`
     - **Instance Custodian**: when an Agent is Menu-only, an Effect runs there, or a Hook needs it
     - **Repo cache**: when a Machine has a Sandbox
   - ↓ the Orchestrator asks for each Workspace · ↑ the operator composes its pods
   - **jr2-system**: one for each cluster
-    - **operator**: composes the Custodian and the Sandbox of each Workspace
+    - **operator**: composes the Custodian and the Sandbox of each Workspace, and makes the pods of a function
   - **agent-sandbox-system**: one for each cluster
     - **agent-sandbox**: makes each Sandbox pod
   - **images**: that the pods run
@@ -61,7 +61,9 @@ which loads it. `jr2 run` and `jr2 send` do not apply objects to the cluster. Th
 `jr2-instance` Secret. Then they open a port forward to the Orchestrator for the time of the command. The Orchestrator
 starts the run. For each [Workspace](../reference/glossary.md#workspace) that the run needs, it writes a Workspace
 object. The operator composes the Custodian and the [Sandbox](../reference/glossary.md#sandbox) from it, and
-agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, see [Architecture](architecture.md).
+agent-sandbox makes the pod of the Sandbox. For a [Script](../reference/glossary.md#script) or a
+[Query](../reference/glossary.md#query), the Orchestrator writes a Function object, and the operator makes its pod. For
+all the parts of the cluster, see [Architecture](architecture.md).
 
 ## What jr2 up does
 
@@ -80,7 +82,8 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
    model whose provider does not use the API Anthropic Messages, and one whose models are not all on the provider of the
    Agent's model. Then `jr2 up`, and not `jr2 check`, names each Agent with a guest harness. It also warns that while a
    Turn of such an Agent is open, Workspace code in its Sandbox can act as that Agent.
-4. It makes the Assembly from the folder, and calculates its hash. See [The Assembly](#the-assembly).
+4. It makes the Assembly from the folder, and calculates its hash. See [The Assembly](#the-assembly). When a Machine has
+   a Script or a Query, it measures the part that the pod of a function gets, and refuses more than 32 MiB.
 5. It checks the Kubernetes version of the cluster.
 6. It checks that the namespace is this Instance's. It reads the nodes, for their platforms and for the
    [Sandbox nodes](../reference/glossary.md#sandbox-node). When a Machine has a Sandbox, it reads
@@ -101,27 +104,32 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
    [Trials](../reference/glossary.md#trial) run, and `jr2 up` writes their Proofs on the nodes. When a Machine names a
    [Node class](../reference/glossary.md#node-class), the Trials also include the nodes of that class. `jr2 up` leaves
    out each node that fails, and names it with the cause. It refuses to converge only when a Workspace has Sandbox nodes
-   and none of them can serve it.
+   and none of them can serve it. When a Machine has a Query, it also proves that a
+   [query pod](../reference/glossary.md#query-pod) is closed, on each node where an ordinary pod lands. It does so for
+   an Instance with no Workspace too, and refuses to converge when each such node fails.
 10. It builds the Sandbox Images.
 11. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress list and the
-    names of its secrets. The operator reads them when it composes a Workspace. For a Workspace with Docker access,
-    three server-side dry runs then test the namespace. It must permit the pod of the Docker daemon. The policy
-    `jr2-sandbox-privileged` must refuse the same pod with no RuntimeClass. It must also refuse one that is not held to
-    the proven nodes.
+    names of its secrets. They also hold the image of the pods of a function. The operator reads them when it composes a
+    Workspace or makes such a pod. For a Workspace with Docker access, three server-side dry runs then test the
+    namespace. It must permit the pod of the Docker daemon. The policy `jr2-sandbox-privileged` must refuse the same pod
+    with no RuntimeClass. It must also refuse one that is not held to the proven nodes.
 12. It applies the NetworkPolicies of the namespace: the Fence denies all traffic of each Sandbox and each
     [Command pod](../reference/glossary.md#command-pod) before the first such pod, and the operator later writes the
-    policy of each pair. When a Machine has a Sandbox, it then tries the Fence in this namespace. It does so on one
-    proven node of the Instance, and on one of each Node class that a Machine names. A short pod of the role of a
-    Sandbox dials the metadata address and the API server. It also dials the DNS of the cluster and the kubelet of its
-    node. It dials public IPv4 and IPv6 addresses, and a pod in the place of the Custodian of another pair. It dials
-    from its first instant and for 5 seconds. When one of them answers, `jr2 up` refuses to converge. The pod must reach
-    the one of its own pair. When no Machine has Docker access, `jr2 up` also makes sure that the namespace refuses a
-    privileged pod on the kernel of the node. Then it prints the Sandbox nodes, and warns when no node has room for a
-    Size. When the Instance has an Instance Custodian, `jr2 up` keeps it off each node where no Trial showed that the
-    Fence holds. A shorter list of such nodes restarts the pod of the Instance Custodian, so `jr2 up` leaves a node in
-    the list until the list must change for another reason. Then a node goes from the list only when a Trial of that
-    converge shows that the Fence holds there.
+    policy of each pair. The policy `jr2-close-function-pods` permits a
+    [script pod](../reference/glossary.md#script-pod) and a query pod no connection out, and only the Orchestrator can
+    connect to one. When a Machine has a Sandbox, it then tries the Fence in this namespace. It does so on one proven
+    node of the Instance, and on one of each Node class that a Machine names. A short pod of the role of a Sandbox dials
+    the metadata address and the API server. It also dials the DNS of the cluster and the kubelet of its node. It dials
+    public IPv4 and IPv6 addresses, and a pod in the place of the Custodian of another pair. It dials from its first
+    instant and for 5 seconds. When one of them answers, `jr2 up` refuses to converge. The pod must reach the one of its
+    own pair. When a Machine has a Script, a pod in the place of a script pod dials too, and must reach nothing. When a
+    Machine has a Query, jr2 does the same for a query pod, on one proven node. When no Machine has Docker access,
+    `jr2 up` also makes sure that the namespace refuses a privileged pod on the kernel of the node. Then it prints the
+    Sandbox nodes, and warns when no node has room for a Size. When the Instance has an Instance Custodian, `jr2 up`
+    keeps it off each node where no Trial showed that the Fence holds. A shorter list of such nodes restarts the pod of
+    the Instance Custodian, so `jr2 up` leaves a node in the list until the list must change for another reason. Then a
+    node goes from the list only when a Trial of that converge shows that the Fence holds there.
 13. It checks each model that an Agent uses: a [check pod](../reference/glossary.md#check-pod), made as a
     [Custodian](../reference/glossary.md#custodian) is made, asks the provider for one tool call for each model, as a
     Turn calls it. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The
@@ -147,11 +155,13 @@ agent-sandbox makes the pod of the Sandbox. For all the parts of the cluster, se
 records that `jr2 up` writes help it to skip work. They do not prove that the cluster is correct. The pods do.
 
 The Machines decide some parts. When no registered Machine makes a Sandbox, `jr2 up` builds no Sandbox Image, runs no
-Repo cache and runs no Trial of a Sandbox. It still tries the Fence when the Instance has an Instance Custodian. When no
-Agent has `workspace: "none"`, no Effect runs in the Instance Effector and no Hook needs it, there is no Instance
-Custodian. When the Machines stop using the Instance Custodian, `jr2 up` removes it from the namespace. When they stop
-using the Repo cache, `jr2 up` removes it after the last Sandbox is gone, because a run that still runs keeps its
-Sandbox. The image sweep removes a Sandbox Image that nothing names.
+Repo cache and runs no Trial of a Sandbox. A Query needs no Sandbox, but it needs its own Trial and the Instance
+Custodian, whose Effector makes its calls. `jr2 up` still tries the Fence when the Instance has an Instance Custodian.
+When no Agent has `workspace: "none"`, no Effect runs in the Instance Effector and no Hook needs it, there is no
+Instance Custodian. When the Machines stop using the Instance Custodian, `jr2 up` removes it from the namespace. When
+they stop using the Repo cache, `jr2 up` removes it after the last Sandbox is gone, because a run that still runs keeps
+its Sandbox. The Instance keeps [script pods](../reference/config.md#functions) ready only when a Workspace has a
+Script. The image sweep removes a Sandbox Image that nothing names.
 
 ## What a Sandbox needs of its cluster
 
@@ -163,16 +173,24 @@ before a Sandbox lands there. The cluster's admin selects the means, such as the
 
 A Requirement is one thing that the cluster must give:
 
-| Requirement                     | What must be true                                                                                                               | What needs it                             |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| The Fence                       | A Sandbox reaches only its own Custodian, from the first instant of its pod.                                                    | Each Workspace, and an Instance Custodian |
-| A kernel of its own             | A Sandbox does not run on the kernel of its node.                                                                               | Each Workspace                            |
-| No reach to the node            | A Sandbox cannot connect to its node through vsock, a kind of socket between a VM and its host. The Fence does not see vsock.   | Each Workspace                            |
-| The limits of the pod hold      | The seccomp profile of the pod is in force, and the cluster refuses a privileged pod on the kernel of the node.                 | Each Workspace                            |
-| Privilege stays in the Sandbox  | The cluster admits the privileged container of the Docker daemon only in a Sandbox that is held to nodes with the kernel Proof. | Docker access                             |
-| The bound of the operator holds | The operator can write only in the namespaces of the Instances.                                                                 | Each Instance                             |
+| Requirement                     | What must be true                                                                                                                                                                    | What needs it                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| The Fence                       | A Sandbox reaches only its own Custodian, from the first instant of its pod.                                                                                                         | Each Workspace, and an Instance Custodian |
+| A kernel of its own             | A Sandbox does not run on the kernel of its node.                                                                                                                                    | Each Workspace                            |
+| No reach to the node            | A Sandbox cannot connect to its node through vsock, a kind of socket between a VM and its host. The Fence does not see vsock.                                                        | Each Workspace                            |
+| The limits of the pod hold      | The seccomp profile of the pod is in force, and the cluster refuses a privileged pod on the kernel of the node.                                                                      | Each Workspace                            |
+| Privilege stays in the Sandbox  | The cluster admits the privileged container of the Docker daemon only in a Sandbox that is held to nodes with the kernel Proof.                                                      | Docker access                             |
+| A query pod is closed           | From its first packet, a query pod opens no connection, and takes one only from the Orchestrator. By no system call does a process in it get a vsock socket or a new user namespace. | Each Query                                |
+| The bound of the operator holds | The operator can write only in the namespaces of the Instances.                                                                                                                      | Each Instance                             |
 
 Thus the Machines decide what an Instance needs. An Instance with no Workspace needs nothing of a Sandbox node.
+
+A Script adds no Requirement. Its function runs in a script pod, on a node and a runtime that can hold the Sandbox of
+its Workspace. A Query has a Requirement of its own, because a query pod runs on the kernel of its node. No
+NetworkPolicy sees vsock. So jr2 puts a seccomp filter of its own on each query pod, before the function starts, and
+does not depend on the seccomp profile of the node. The Trial makes each call that the filter refuses. The filter closes
+the network of the pod. It does not hold hostile code, because such a pod still has the other system calls of the node's
+kernel.
 
 jr2 also tries two functions, which are not a part of the boundary. They are the file permissions that jr2 sets on
 `/work`, and, for Docker access, what a Docker daemon needs to work.
@@ -194,17 +212,20 @@ server that makes nothing. A Trial judges what happens, and not how the node is 
 know your CNI or your runtime. When a Trial cannot read a fact, that is a failure too.
 
 A Proof is the record on a node that a Trial passed there. It is for one RuntimeClass and for one version of the node's
-kernel. When that version changes, the Proof does not count. The bound of the operator is a fact of the cluster, so it
-has no Proof on a node.
+kernel. When that version changes, the Proof does not count. The Proof of a query pod is for no RuntimeClass, because
+such a pod uses the default runtime of the cluster. The bound of the operator is a fact of the cluster, so it has no
+Proof on a node.
 
-The operator places a Sandbox only on a node that has each Proof that its Workspace needs. The operator runs no Trial.
-[`jr2 up`](../reference/cli.md#up) runs the Trials at each converge, on the Sandbox nodes of the Instance.
-[`jr2 cluster prove`](../reference/cli.md#cluster-prove) runs them with no Instance, and
+The operator places a Sandbox only on a node that has each Proof that its Workspace needs. It places a query pod only on
+a node with the Proof of a query pod. The operator runs no Trial. [`jr2 up`](../reference/cli.md#up) runs the Trials at
+each converge, on the Sandbox nodes of the Instance. For a Query, it runs the Trial of a query pod on each node where an
+ordinary pod lands. [`jr2 cluster prove`](../reference/cli.md#cluster-prove) runs them with no Instance, and
 [`jr2 cluster init`](../reference/cli.md#cluster-init) ends with them. This has three results:
 
 - A node that joins the cluster gets no Sandbox until one of these commands tries it.
 - A node that fails gets no Sandbox, and the other nodes serve. The report names the node and the cause.
 - A node that loses a Proof gets no new Sandbox. A Sandbox that runs there continues, and `jr2 up` names it.
+- A node with no Proof of a query pod gets no query pod, and it can still get a Sandbox.
 
 The Trials add about 50 seconds to a converge on kind. `jr2 up` prints the result as the `requirements` lines, and
 [`jr2 status`](../reference/cli.md#status) shows the last result with its time.
@@ -212,7 +233,8 @@ The Trials add about 50 seconds to a converge on kind. `jr2 up` prints the resul
 ### Levels and the cluster's record
 
 A [Level](../reference/glossary.md#level) is how much of a Requirement the cluster must prove. An Instance always asks
-for the full Level. Two Requirements have lower Levels, which only the cluster's admin can accept:
+for the full Level. Two Requirements have lower Levels, which only the cluster's admin can accept. The others, such as
+that a query pod is closed, have none:
 
 | Requirement          | Lower Level    | What it gives up                                                                                                                    |
 | -------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -248,12 +270,12 @@ of the Instance.
 
 Each image that a converge uses is one of these kinds:
 
-| Image                                                 | Who owns it | What `jr2 up` does                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator` and `jr2-operator` at the tag of the Kit version. When the Machines need them, it also pulls the images of a Custodian (`jr2-harness`, `jr2-proxy`, `jr2-effector`), of a Sandbox (`jr2-guest`, and `jr2-sandbox` when the Instance has no `images/default`), `jr2-repo-cache`, and `jr2-dockerd` when a Machine has Docker access. |
-| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the image of the agent-sandbox controller by its tag and its digest. The images of kata-deploy are pulled the same way, when `jr2 cluster init` installs Kata.                                                                                                                                                                                         |
-| Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes.                                                                                                                                                                                                        |
-| Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                                                                                                                                                                                                                             |
+| Image                                                 | Who owns it | What `jr2 up` does                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator` and `jr2-operator` at the tag of the Kit version. The pods of a function run `jr2-orchestrator` too, and the Trials run `jr2-harness`. When the Machines need them, it also pulls the images of a Custodian (`jr2-harness`, `jr2-proxy`, `jr2-effector`), of a Sandbox (`jr2-guest`, and `jr2-sandbox` when the Instance has no `images/default`), `jr2-repo-cache`, and `jr2-dockerd` when a Machine has Docker access. |
+| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the image of the agent-sandbox controller by its tag and its digest. The images of kata-deploy are pulled the same way, when `jr2 cluster init` installs Kata.                                                                                                                                                                                                                                                                              |
+| Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes.                                                                                                                                                                                                                                                                                             |
+| Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Each Workspace has a Custodian of its own, outside its Sandbox. Its three containers are Kit images, the same for each
 Workspace ([Architecture](architecture.md#the-custodian)). [Workspaces](workspaces.md#the-sandbox-image) explains what a
@@ -298,6 +320,9 @@ Orchestrator that runs.
 - **The Kit packages come from the image.** `jr2 up` removes `@jr2/orchestrator` and each package that it needs, such as
   `xstate` and `zod`, from the Assembly. The Orchestrator uses its own copies. A second copy of one of these packages
   makes Machines whose [Menus](../reference/glossary.md#menu) are empty, so `jr2 up` refuses it.
+- **The pod of a function gets a part of it.** The Orchestrator sends the Assembly to each script pod and each query
+  pod, without the folder `images/` and `jr2.config.ts`. This part is at most 32 MiB, so keep each large file and each
+  package that no Workflow needs out of the Assembly.
 - **One hash for each Assembly.** The hash comes from the files and the paths of the Assembly. When the Orchestrator
   already has the Assembly with this hash, `jr2 up` does not publish it again.
 - **The Orchestrator checks it again.** Before it makes an Assembly current, the Orchestrator loads each Workflow and
@@ -366,15 +391,16 @@ gives the size that it removed: `swept <count> image(s) (<size>)`.
 
 `jr2 up` and [`jr2 down`](../reference/cli.md#down) remove the images. [`jr2 gc`](../reference/cli.md#gc) does the same
 work at a different time, for example when your disk is full. It also removes the Workspace objects past their shutdown
-time, and the converged facts of each Assembly that nothing holds. It asks the Repo cache to remove each Repo that no
-held Assembly binds and that no Custodian asked for in the last 7 days, by default. `--repo-ttl` changes the time.
-`jr2 gc --dry-run` shows what it would remove, and removes nothing.
+time, the Function objects that no run can use, with their pods, and the converged facts of each Assembly that nothing
+holds. It asks the Repo cache to remove each Repo that no held Assembly binds and that no Custodian asked for in the
+last 7 days, by default. `--repo-ttl` changes the time. `jr2 gc --dry-run` shows what it would remove, and removes
+nothing.
 
 `jr2 down` deletes the namespace of the Instance. The runs, the store of the runs and the Sandboxes go with it.
 `jr2 down --all` first deletes the cluster's record, and then takes each Proof off the nodes. It also removes the
-operator, jr2's admission policies, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
-cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2 cluster remove` does.
-[Clean up](../guides/clean-up.md) tells what it keeps and why.
+operator with its resource types, jr2's admission policies, and the agent-sandbox that jr2 installed. It keeps that
+agent-sandbox while the cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2 cluster remove`
+does. [Clean up](../guides/clean-up.md) tells what it keeps and why.
 
 ## Rules
 
@@ -394,6 +420,9 @@ cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2
   hold from the first packet of a pod gets no Sandbox.
 - `jr2 up` refuses to converge when a Workspace has Sandbox nodes and none of them has each Proof that the Workspace
   needs. When there is no Sandbox node now, it gives a warning.
+- `jr2 up` refuses to converge an Instance with a Query when no node where an ordinary pod lands proves that a query pod
+  is closed. When there is no such node now, it gives a warning.
+- `jr2 up` refuses a Script or a Query when the part of the Assembly for its pod is larger than 32 MiB.
 - `jr2 up` never accepts a lower Level. Only the cluster's admin does, with `jr2 cluster accept`.
 - `jr2 up` installs no runtime, and it changes nothing on a node but the Proofs of its Node object. `jr2 cluster init`
   installs Kata Containers, after it asks, and `jr2 cluster remove` removes it.
@@ -454,3 +483,5 @@ cluster has a Sandbox of another owner. It does not remove Kata Containers: `jr2
   a Sandbox runs on a kernel of its own, and only such a Sandbox gets Docker
 - [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md): jr2 states
   what a Sandbox requires of its cluster, and proves it
+- [ADR-0090](../reference/decisions/0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md): the
+  pods that run a Script and a Query

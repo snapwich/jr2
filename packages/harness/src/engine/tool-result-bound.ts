@@ -11,7 +11,7 @@
 // A model answer's calls end before the next request, and each result stays in the engine part,
 // in the next request and in the Harness's memory, together: so the calls of ONE model answer
 // decide what the Harness holds at once. Seven `grep` answers of 7.68 MB in one model answer took
-// the `harness` container past its 512Mi (tmp/redteam-v0.12.0/F.md, E-1). The engine takes up to
+// the `harness` container past a limit of 512Mi (tmp/redteam-v0.12.0/F.md, E-1). The engine takes up to
 // the step budget's calls in one model answer, so a bound on each result alone does not bound them.
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";

@@ -215,7 +215,7 @@ prevented it writing. An un-ended turn is a concurrent writer in a Workspace tha
   root Gate, an outside send), nor a child's error: every outcome of work is its output, and an error is a jr2 or config
   defect, so by default its message never reaches the model. The operator reads it: while a pick is outstanding, an
   error from a child below the Agent's state goes on the run's feed (`child-error`: the Agent, its pick, the child and
-  the message; Instance-token band, as `fault` is), and `jr2 run` and `jr2 watch` print it. An author who wants the
+  the message; for a Caller with `read`, as `fault` is), and `jr2 run` and `jr2 watch` print it. An author who wants the
   Agent told passes it explicitly: `answer(...)` on the `onError` route (ADR-0067), or an `onError` route to a state
   whose prompt carries it. With none, the answer carries no reply, and its words say only that ("No reply came back for
   it"): never that nothing ran, because a timer or an outside event may have stopped work that did run. The pick's

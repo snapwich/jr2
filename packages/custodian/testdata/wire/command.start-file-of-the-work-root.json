@@ -1,0 +1,25 @@
+{
+  "kind": "command",
+  "command": {
+    "argv": [
+      "wc",
+      {
+        "fileAt": "a.txt"
+      }
+    ],
+    "files": [
+      {
+        "to": "a.txt",
+        "from": {
+          "worktree": ".",
+          "path": "a.txt"
+        },
+        "sha256": "none"
+      }
+    ],
+    "tail": 4096,
+    "maxOutput": 65536,
+    "value": "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0"
+  },
+  "timeoutMs": 600000
+}

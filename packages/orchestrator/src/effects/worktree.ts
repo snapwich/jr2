@@ -11,7 +11,7 @@
 
 import { z } from "zod";
 import type { Duration, EffectLogic, LaterOutcome, Unknown } from "./effect.ts";
-import { commandWith } from "./command-effect.ts";
+import { cutWith } from "./command-effect.ts";
 import { createExecPort } from "../turns/harness-client.ts";
 import { harnessWireOf } from "../turns/harness-transport.ts";
 import type { Handoff, HandoffCarrier } from "./handoff.ts";
@@ -205,14 +205,13 @@ export function worktreeWith(
   options: WorktreeOptions = {},
   carrier?: HandoffCarrier,
 ): EffectLogic<WorktreeInput, WorktreeOutput> {
-  return commandWith(
+  return cutWith(
     portFactory,
     ["/opt/jr2/bin/node", "/opt/jr2/src/cut.ts"],
-    { timeout: options.timeout ?? "10m" },
-    undefined,
     { ...(options.expect !== undefined ? { expect: options.expect } : {}) },
+    { timeout: options.timeout ?? "10m" },
     carrier,
-  ) as unknown as EffectLogic<WorktreeInput, WorktreeOutput>;
+  ) as EffectLogic<WorktreeInput, WorktreeOutput>;
 }
 
 /**

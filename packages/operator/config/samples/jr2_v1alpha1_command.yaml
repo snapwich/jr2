@@ -1,11 +1,11 @@
 # A Command object as the Orchestrator writes it (ADR-0001, ADR-0068): its Workspace object, the
-# Effect's slot, and a random value. The image, the Size, the env and the Secrets of the pod are in
-# the converged ConfigMap under that Workspace and slot (see testdata/converged.json).
+# command's id in that Workspace, and a random value. The image, the Size and the Secrets of the pod
+# are in the converged ConfigMap under that Workspace and id (see testdata/converged.json).
 apiVersion: jr2.dev/v1alpha1
 kind: Command
 metadata:
   name: cmd-run1-deploy-0001
 spec:
   workspace: ws-run1-coder-0123456789ab
-  slot: deploy
+  command: cmd-208cccb5dad21a62
   value: value-cmd-0123456789abcdef

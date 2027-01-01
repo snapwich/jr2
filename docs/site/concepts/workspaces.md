@@ -75,8 +75,10 @@ The Agents with [Working tools](../reference/glossary.md#working-tools) in the b
 [Harness](../reference/glossary.md#harness) of the Workspace's Custodian runs their Turns, and runs their programs in
 the Sandbox. An Agent with `workspace: "none"` runs on the
 [Instance Harness](../reference/glossary.md#instance-harness), also when its state is in a body. A `command`
-[Effect](../reference/glossary.md#effect) that names no secret runs in the Sandbox too. A `push` runs in the Effector of
-the Workspace's Custodian (see [Effects](effects.md)).
+[Effect](../reference/glossary.md#effect) with no secret, no `pin` and no `files` runs in the Sandbox too. A
+[Script](../reference/glossary.md#script) starts its programs there, but its function runs in a
+[script pod](../reference/glossary.md#script-pod), outside the Sandbox. A `push` runs in the Effector of the Workspace's
+Custodian (see [Effects](effects.md)).
 
 ## Repos and Repo Slots
 
@@ -186,10 +188,11 @@ a base that the Sandbox sends. Thus an Agent cannot send the Repo cache or the p
 A large file uses the disk of `/work` more than one time. The clone keeps one copy of it in its own LFS store.
 `default/` and each Worktree that holds the file keep one more copy each.
 
-A `command` that names an [Effect secret](../reference/glossary.md#effect-secret) does not get the large files. It runs
-in a Command pod, on its own clone of one commit, and in that clone each large file is its pointer. Thus such a
-`command` cannot read the contents of a large file. A `command` with no Effect secret, an Agent, and an `http` Effect
-with a file body read the Worktree, so they get the contents.
+A `command` that runs on a commit does not get the large files. It has a `pin`, or an
+[Effect secret](../reference/glossary.md#effect-secret) and no `files`. It runs in a Command pod, on its own clone of
+that commit, and in that clone each large file is its pointer. To give it a large file, name the file in `files`: jr2
+reads it from the Worktree. A Script with a `pin` gets the pointers too, and it has no `files`. A `command` in the
+Sandbox, an Agent, and an `http` Effect with a file body read the Worktree too, so they get the contents.
 
 The clone and each cut check out no submodule. The folder of a submodule stays empty. A Workspace that works in the code
 of a submodule binds that Repo as a Repo Slot of its own. The example binds `handbook` beside `app` in this way.
@@ -222,10 +225,12 @@ In a Workspace with no Repo:
 - Type the body's input as `Workspaced<RunInput, never>`. The handles are `{ repos: {} }`.
 - An Agent's Turn that gives no `cwd` works in `/work`. The Agent's `workspace` access is the same as in each Workspace:
   `"write"` gives it `write`, `edit` and `bash`, and `"read"` gives it `bash` only.
-- A `command` with no Effect secret runs in `/work`.
+- A `command` with no Effect secret runs in `/work`, and so do the programs of a Script. A `command` with `files` gets
+  files of `/work`.
 - An `http` Effect sends a file of `/work` with `file(path)`. The path is relative to `/work`.
-- A `worktree()` needs a Repo Slot, a `push` needs a branch, and a `command` with an Effect secret runs on a commit.
-  Thus `jr2 up` refuses all three.
+- A `worktree()` needs a Repo Slot, and a `push` needs a branch. A `command` or a Script with a `pin` runs on a commit,
+  and so does a `command` with an Effect secret and neither `files` nor `worktree: false`. Thus `jr2 up` refuses all of
+  these.
 
 jr2 deletes `/work` with the Sandbox. Send what must stay before the body ends, as the example does with `upload`. The
 secret `files` that `upload` names is an entry of the `secrets` list of `jr2.config.ts`, as each Effect secret is. A
@@ -267,7 +272,8 @@ it copies in at the start of the pod ([The Sandbox Image](#the-sandbox-image)). 
 its Custodian, so the two lines go through it. The programs of the Sandbox send each name and each connection to
 `proxy`, which the next paragraphs explain. The Harness and the Effector send nothing into the Sandbox. The guest agent
 connects out to each of them, and they send their calls on that connection. The Harness runs each Working tool there,
-each stdio MCP server, and each `command` that names no secret. The Effector only reads a ref, a commit or a file.
+each stdio MCP server, each `command` that has no Command pod, and each program of a Script with no `pin`. The Effector
+only reads a ref, a commit or a file.
 
 The [MCP tools](../reference/glossary.md#mcp-tools) of an Agent come from two kinds of server. A stdio server is a
 program of your image, so it runs behind the Fence, as each other program of the Agent does. A remote server is a call
@@ -352,15 +358,16 @@ the Sandbox pod ([Architecture](architecture.md)). The Custodian pod holds jr2's
 `proxy` ([Architecture](architecture.md#the-custodian)). The Sandbox pod has the container `sandbox`, and up to two more
 when the Machine needs them:
 
-| Container                                                     | What runs in it                                                                                                                                |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sandbox`                                                     | The Sandbox Image, with the guest agent as its first process. Each program of the Agents' Working tools, and a `command` that names no secret. |
-| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                           |
-| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                 |
+| Container                                                     | What runs in it                                                                                                                                                                              |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox`                                                     | The Sandbox Image, with the guest agent as its first process. Each program of the Agents' Working tools, each `command` that has no Command pod, and each program of a Script with no `pin`. |
+| The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                                                                                         |
+| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                                                                                               |
 
 No Harness, no Effector and no secret of jr2's is in the Sandbox pod. An open Turn of a guest harness puts its token
-there, which `proxy` takes only for the Turn's models. A `command` that names an Effect secret runs in a Command pod of
-its own, behind the Fence of the Sandbox (see [Effects](effects.md#where-an-effect-runs)).
+there, which `proxy` takes only for the Turn's models. A `command` with an Effect secret, a `pin` or `files` runs in a
+Command pod of its own, behind the Fence of the Sandbox, and so do the programs of a Script with a `pin` (see
+[Effects](effects.md#where-an-effect-runs)).
 
 ### The kernel of a Sandbox
 
@@ -483,9 +490,9 @@ Workspace waits in Placing. To limit the nodes, set
 
 A Machine that needs a different kind of node names a [Node class](../reference/glossary.md#node-class):
 `workspace(body, { nodeClass: "highmem" })`. The Machine does not know the labels of your cluster, so your
-`jr2.config.ts` gives the nodes, in [`sandbox.nodeClasses`](../reference/config.md#sandbox-nodeclasses). The Sandbox and
-the Command pods of that Workspace then run only on those nodes. A Node class says only where a Sandbox runs. It gives
-no device, such as a GPU, and no Size. See
+`jr2.config.ts` gives the nodes, in [`sandbox.nodeClasses`](../reference/config.md#sandbox-nodeclasses). The Sandbox,
+the Command pods and the script pods of that Workspace then run only on those nodes. A Node class says only where a
+Sandbox runs. It gives no device, such as a GPU, and no Size. See
 [Send a Workspace to other nodes](../guides/move-from-kind-to-a-shared-cluster.md#send-a-workspace-to-other-nodes).
 
 After Placing, the pod has 120 seconds to become ready. In rare cases, the container runtime of the node cannot start a
@@ -577,9 +584,11 @@ a container does not lose the Workspace: the pods and `/work` stay.
   [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md#rules) gives the text of the fault.
 - A cut whose large files the Repo cache cannot get, or cannot get in the time that the cut has, is `refused`. The
   reason names the files. [Cut a Worktree](../guides/cut-a-worktree.md#rules) gives the text and the form of `<list>`.
-- A `command` that names an Effect secret gets the pointer of each large file, not its contents.
+- A `command` or a Script that runs on a commit gets the pointer of each large file, not its contents. A file of `files`
+  has its contents.
 - A `push` whose large files the LFS server does not hold after the upload is `rejected`, and nothing is pushed.
-- With no Repo Slot, `jr2 up` refuses a `worktree()`, a `push`, and a `command` that names an Effect secret.
+- With no Repo Slot, `jr2 up` refuses a `worktree()`, a `push`, a Script with a `pin`, and a `command` that runs on a
+  commit.
 - A Size has only `limits.memory` and `limits.cpu`. jr2 refuses `requests` and each other key.
 - A Sandbox reaches only the names that its Egress list permits, and the hosts of its Held secrets. The Custodian
   refuses a request to the host of a Held secret that carries no Stand-in.
@@ -589,11 +598,11 @@ a container does not lose the Workspace: the pods and `/work` stay.
 - A `git push` from the Sandbox to the host of a Repo of the Workspace is refused. A `push` Effect publishes a branch.
 - An entry with `*.` permits TLS and HTTP only. A protocol that sends no name needs an exact name.
 - `jr2 up` refuses a Size that leaves the `sandbox` container less than 256Mi of memory, or no cpu.
-- Under a Workspace with Repo Slots, a Turn states its `cwd`, and a `command`, a `push` and an `http` Effect with a file
-  body state their `worktree`. A Turn that wants `/work` states `cwd: "/work"`. An Agent with `workspace: "none"` needs
-  no `cwd`.
-- A `push`, a `command` that names an Effect secret, and an `http` Effect with a file body need a Worktree that a cut of
-  this run made.
+- Under a Workspace with Repo Slots, a Turn states its `cwd`, and a `command`, a Script, a `push` and an `http` Effect
+  with a file body state their `worktree`. A Turn that wants `/work` states `cwd: "/work"`. An Agent with
+  `workspace: "none"` needs no `cwd`.
+- A `push`, a `command` in a Command pod, and an `http` Effect with a file body need a Worktree that a cut of this run
+  made.
 - Under a Workspace with more than one Repo Slot, a `push` names its `slot`.
 - Docker access is `true`, `false`, or `{ enabled: true, resources }`.
 - A Sandbox lands only on a node that has each Proof that its Workspace needs.

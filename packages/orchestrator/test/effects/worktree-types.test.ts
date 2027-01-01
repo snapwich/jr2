@@ -43,7 +43,8 @@ const parts = {
   run: command(["npm", "test"]),
   lint: command(["eslint", arg("file")]),
   merge: command(["git", "merge", arg("branch")]),
-  secured: command(["deploy"], { env: { TOKEN: secret("t") } }),
+  secured: command(["deploy"], { secrets: { TOKEN: secret("t") } }),
+  sign: command(["cosign", "version"], { secrets: { TOKEN: secret("t") }, worktree: false }),
   openRun: command(openPart),
   send: http({
     method: "PUT",
@@ -113,6 +114,8 @@ export function correct() {
     ...ctx,
     states: { a: { invoke: { src: "lint", input: { file: "a.ts", worktree: "/work/app/x" } } } },
   });
+  // A command with `worktree: false` and no `arg()` has nothing in its input, so the invoke needs none.
+  void s.createMachine({ ...ctx, states: { a: { invoke: { src: "sign" } } } });
   // An argv slot may be called `branch`: only the kit's own keys are refused.
   void s.createMachine({
     ...ctx,
@@ -408,8 +411,8 @@ export function noExhaustive(output: WorktreeOutput, found: WorktreeFound) {
   const nothing: never = found;
   void nothing;
 }
-// A bad Worktree on a command is `exited` 127, so a `.tail` read after that narrowing keeps working.
-export const tailOf = (output: CommandOutput): string => (output.outcome === "exited" ? output.tail : "");
+// A bad Worktree on a command is `exited` 127, so a `.stderr` read after that narrowing has the reason.
+export const wordsOf = (output: CommandOutput): string => (output.outcome === "exited" ? output.stderr : "");
 
 export function falseRefusals() {
   // ---- 4. FALSE REFUSALS: these paths are correct, and tsc refuses them -----------------------------

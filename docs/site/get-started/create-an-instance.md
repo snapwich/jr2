@@ -82,6 +82,8 @@ jr2 up
 `jr2 up` checks the folder with the TypeScript compiler before it changes the cluster. Then it converges the cluster of
 your current kubectl context. The first time, it asks before it makes the namespace. Type `y`:
 
+<!-- output: not run -->
+
 ```text
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
@@ -93,7 +95,7 @@ first contact: deploy instance "my-instance" to context kind-jr2 (create namespa
 platforms: linux/amd64 (from 1 schedulable node(s))
 images: installed kit — the published v<version> Kit images orchestrator, operator, pulled from ghcr.io/snapwich
 …
-fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
+fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator, jr2-close-function-pods and jr2-orchestrator
 …
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>

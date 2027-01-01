@@ -12,8 +12,11 @@ import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
 import { gate, isGateSlot, lookFault } from "../../src/authoring/gate.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
-import { http } from "../../src/effects/http-effect.ts";
+import { createEffectorClient } from "../../src/effects/effector-wire.ts";
+import { http, httpWith } from "../../src/effects/http-effect.ts";
 import { command } from "../../src/effects/command-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { script } from "../../src/effects/script-effect.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import { customize } from "../../src/authoring/customize.ts";
 import { open } from "../../src/turns/open.ts";
@@ -22,7 +25,9 @@ import { gateAddress, type RegistrationTable } from "../../src/turns/registratio
 import { seatsOf, vocabularyOf } from "../../src/turns/vocabulary.ts";
 import { gateLookWarnings } from "../../src/assembly/assembly-checks.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
+import { FakeEffector } from "../_effector.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";
+import { telemetry } from "../_telemetry.ts";
 
 const approve = defineEvent({ name: "approve", input: z.object({ by: z.string() }) });
 const proposed = defineEvent({ name: "proposed", input: z.object({}) });
@@ -108,12 +113,28 @@ test("gate() refuses a spec it cannot run", () => {
   );
 });
 
-test("a look's read is an http Effect marked idempotent, or a promise: gate() refuses another", () => {
+const REQUEST = { method: "GET", url: "https://forge.example.com/api", idempotent: true } as const;
+const Fact = z.object({ state: z.string() });
+const stateQuery = () => query(async () => ({ state: "approved" }), { output: Fact, uses: { pr: http(REQUEST) } });
+
+test("a look's read is an http Effect marked idempotent, a Query, or a promise: gate() refuses another", () => {
   const until = () => undefined;
   const input = () => ({});
   const plain = http({ method: "GET", url: "https://forge.example.com/api" });
   const idempotent = http({ method: "GET", url: "https://forge.example.com/api", idempotent: true });
   assert.match(lookFault({ read: plain, input, until }) ?? "", /not marked idempotent: true/);
+  assert.equal(lookFault({ read: stateQuery(), input, until }), undefined);
+  for (const mark of [{}, { idempotent: true }]) {
+    const read = script(async () => ({ state: "x" }), { output: Fact, ...mark });
+    assert.match(
+      lookFault({ read, input, until }) ?? "",
+      /^its look's read is a Script, also not one marked idempotent: true — a Script needs a Workspace.*when none is open/,
+    );
+  }
+  assert.match(
+    lookFault({ read: "review", input, until }) ?? "",
+    /is none of the three that it can be: .* a Query, or a promise/,
+  );
   assert.equal(lookFault({ read: idempotent, input, until }), undefined);
   assert.match(lookFault({ read: command(["true"]), input, until }) ?? "", /a command Effect/);
   assert.equal(lookFault({ read: fromPromise(async () => 1), input, until }), undefined);
@@ -123,7 +144,10 @@ test("a look's read is an http Effect marked idempotent, or a promise: gate() re
   );
   assert.equal(lookFault("none"), undefined);
   assert.equal(lookFault(open), undefined);
-  assert.throws(() => gate({ delivers: [approve], look: { read: plain, input, until } }), /gate\(\): its look reads/);
+  assert.throws(
+    () => gate({ delivers: [approve], look: { read: plain, input, until } }),
+    /gate\(\): its look's read is an http/,
+  );
 });
 
 test("delivers reads as audience external: an Agent below the Gate does not have it on its Menu (ADR-0015)", () => {
@@ -254,7 +278,8 @@ test("the look reads after the Gate registers: a fact that is already there move
 
 test("the look reads again every `every` while the fact is not there, and stops once the run takes its event", async () => {
   const fact: Fact = { state: "pending", reads: 0 };
-  const host = new RunHost({ store: await mkStore() });
+  const seen = telemetry();
+  const host = new RunHost({ store: await mkStore(), tap: seen.tap });
   host.register(def(lookedMachine(fact, "0.02s")));
   const { runId } = await host.start("looked", { pr: "https://forge/pr/1" });
   await waitFor(() => fact.reads >= 3);
@@ -265,6 +290,61 @@ test("the look reads again every `every` while the fact is not there, and stops 
   const reads = fact.reads;
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(fact.reads, reads, "no read after the run took its event");
+  assert.deepEqual(seen.series("jr2_reads_ended"), {
+    "workflow=looked,kind=look,cause=start,outcome=passed": 1,
+    "workflow=looked,kind=look,cause=timer,outcome=passed": reads - 1,
+  });
+  await host.close();
+});
+
+test("a look's http read that got no status of 200 to 299 is a failed read in the log, and `until` still gets its output", async (t) => {
+  const lines = t.mock.method(console, "error", () => {});
+  const fake = new FakeEffector();
+  const seen: unknown[] = [];
+  const counted = telemetry();
+  const review = gate({
+    delivers: [approve],
+    look: {
+      read: httpWith(() => createEffectorClient({ transport: fake.transport }), {
+        method: "GET",
+        url: "https://forge.example.com/pr/1",
+        idempotent: true,
+      }),
+      input: () => ({}),
+      every: "0.02s",
+      until: (out) => {
+        seen.push(out.outcome === "response" ? out.status : out.outcome);
+        return out.outcome === "response" && out.status === 200 ? { type: "approve", by: "look" } : undefined;
+      },
+    },
+  });
+  const machine = jr2Setup({ events: [approve], actors: { review } }).createMachine({
+    id: "looked",
+    initial: "inReview",
+    states: { inReview: { invoke: { src: "review" }, on: { approve: "merged" } }, merged: { type: "final" } },
+  });
+  const host = new RunHost({
+    store: await mkStore(),
+    tap: counted.tap,
+    effector: () => ({ placement: "instance" as const, service: "svc:8082" }),
+  });
+  host.register({ name: "looked", machine, provide: () => ({}) });
+  const { runId } = await host.start("looked");
+  const answer = { outcome: "response", headers: {}, contentType: "text/plain", size: 4, body: "busy" };
+  const failures = () => lines.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("read-failed"));
+  await waitFor(() => fake.starts.length === 1);
+  fake.settle({ ...answer, status: 503 });
+  await waitFor(() => fake.starts.length === 2);
+  assert.equal(failures().length, 1);
+  assert.match(failures()[0]!, /status 503: busy/);
+  fake.settle({ ...answer, status: 200 });
+  assert.equal((await settled(host, runId)).status, "done");
+  assert.deepEqual(seen, [503, 200]);
+  assert.equal(failures().length, 1, "a read that passed is no line");
+  assert.deepEqual(counted.series("jr2_reads_ended"), {
+    "workflow=looked,kind=look,cause=start,outcome=failed": 1,
+    "workflow=looked,kind=look,cause=timer,outcome=passed": 1,
+  });
   await host.close();
 });
 
@@ -277,12 +357,14 @@ test("a restore looks again: a fact that came while the Orchestrator was down re
   await waitFor(() => fact.reads === 1);
   await first.close();
   fact.state = "approved";
-  const second = new RunHost({ store });
+  const seen = telemetry();
+  const second = new RunHost({ store, tap: seen.tap });
   second.register(def(lookedMachine(fact, "1h" as `${number}s`)));
   assert.deepEqual((await second.restore()).reattached, [runId]);
   const done = await settled(second, runId);
   assert.equal(done.status, "done");
   assert.equal(fact.reads, 2);
+  assert.deepEqual(seen.series("jr2_reads_ended"), { "workflow=looked,kind=look,cause=start,outcome=passed": 1 });
   await second.close();
 });
 
@@ -386,6 +468,48 @@ test("jr2 up warns about a hooked Gate with no look and no after on its state", 
       'lost in an outage stops the run until a person answers the Gate: give it a look, or look: "none" for a Gate ' +
       "that hears a command (ADR-0011)",
   ]);
+});
+
+test("a look that reads with a Query fails each read in the log while the Orchestrator can run none, and the run goes on", async (t) => {
+  const lines = t.mock.method(console, "error", () => {});
+  const review = gate({
+    delivers: [approve],
+    look: {
+      read: stateQuery(),
+      input: () => undefined,
+      every: "0.02s",
+      until: () => ({ type: "approve", by: "look" }),
+    },
+  });
+  const machine = jr2Setup({ events: [approve], actors: { review } }).createMachine({
+    id: "looked",
+    initial: "inReview",
+    states: { inReview: { invoke: { src: "review" }, on: { approve: "merged" } }, merged: { type: "final" } },
+  });
+  const host = new RunHost({ store: await mkStore() });
+  host.register({ name: "looked", machine, provide: () => ({}) });
+  const { runId } = await host.start("looked");
+  const failures = () => lines.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("read-failed"));
+  await waitFor(() => failures().length >= 2);
+  assert.match(failures()[0]!, /query .* this Orchestrator has no cluster/);
+  assert.equal(host.status(runId)?.value, "inReview", "`until` got no output, and the Gate stays open");
+  await host.close();
+});
+
+test("a look's Query is an Effect of its slot, with the calls that jr2 up places", () => {
+  const review = gate({
+    delivers: [approve],
+    look: { read: stateQuery(), input: () => undefined, until: () => undefined },
+  });
+  const machine = jr2Setup({ events: [approve], actors: { review } }).createMachine({
+    id: "w",
+    initial: "a",
+    states: { a: { invoke: { src: "review" }, on: { approve: "b" } }, b: { type: "final" } },
+  });
+  assert.deepEqual(
+    partsOf([machine]).effects.map((e) => [e.name, e.kind, e.kind === "query" && Object.keys(e.uses)]),
+    [["review.look", "query", ["pr"]]],
+  );
 });
 
 test("a look's http read is an Effect that jr2 up places in the Instance Effector", () => {

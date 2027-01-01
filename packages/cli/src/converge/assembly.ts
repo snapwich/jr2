@@ -13,8 +13,14 @@
 import { lstat, mkdtemp, readdir, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { assemblyHash, discoverModules, KIT_VERSION } from "@jr2/orchestrator/internal";
-import { lockfileInstall, type BuildPort } from "./build.ts";
+import {
+  assemblyHash,
+  discoverModules,
+  KIT_VERSION,
+  MAX_ASSEMBLY_TREE_BYTES,
+  packFunctionTree,
+} from "@jr2/orchestrator/internal";
+import { formatBytes, lockfileInstall, type BuildPort } from "./build.ts";
 
 const ORCHESTRATOR = "@jr2/orchestrator";
 
@@ -379,6 +385,69 @@ export async function checkSealed(dir: string): Promise<void> {
     }
   };
   await walk(dir);
+}
+
+// --- what the pod of a function gets --------------------------------------------------------------
+
+/** What `jr2 up` says of the tree that each script pod and each query pod gets (ADR-0090): its size, or the refusal. */
+export type FunctionTree = { line: string } | { refused: string };
+
+/** How many of the largest parts of a tree a refusal names. */
+const LARGEST_PARTS = 3;
+
+/**
+ * Measure the tree that each script pod and each query pod gets of the staged Assembly at `dir` (ADR-0069, ADR-0090). The
+ * size is that of the archive that the Orchestrator sends, so what passes here passes the reader of the wire. `max` is for
+ * a test.
+ */
+export async function functionTreeOf(dir: string, max = MAX_ASSEMBLY_TREE_BYTES): Promise<FunctionTree> {
+  const bytes = (await packFunctionTree(dir)).length;
+  const what = "without images/ and jr2.config.ts";
+  if (bytes <= max) {
+    return {
+      line:
+        `functions: each script pod and each query pod gets the tree of the Assembly ${what}: ${formatBytes(bytes)}, ` +
+        `and the most is ${formatBytes(max)} (ADR-0090)`,
+    };
+  }
+  const largest = (await partsBySize(dir))
+    .slice(0, LARGEST_PARTS)
+    .map(([part, size]) => `${part} (${formatBytes(size)})`)
+    .join(", ");
+  return {
+    refused:
+      `the tree of the Assembly ${what} is ${formatBytes(bytes)} (${bytes} bytes), and the most is ` +
+      `${formatBytes(max)} (${max} bytes): each script pod and each query pod gets the whole tree (ADR-0090). Its largest ` +
+      `parts: ${largest}. Remove a dependency that no Workflow needs from \`dependencies\`, or keep a file out of the ` +
+      "Assembly: move it out of the folder of the Instance, or, when the Instance is a member of a pnpm workspace and has " +
+      "no lockfile of its own, leave it out of the `files` list in package.json",
+  };
+}
+
+/** The size of each part of the tree of a function, the largest first: an entry of the root, or one package of the root's
+ * `node_modules`. */
+async function partsBySize(dir: string): Promise<Array<[part: string, bytes: number]>> {
+  const sizeOf = async (path: string): Promise<number> => {
+    const st = await lstat(path);
+    if (!st.isDirectory()) return st.isFile() ? st.size : 0;
+    let sum = 0;
+    for (const name of await readdir(path)) sum += await sizeOf(join(path, name));
+    return sum;
+  };
+  const parts: string[] = [];
+  for (const name of await readdir(dir)) {
+    if (name === "images" || name === "jr2.config.ts") continue;
+    if (name !== "node_modules") {
+      parts.push(name);
+      continue;
+    }
+    for (const pkg of await readdir(join(dir, name))) {
+      const scoped = pkg.startsWith("@") ? await readdir(join(dir, name, pkg)) : undefined;
+      parts.push(...(scoped?.map((s) => `${name}/${pkg}/${s}`) ?? [`${name}/${pkg}`]));
+    }
+  }
+  const sized = await Promise.all(parts.map(async (p) => [p, await sizeOf(join(dir, p))] as [string, number]));
+  return sized.sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1));
 }
 
 // --- where a host directory sits in the Assembly -------------------------------------------------

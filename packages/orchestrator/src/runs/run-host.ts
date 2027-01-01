@@ -78,6 +78,9 @@ import {
   type DispatchedBy,
   type DispatchStart,
   type FinalRead,
+  type EffectWait,
+  type FunctionPodWait,
+  type LookView,
   type Registration,
   type RetryTelemetry,
   type RunBinding,
@@ -127,7 +130,7 @@ import {
   type WorkspaceWait,
 } from "../authoring/workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
-import { composesSandbox, partsOf } from "../authoring/parts.ts";
+import { actorRoute, composesSandbox, partsOf } from "../authoring/parts.ts";
 import { namedExtraModels } from "../turns/guest-harness.ts";
 import type { JR2Config } from "../config/config.ts";
 import { failurePayload, isFailure, type FailureInput } from "../turns/fail.ts";
@@ -157,9 +160,21 @@ import {
 import { grantOpens } from "../config/tokens.ts";
 import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook } from "../authoring/pool.ts";
 import { sweptReadsDone, type AgentAdmission, type HarnessRestarts } from "../turns/actor.ts";
-import type { AnyHandler } from "../authoring/gate.ts";
-import { dropSavedTails, type EffectRow } from "../effects/effect.ts";
+import { isRelook, type AnyHandler } from "../authoring/gate.ts";
+import {
+  dropSavedTails,
+  functionSpent,
+  programsGoneWith,
+  programsLeftIn,
+  type EffectRow,
+  type ScriptProgram,
+} from "../effects/effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
+import type { FunctionDefinition } from "../effects/function-effect.ts";
+import { endProgramsLeft, type ProgramPorts } from "../effects/program-ends.ts";
+import type { FunctionService } from "../effects/function-service.ts";
+import type { FunctionAddress } from "../effects/function-wire.ts";
+import { addressesOf } from "../authoring/function-address.ts";
 import type { LevelSample } from "../telemetry/metrics.ts";
 import {
   bindRunEvent,
@@ -433,9 +448,20 @@ function runChildren(snapshot: unknown): RunChild[] {
  * scheduler, or room under the cluster owner's quota; `message` is the scheduler's or the API
  * server's own words; `since` (ISO) is when the wait began, kept across a changed reason and a
  * restart. `on: "replacement"` is the one wait of a Sandbox that has its node: its pod never started, the
- * operator makes it again one time, and `message` is the operator's words (ADR-0021).
+ * operator makes it again one time, and `message` is the operator's words (ADR-0021). `on: "function"` is a Script or a Query
+ * that waits (ADR-0090): `slot` names it, `child` is the Machine that invokes it, and `message` says for what. Before its
+ * function runs, it waits for its pod or for a bound. The bounds of a Query are `functions.maxQueryPods` and
+ * `functions.queryPodStartsPerSecond` of the config. For a Script no key of the config changes the bound: at most 4 Scripts
+ * with no `pin` of one Workspace run at one time, and at most 8 with a `pin` have a script pod. This wait is not in the
+ * timeout. While its function runs, one of its calls or answers can wait: an answer for its place in the pod, a program or
+ * a file call for room in the Harness, a call of a Query for room in the Effector, and a Script with a `pin` for its
+ * Command pod. This wait is in the timeout. `on: "effect"` is each other Effect that waits before it runs, with the same
+ * fields: a `command` for room in the Harness or for its Command pod, and an Effect of an Effector for room there
+ * (ADR-0068). jr2 tells a wait of the second and of the third sort when it lasts for one second.
  */
-export type RunWaiting = { child: string; on: "node" | "quota" | "replacement"; message: string; since: string };
+export type RunWaiting =
+  | { child: string; on: "node" | "quota" | "replacement"; message: string; since: string }
+  | ({ on: "function" | "effect" } & EffectWait);
 
 /**
  * Every Workspace in `placing` with a reason, and in `provisioning` while its Sandbox is made again
@@ -716,6 +742,8 @@ function senderCallerOf(by: CallerRecord): SenderCaller {
  * why, and how many open Gates of its kind and key gave nothing. */
 export type HookFanIn = {
   delivered: Array<{ run: string; workflow: string; gate: string; event: string }>;
+  /** The Gates whose handler gave `relook()`, and whose look reads again. Absent when there is none. */
+  relooked?: Array<{ run: string; workflow: string; gate: string }>;
   refused: Array<{ run: string; gate: string; event?: string; reason: string }>;
   ignored: number;
   /** Each Source's verdict (ADR-0017), one line for each Pool whose Source hears the kind and key. */
@@ -838,6 +866,13 @@ export type RunStatus = RunRecord & {
    * is one entry. Behind the token, like `context`: a branch name is the workflow's data. Absent
    * when the run cut none. */
   worktrees?: RunWorktree[];
+  /** The Scripts and the Queries of the run (ADR-0090), oldest first, read off its ledger: each one that runs, and the newest
+   * 50 that ended. It has how each one ended, the runs that it used, and the programs of a Script. Behind the token, like `context`: the name of a program is the Workflow's data.
+   * Absent when the run started none. */
+  functions?: RunFunction[];
+  /** How many older ones that ended `functions` leaves out. Not in the count: the reads of a look before its newest 20, which
+   * jr2 does not keep. */
+  functionsDropped?: number;
   /** What went wrong under the run (ADR-0087), in the order that jr2 recorded them: each memory
    * kill, kernel kill, lost Sandbox, Harness restart, Runaway, provider error and Orchestrator
    * restart that jr2 witnessed, once each, whether or not it ended the run. The last 50 recorded
@@ -866,6 +901,30 @@ export type RunStatus = RunRecord & {
 /** One Worktree a `worktree()` Effect of this run cut (ADR-0075): its Repo Slot, its path, and the
  * branch of the cut. `branch` is `null` for a detached Worktree. */
 export type RunWorktree = { slot: string; path: string; branch: string | null };
+
+/** One Script or Query of a run (ADR-0090), as its row of the ledger has it. */
+export type RunFunction = {
+  kind: "script" | "query";
+  slot: string;
+  /** The Machine that invokes it, by its actor path below the root of the run, joined by `/`, as {@link RunWaiting} has it.
+   * `""`: the root. */
+  child: string;
+  /** The id of the Effect, which the feed has too. */
+  effect: string;
+  /** How it ended; `running` while its state holds it, also while it waits for a pod (`waiting` says why); `aborted`: its
+   * state exited while it ran; or `error`: a defect of the Machine or of the Instance, and its state took `onError`. */
+  outcome: "running" | "aborted" | "error" | "returned" | "threw" | "invalid" | "timeout" | "unknown";
+  /** How many times jr2 ran the function, or asked a pod for it: more than 1 after a lost pod, and 0 when it had none. */
+  runs: number;
+  /** Of a Script: the programs that its newest run with one started, in the order of their starts, the newest 20. A program
+   * with no `outcome` runs, or, when the Script ended, jr2 ended it with the Script. Of the Scripts that ended, only the
+   * newest 20 keep them. */
+  programs?: ScriptProgram[];
+  /** How many more programs that run started. */
+  programsDropped?: number;
+  /** When its row was written: its start while it runs, else its end. ISO-8601. */
+  at: string;
+};
 
 /** One run a `dispatch` Effect of this run started (ADR-0071): its slot, the run, and when the
  * ledger row was written. */
@@ -996,6 +1055,11 @@ export type GateView = {
 export type GateInboxEntry = { runId: string; workflow: string } & GateView & {
     openedAt: string;
     hook?: string[];
+    /** The Gate's look, when it has one (ADR-0011): its last read, and how many reads in a row failed, since the Gate opened
+     * or the Orchestrator started. `waits`: its read waits, with the reason and since when (ISO-8601), as `RunStatus.waiting`
+     * has it: a Query for a query pod or for a bound (ADR-0090), an `http` for room in the Effector (ADR-0068). A read that
+     * waits has not failed. Absent when the look does not wait. */
+    look?: LookView & { waits?: { message: string; since: string } };
   };
 
 /** The name of a Gate (ADR-0078): its invoke id, which its events carry as their sender. */
@@ -1009,7 +1073,8 @@ function gateNameOf(reg: Registration): string {
  * the call writes no intent). A second end row (a settle after an abort) and a rewrite of a
  * settled row are no end. The outcome is the word of the output's `outcome`, or `aborted`. The
  * duration is known only from an intent row's time: an Effect that ended with no intent row has no
- * `startedAt`. `effectId` is the Effect's id in the ledger, and `slot` is the row's slot.
+ * `startedAt`. `effectId` is the Effect's id in the ledger, `slot` is the row's slot, and `parts` is the count of
+ * the programs of a Script or of the calls of a Query.
  */
 export function effectEnded(
   prior: EffectRow | undefined,
@@ -1028,6 +1093,7 @@ export function effectEnded(
     ...(Number.isFinite(started) ? { startedAt: started } : {}),
     effectId,
     slot: row.slot,
+    ...("parts" in row && row.parts !== undefined ? { parts: row.parts } : {}),
     labels: { kind: row.kind, outcome: typeof said === "string" ? said : "other" },
   };
 }
@@ -1496,9 +1562,14 @@ export type RunHostOptions = {
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  /** The ways to the programs that an aborted Effect left (ADR-0067). A test gives its own. */
+  programPorts?: ProgramPorts;
   /** The Command pods (ADR-0068), handed to every run's binding: a credentialed command writes a
    * Command object, and deletes it when it has read the outcome. Absent, such a command faults. */
   commandPods?: CommandPods;
+  /** The functions of the Instance (ADR-0090), handed to every run's binding: the pods of the Scripts and of the Queries.
+   * Absent, a Script and a Query fault. */
+  functions?: FunctionService;
   /**
    * Why a listed named Chart cannot run now, or undefined (ADR-0070): the registry of named Charts
    * keeps the unrunnable ones, never the host. An in-process `dispatch` of one is refused 409 with
@@ -1665,7 +1736,8 @@ type RunBlob = {
    * The Effect LEDGER (ADR-0067): one row per Effect, by its id — `intent` before the call,
    * `settled` with its output, `aborted` when its state exited while it ran. Same blob for the
    * snapshot's atomicity: an intent row is saved with the snapshot that holds its Effect, so a restore
-   * reads which Effects may have acted and runs none of them twice. A row is never dropped: the
+   * reads which Effects may have acted and runs none of them twice. The row of a state's Effect is
+   * never dropped (a look keeps those of its newest reads, `forgetEffect`): the
    * settled and aborted rows keep id, kind and outcome, the record of what the run's Effects did; a
    * settled row's output tail is dropped once a save carries its transition (`dropSavedTails`).
    */
@@ -1718,6 +1790,10 @@ type LiveRun = {
   holds: Map<string, Hold>;
   /** The Effect ledger (ADR-0067): persisted as `RunBlob.effects`, seeded on restore. */
   effects: Record<string, EffectRow>;
+  /** Why each Script or Query of the run waits, by the id of its Effect (ADR-0090). Not persisted. */
+  functionWaits: Map<string, FunctionPodWait>;
+  /** Why each other Effect of the run waits before it runs, by its id. */
+  effectWaits: Map<string, EffectWait>;
   /** Which Agent started each live child (ADR-0067): persisted as `RunBlob.childAgents`, seeded on restore. */
   childAgents: Record<string, ChildAgent>;
   /** The error that killed the run, if it errored (xstate serializes Error to `{}`, so the
@@ -1998,9 +2074,11 @@ export class RunHost {
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
   private readonly tap?: Tap;
+  private readonly programPorts?: ProgramPorts;
   private readonly harnessPinned?: (placement: string) => HarnessPinned;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly commandPods?: CommandPods;
+  private readonly functions?: FunctionService;
   private readonly unrunnableChart?: (name: string) => string | undefined;
   /**
    * Run id → what waits for that run to settle (ADR-0071): a `dispatch` with `wait`. Keyed by the
@@ -2021,6 +2099,8 @@ export class RunHost {
   private liveSetFailing = false;
   private readonly workflowDefs = new Map<string, WorkflowDef>();
   private readonly runs = new Map<string, LiveRun>();
+  /** The saves of each run by its Effect ledger: how many, and if the last one is on the disk (`recordEffect`). */
+  private readonly saves = new WeakMap<object, { count: number; last: Promise<boolean> }>();
   /** The Sandbox deletes of stopped Workspaces that are not done, by run and name
    * (`deleteStopped`, ADR-0012). Host-wide, not per run: a run that ended still has its deletes. */
   private readonly deletes = new Map<string, Promise<void>>();
@@ -2115,6 +2195,8 @@ export class RunHost {
     this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
     this.commandPods = opts.commandPods;
+    this.programPorts = opts.programPorts;
+    this.functions = opts.functions;
     this.unrunnableChart = opts.unrunnableChart;
     this.echoFactory = opts.echo;
     this.liveSetPush =
@@ -2149,6 +2231,9 @@ export class RunHost {
       }
       for (const turn of run.binding.openTurns?.values() ?? []) {
         out.push({ metric: "jr2_turns_open", labels: { workflow, agent: turn.agent }, value: 1 });
+      }
+      for (const { kind } of run.functionWaits.values()) {
+        out.push({ metric: "jr2_functions_waiting", labels: { kind }, value: 1 });
       }
       const workspaces = workspaceCounts(run.actor);
       out.push({ metric: "jr2_workspaces_waiting", labels: { workflow }, value: workspaces.waiting });
@@ -2981,6 +3066,8 @@ export class RunHost {
           const agents = blob.agents ?? {};
           const hydrated = reattachAgentRuns(blob.snapshot, agents);
 
+          // Read before the run goes on: an Effect that it starts and that ends now ends its own programs.
+          const left = programsLeftIn(blob.effects ?? {});
           const actor = this.spawn(
             this.assemble(def, blob.instanceId),
             { snapshot: hydrated as never },
@@ -3042,6 +3129,9 @@ export class RunHost {
           // records them again.
           startAndRearm(actor, blob.timers ?? [], this.now());
           counted?.();
+          // …and the end of the programs of each Effect that was aborted (ADR-0067), when the last process did not do it.
+          // The run does not wait for it.
+          if (restored) void endProgramsLeft(restored.binding, left, this.programPorts);
           // A run an earlier restore left live to retry is hosted now.
           this.unhosted.delete(stored.runId);
           reattached.push(stored.runId);
@@ -3965,12 +4055,22 @@ export class RunHost {
           .filter(([, keys]) => Object.keys(keys).length > 0)
           .map(([kind]) => kind)
           .sort();
+        const reads = reg.look?.effect();
+        const waits = reads === undefined ? undefined : (run.functionWaits.get(reads) ?? run.effectWaits.get(reads));
         out.push({
           runId: run.record.runId,
           workflow: runWorkflow,
           ...gateViewOf(reg),
           openedAt,
           ...(hooks.length ? { hook: hooks } : {}),
+          ...(reg.look
+            ? {
+                look: {
+                  ...reg.look.view(),
+                  ...(waits ? { waits: { message: waits.message, since: waits.since } } : {}),
+                },
+              }
+            : {}),
         });
       }
     }
@@ -4063,7 +4163,8 @@ export class RunHost {
    * A Hook's fan-in (ADR-0011): give one delivery to every open Gate, in every live run of a Workflow
    * that `may` names, whose handlers hear `kind` and `key`, and to nothing else. Each handler reads
    * `{ payload, meta, caller }` and gives one event of its Gate's `delivers`, or `undefined` (not a
-   * target: `ignored`). The event goes in as `jr2 send` sends it, with the Hook as its Caller, and
+   * target: `ignored`), or `relook()`: the Gate's look reads again (`relooked`). The event goes in as
+   * `jr2 send` sends it, with the Hook as its Caller, and
    * the run records the answer with the delivery's id. A handler that throws, an event that is not
    * in `delivers`, and an event that the run does not take now are each a line in `refused` and a
    * `hook-refused` mark on that run's feed: the run goes on. A Gate that already took this delivery
@@ -4134,6 +4235,21 @@ export class RunHost {
       }
       if (event === undefined) {
         out.ignored++;
+        continue;
+      }
+      if (isRelook(event)) {
+        const why = reg.look
+          ? reg.look.relook()
+          : "its handler gave relook(), and this Gate has no look that can read again";
+        if (why !== undefined) refuse(why);
+        else {
+          (out.relooked ??= []).push({ run: runId, workflow: run.record.workflow, gate: reg.id });
+          if (gateReply) {
+            replies.push(
+              runReply(place, () => gateReply({ state: "relooked", run: runId }, { meta, caller: d.caller })),
+            );
+          }
+        }
         continue;
       }
       const type = (event as { type?: unknown } | null)?.type;
@@ -4394,6 +4510,15 @@ export class RunHost {
     return run && this.liveStatus(run);
   }
 
+  /** Can the function of this Effect still run (ADR-0090)? Its row is there before its first Function object, and it is
+   * `intent` with no defect until the function has its outcome or its state exits. Undefined for a run that this host does
+   * not hold. Sync. */
+  functionRuns(runId: string, effect: string): boolean | undefined {
+    const run = this.runs.get(runId);
+    const row = run?.effects[effect];
+    return run && row?.state === "intent" && !("defect" in row && row.defect !== undefined);
+  }
+
   /**
    * Read a run's status, **reading through to the store** when it is no longer live (ADR-0009). A
    * completed run's final snapshot is persisted before `persist()` drops it from the registry, so a
@@ -4445,6 +4570,7 @@ export class RunHost {
         : {}),
       ...dispatchedField(blob.effects ?? {}),
       ...worktreesField(blob.effects ?? {}),
+      ...functionsField(blob.effects ?? {}),
       // A blob written before the fields has none, and shows none.
       ...runView(blob.incidents, blob.workspaces),
       ...usageField(blob.usage),
@@ -4763,7 +4889,8 @@ export class RunHost {
         if (binding) await sweptReadsDone(binding, name);
         // The figures and the kills that the pod holds, before it goes (ADR-0087).
         await this.readFinal(runId, name);
-        await port.destroy(name).catch((err: unknown) => {
+        const deleted = port.destroy(name).then(() => programsGoneWith(binding, name));
+        await deleted.catch((err: unknown) => {
           console.error(
             orchestratorLine(
               "delete-failed",
@@ -5646,7 +5773,9 @@ export class RunHost {
   private feed(run: LiveRun, event: RunFeedEvent): void {
     if (event.kind === "status") {
       run.latestStatus = event;
-    } else {
+    } else if (event.kind !== "effect") {
+      // Not the lines of an Effect: the echo does not print them, and the settled line has the whole output. So the answers of
+      // a run's Effects would stay in the memory of the Orchestrator (ADR-0060) while the run lives.
       run.feedSoFar.push(event);
       if (run.feedSoFar.length > FEED_SO_FAR_CAP) run.feedSoFar.shift();
     }
@@ -5703,7 +5832,11 @@ export class RunHost {
       value: snap.value,
       context: snap.context,
       children: runChildren(snap),
-      waiting: runWaiting(snap, run.actor.logic),
+      waiting: [
+        ...runWaiting(snap, run.actor.logic),
+        ...[...run.functionWaits.values()].map(({ kind: _kind, ...wait }) => ({ on: "function" as const, ...wait })),
+        ...[...run.effectWaits.values()].map((wait) => ({ on: "effect" as const, ...wait })),
+      ],
       held: heldOf(run.holds.values()),
       fault: run.fault,
       ...(run.cancelledBy ? { cancelledBy: run.cancelledBy } : {}),
@@ -5720,6 +5853,7 @@ export class RunHost {
         : {}),
       ...dispatchedField(run.effects),
       ...worktreesField(run.effects),
+      ...functionsField(run.effects),
       ...runView(run.incidents, run.workspaces),
       ...usageField(run.usage),
     };
@@ -5768,9 +5902,21 @@ export class RunHost {
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
-        if (live && this.runs.get(record.runId) === live) this.persist(live);
+        if (!live || this.runs.get(record.runId) !== live) return;
+        // A throw here has no caller, so it would end the Orchestrator and every run on it. It is a save that
+        // fails, as in `persist`: the run keeps its last saved snapshot.
+        try {
+          this.persist(live);
+        } catch (err) {
+          console.error(orchestratorLine("save-failed", ["run", record.runId], ["error", errorOf(err)]));
+          this.tellSaveFailed("run", record.runId);
+        }
       });
     };
+    const functionWaits: LiveRun["functionWaits"] = new Map();
+    const effectWaits: LiveRun["effectWaits"] = new Map();
+    /** The reads of looks that this process started, and the place of the Gate of each one. */
+    const looks = new Map<string, string>();
     const binding: RunBinding = {
       runId: record.runId,
       workflow: record.workflow,
@@ -5796,6 +5942,17 @@ export class RunHost {
       ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
       ...(this.commandPods ? { commandPods: this.commandPods } : {}),
+      ...(this.functions ? { functions: this.functions } : {}),
+      functionAddress: (definition) => functionAddressIn(def.machine, wrapperName(record.workflow), definition),
+      functionWaits: (effectId, wait) => {
+        if (wait === undefined) functionWaits.delete(effectId);
+        else functionWaits.set(effectId, wait);
+      },
+      effectWaits: (effectId, wait) => {
+        if (wait === undefined) effectWaits.delete(effectId);
+        else effectWaits.set(effectId, wait);
+      },
+      placementRoute: actorRoute,
       // The admission ledger's write half (ADR-0016): the Agent's Actor reports the durable handle the
       // moment the Harness admits it, and the ledger hits the store in the same RunBlob save. An
       // admission arriving around stop/untrack still lands in `agents` but skips the save,
@@ -5973,18 +6130,27 @@ export class RunHost {
       // it only when nothing else did. A row written around a park lands in memory and skips the save.
       effectRow: (effectId) => effects[effectId],
       effectRows: () => effects,
+      forgetEffect: (effectId) => {
+        delete effects[effectId];
+        looks.delete(effectId);
+      },
+      readsForLook: (effectId, look) => void looks.set(effectId, look),
       recordEffect: (effectId, row, save = "now") => {
         const prior = effects[effectId];
-        effects[effectId] = row;
+        const look = looks.get(effectId) ?? prior?.look;
+        effects[effectId] = look === undefined ? row : { ...row, look };
         // An Effect's end, once (ADR-0087): from its intent row or from no row, never a second end.
         const ended = effectEnded(prior, row, this.now(), effectId);
         if (ended) this.tell(record.runId, label, ended, standing);
-        const persist = (): void => {
+        const before = this.saves.get(effects)?.count ?? 0;
+        const persist = async (): Promise<boolean> => {
           const run = this.runs.get(record.runId);
-          if (run && run.effects === effects) this.persist(run);
+          if (run && run.effects === effects) return this.persist(run);
+          // The save that ended the run can have this row.
+          const saves = this.saves.get(effects);
+          return saves !== undefined && saves.count > before ? saves.last : false;
         };
-        if (save === "now") persist();
-        else queueMicrotask(persist);
+        return save === "now" ? persist() : Promise.resolve().then(persist);
       },
       heldAnswerDelivered: (instanceId) => {
         const hold = holds.get(instanceId);
@@ -6235,6 +6401,8 @@ export class RunHost {
       },
     });
     live = this.track(record, actor, def, label, agents, epochs, notices, binding, holds, effects, childAgents);
+    live.functionWaits = functionWaits;
+    live.effectWaits = effectWaits;
     // A restored run's state is not a change (ADR-0087).
     if (options.snapshot !== undefined) live.machineState = machineStateOf(actor.getSnapshot());
     return actor;
@@ -6264,6 +6432,8 @@ export class RunHost {
       holds,
       effects,
       childAgents,
+      functionWaits: new Map(),
+      effectWaits: new Map(),
       binding,
       answers: [],
       gatesOpenedAt: new Map(),
@@ -6360,13 +6530,17 @@ export class RunHost {
    * (ADR-0074), and "done" for a standing run's hand-over (ADR-0017). The error observer passes
    * "failed" for a Failure that no state caught, because xstate gives a Failure and a defect the
    * same `error` status (ADR-0073). It is the stored status and the one the feeds report.
+   *
+   * It gives true when the save is on the disk, and false when it failed or when there was none.
    */
-  private persist(run: LiveRun, terminal?: EndedStatus): Promise<void> {
+  private persist(run: LiveRun, terminal?: EndedStatus): Promise<boolean> {
     // A save that names no end, of an actor that the host stops, writes nothing. When the host ends
     // the run, its own save names the end ({@link end}). When it parks the run, the last save stays,
     // `live`, for restore (ADR-0025). xstate's `stopped` is never a run status.
     const machineStatus = (run.actor.getSnapshot() as { status?: string }).status ?? "active";
-    if (terminal === undefined && (run.ending !== undefined || machineStatus === "stopped")) return Promise.resolve();
+    if (terminal === undefined && (run.ending !== undefined || machineStatus === "stopped")) {
+      return Promise.resolve(false);
+    }
     // The holds first: an answer read at Rest, and a notice a route out raised, ride this same save.
     this.settleHolds(run);
     const snapshot = run.actor.getPersistedSnapshot();
@@ -6425,10 +6599,15 @@ export class RunHost {
     };
     // A save that fails is this run's fault, never the process's: an unhandled rejection would end
     // the Orchestrator and every run on it. The run keeps its last saved snapshot.
-    const saved = this.store.save(run.record.runId, blob, status).catch((err: unknown) => {
-      console.error(orchestratorLine("save-failed", ["run", run.record.runId], ["error", errorOf(err)]));
-      this.tellSaveFailed("run", run.record.runId);
-    });
+    const saved = this.store.save(run.record.runId, blob, status).then(
+      () => true,
+      (err: unknown) => {
+        console.error(orchestratorLine("save-failed", ["run", run.record.runId], ["error", errorOf(err)]));
+        this.tellSaveFailed("run", run.record.runId);
+        return false;
+      },
+    );
+    this.saves.set(run.effects, { count: (this.saves.get(run.effects)?.count ?? 0) + 1, last: saved });
     // The save is on disk (the store writes synchronously, ADR-0065): a settled row whose transition
     // it carries keeps no tail in the next one (ADR-0067).
     dropSavedTails(run.effects, snapshot);
@@ -6532,6 +6711,27 @@ function tookOf(run: LiveRun): { started: boolean; answered: number } {
   });
 }
 
+/** The addresses of the functions of each Machine that a run was spawned from. */
+const functionAddresses = new WeakMap<AnyStateMachine, Map<FunctionDefinition, FunctionAddress>>();
+
+/** The address of a function in the Machine that `workflows/<workflow>.ts` exports (ADR-0090). */
+function functionAddressIn(
+  machine: AnyStateMachine,
+  workflow: string,
+  definition: FunctionDefinition,
+): FunctionAddress | undefined {
+  let known = functionAddresses.get(machine);
+  if (known === undefined) {
+    known = new Map();
+    // The shortest path comes first, and each path leads to the same function.
+    for (const at of addressesOf(machine, `workflows/${workflow}.ts`)) {
+      if (!known.has(at.definition)) known.set(at.definition, at.address);
+    }
+    functionAddresses.set(machine, known);
+  }
+  return known.get(definition);
+}
+
 /** The runs a run's `dispatch` Effects started (ADR-0071), from its ledger: an intent row the
  * start's answer re-wrote with its run, a settled row whose output names one (`started`,
  * `settled`), and an aborted row that kept it. A row that never learned its run names none. */
@@ -6547,6 +6747,47 @@ function dispatchedField(effects: Record<string, EffectRow>): { dispatched?: Dis
   }
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return out.length ? { dispatched: out } : {};
+}
+
+/** How many ended Scripts and Queries `RunStatus.functions` has: a look or a loop makes one with each pass. */
+const FUNCTIONS_SHOWN = 50;
+
+/** The Scripts and the Queries of a run (ADR-0090), from its ledger: each one that runs, and the newest ones that ended. */
+function functionsField(effects: Record<string, EffectRow>): { functions?: RunFunction[]; functionsDropped?: number } {
+  const out = Object.entries(effects).flatMap(([effect, row]): RunFunction[] => {
+    if (row.kind !== "script" && row.kind !== "query") return [];
+    const { child = "", runs = 0, programs = { started: 0, list: [] } } = functionSpent(row);
+    const dropped = programs.started - programs.list.length;
+    const { kind, slot, at } = row;
+    const outcome =
+      row.state === "intent"
+        ? "defect" in row
+          ? "error"
+          : "running"
+        : row.state === "aborted"
+          ? "aborted"
+          : (row.output as { outcome: RunFunction["outcome"] }).outcome;
+    return [
+      {
+        kind,
+        slot,
+        child,
+        effect,
+        outcome,
+        runs,
+        ...(kind === "script" ? { programs: programs.list } : {}),
+        ...(dropped > 0 ? { programsDropped: dropped } : {}),
+        at,
+      },
+    ];
+  });
+  out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const ended = out.filter((f) => f.outcome !== "running");
+  const dropped = new Set(ended.slice(0, -FUNCTIONS_SHOWN));
+  return {
+    ...(out.length ? { functions: out.filter((f) => !dropped.has(f)) } : {}),
+    ...(dropped.size ? { functionsDropped: dropped.size } : {}),
+  };
 }
 
 /** The Worktrees a run's cuts made (ADR-0075), from the settled `ready` rows of its ledger, in the

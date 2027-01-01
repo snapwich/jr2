@@ -46,6 +46,8 @@ output starts with one more line, `→ .env:`, with the keys that the CLI took f
   so `jr2 run` waits too. To answer the Gate, use a second terminal. See [Answer a Gate](answer-a-gate.md).
 - When you stop `jr2 run`, for example with Ctrl-C, the run continues in the Orchestrator. To attach again, run
   `jr2 watch <run id>`.
+- With `--output`, `jr2 run` also prints what the Effects of the run write. See
+  [Print what the Effects write](watch-a-run.md#print-what-the-effects-write).
 - `jr2 run` exits with `0` only when the run ends with the status `done`. It exits with `1` for each other end:
   `failed`, `error`, `cancelled`, `lost` and `drifted`, and also when the run stops before it ends. For a run that ends
   `failed`, the line `failed: <reason>` on stderr gives the reason.
@@ -167,7 +169,7 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
 ## Rules
 
 - `jr2 run` with no Workflow name starts no run. It prints its usage and exits with `2`:
-  `usage: jr2 run <workflow> [--input <json>] [--detach] [--drop-held] [--url <u>] [-n <ns>] [--context <ctx>]`
+  `usage: jr2 run <workflow> [--input <json>] [--detach] [--output] [--drop-held] [--url <u>] [-n <ns>] [--context <ctx>]`
 - The Orchestrator refuses a name that no file in `workflows/` registers, with the status code `404`:
   `no workflow registered as "<workflow>"`. `jr2 run` prints `error: no workflow registered as "<workflow>"` and exits
   with `1`. It also prints the version of the Instance in one more line:

@@ -3,6 +3,8 @@ package httpkind
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/snapwich/jr2/packages/custodian/internal/guestframe/frametest"
 	"github.com/snapwich/jr2/packages/custodian/internal/guestpb"
@@ -63,12 +66,15 @@ func TestAFileBodyIsReadFromTheSandboxsGuestAgent(t *testing.T) {
 	r.Sandbox = func(context.Context) (*guestwire.Conn, error) { return conn, nil }
 	r.SandboxRoot = work
 	r.MaxFileBody = 4096
-	send := func(path string) wire.Output {
+	r.Scratch = filepath.Join(t.TempDir(), "http")
+	expecting := func(path string, sum *string) wire.Output {
 		req := request(srv.URL + "/upload")
 		req.Method = "PUT"
-		req.Body = &wire.Body{File: &wire.FileRef{Worktree: "app/jr2-work", Path: path, ContentType: "application/pdf"}}
+		req.Body = &wire.Body{File: &wire.FileRef{Worktree: "app/jr2-work", Path: path, ContentType: "application/pdf",
+			SHA256: sum}}
 		return r.Run(context.Background(), req)
 	}
+	send := func(path string) wire.Output { return expecting(path, nil) }
 	out := send("dist/report.pdf")
 	if out.Outcome != wire.OutcomeResponse || out.Response.Status != 201 {
 		t.Fatalf("got %+v", out)
@@ -76,7 +82,25 @@ func TestAFileBodyIsReadFromTheSandboxsGuestAgent(t *testing.T) {
 	if got.Load() != "PUT application/pdf the report" {
 		t.Fatalf("the server got %q", got.Load())
 	}
+	// The output gives the sha256 of the bytes that were sent, with an expected one and without.
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("the report")))
+	if out.Response.SHA256 != sum {
+		t.Fatalf("the output gives the sha256 %q, want %s", out.Response.SHA256, sum)
+	}
+	if out := expecting("dist/report.pdf", &sum); out.Outcome != wire.OutcomeResponse || out.Response.SHA256 != sum {
+		t.Fatalf("with the expected sha256: got %+v", out)
+	}
 	before := sends.Load()
+	// Another file than the expected one, and a value that is no sha256: never "no check".
+	other := fmt.Sprintf("%x", sha256.Sum256([]byte("the approved report")))
+	upper, short, empty, none := strings.ToUpper(sum), sum[:63], "", "none"
+	for _, bad := range []*string{&other, &upper, &short, &empty, &none} {
+		out := expecting("dist/report.pdf", bad)
+		if out.Outcome != wire.OutcomeRefused || !strings.Contains(out.Reason, "sha256") ||
+			!strings.Contains(out.Reason, "nothing was sent") {
+			t.Errorf("with the expected sha256 %q: got %+v", *bad, out)
+		}
+	}
 	for _, bad := range []string{"link", "dirlink/report.pdf", "fifo", "hard", "../../../etc/passwd", "/etc/passwd",
 		"dist", "missing", "big"} {
 		out := send(bad)
@@ -87,28 +111,32 @@ func TestAFileBodyIsReadFromTheSandboxsGuestAgent(t *testing.T) {
 			t.Errorf("%q: the reason holds the file's content", bad)
 		}
 	}
+	// The path can come from the input, so a reason repeats a bounded part of it.
+	long := strings.Repeat("p", 100_000)
+	for _, bad := range []string{long, "../" + long, "/" + long} {
+		out := send(bad)
+		if out.Outcome != wire.OutcomeRefused || len(out.Reason) > 1000 || !strings.Contains(out.Reason, "pppp...") {
+			t.Errorf("a path of %d characters: got %s and a reason of %d characters", len(bad), out.Outcome, len(out.Reason))
+		}
+	}
 	if sends.Load() != before {
 		t.Fatal("a refused file body was sent")
 	}
+	if left, err := os.ReadDir(r.Scratch); err != nil || len(left) != 0 {
+		t.Fatalf("the scratch holds %v (%v)", left, err)
+	}
+	if r.held.used != 0 {
+		t.Fatalf("%d bytes of file bodies are still counted as held", r.held.used)
+	}
 }
 
-// A guest agent that lies about a file's size: a body that ends early is never sent as a short body,
-// and one that grows is cut at the size it said; the request fails, `unknown`, since the host may
-// have read a part, or all of the size.
-func TestAFileBodyWhoseStreamLiesIsNotSentWhole(t *testing.T) {
-	var whole, over atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, err := io.ReadAll(r.Body)
-		if len(b) > 10 {
-			over.Add(1)
-		}
-		if err == nil && len(b) != 10 {
-			whole.Add(1)
-		}
-		w.WriteHeader(201)
-	}))
+// A guest agent that lies about a file's size, or a Sandbox that ends in the middle: the Effector holds
+// the whole file before it sends a byte (ADR-0067), so the Effect is `refused` and the host gets nothing.
+func TestAFileBodyWhoseStreamLiesIsRefusedWithNothingSent(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sends.Add(1) }))
 	defer srv.Close()
-	for _, lie := range []string{"short", "long"} {
+	for _, lie := range []string{"short", "long", "silent"} {
 		a, b := net.Pipe()
 		conn := guestwire.NewConn(a, func(string) {})
 		go func() {
@@ -120,31 +148,55 @@ func TestAFileBodyWhoseStreamLiesIsNotSentWhole(t *testing.T) {
 			call := m.GetCall()
 			go func() { _ = agent.Drop() }()
 			agent.Answer(call, &guestpb.ReadOpened{Size: new(uint64(10)), Links: new(uint64(1))})
-			if lie == "long" {
+			switch lie {
+			case "long":
 				agent.Answer(call, &guestpb.Part{Data: bytes.Repeat([]byte("A"), 16)})
-				return
+				agent.Answer(call, &guestpb.ReadEnd{Total: new(uint64(16))})
+			case "short":
+				agent.Answer(call, &guestpb.Part{Data: []byte("AAAA")})
+				agent.Answer(call, &guestpb.ReadEnd{Total: new(uint64(4))})
+			case "silent":
+				agent.Answer(call, &guestpb.Part{Data: []byte("AAAA")})
 			}
-			agent.Answer(call, &guestpb.Part{Data: []byte("AAAA")})
-			agent.Answer(call, &guestpb.ReadEnd{Total: new(uint64(4))})
 		}()
 		r := runner(t, srv)
+		r.Scratch = t.TempDir()
 		r.Sandbox = func(context.Context) (*guestwire.Conn, error) { return conn, nil }
 		req := request(srv.URL + "/upload")
 		req.Method = "PUT"
-		req.TimeoutMs = 3000
+		req.TimeoutMs = 500
 		req.Body = &wire.Body{File: &wire.FileRef{Worktree: "app", Path: "f"}}
 		out := r.Run(context.Background(), req)
-		if lie == "short" && out.Outcome == wire.OutcomeResponse {
-			t.Fatalf("%s: a lying stream was sent as a body: %+v", lie, out)
-		}
-		// A file that grows is cut at the size it said: the transport sends that many bytes, and
-		// may end before it reads past them, so the request may also be answered.
-		if out.Outcome != wire.OutcomeUnknown && (lie == "short" || out.Outcome != wire.OutcomeResponse) {
+		if out.Outcome != wire.OutcomeRefused || !strings.Contains(out.Reason, "nothing was sent") {
 			t.Fatalf("%s: got %+v", lie, out)
 		}
 		conn.Close()
 	}
-	if whole.Load() != 0 || over.Load() != 0 {
-		t.Fatal("the server read a body that is not of the size the guest agent said")
+	if sends.Load() != 0 {
+		t.Fatal("a file body that did not come whole was sent")
+	}
+}
+
+// The file bodies that an Effector holds at one time share one bound, so that together they stay in the
+// scratch: one more waits until a held one ends, or until its own timeout.
+func TestTheHeldFileBodiesShareOneBound(t *testing.T) {
+	var h room
+	free, err := h.take(t.Context(), 60, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := h.take(short, 50, 100); err == nil {
+		t.Fatal("110 of 100 bytes are held")
+	}
+	took := make(chan error, 1)
+	go func() {
+		_, err := h.take(t.Context(), 50, 100)
+		took <- err
+	}()
+	free()
+	if err := <-took; err != nil {
+		t.Fatal(err)
 	}
 }

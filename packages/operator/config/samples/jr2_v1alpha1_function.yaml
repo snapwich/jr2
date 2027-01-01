@@ -1,0 +1,42 @@
+# Function objects as the Orchestrator writes them (ADR-0001, ADR-0090): a query pod, a ready script pod of
+# the pool, and a script pod that serves one pinned Script. An object names no image and no node: the
+# operator reads them from the converged ConfigMap.
+apiVersion: jr2.dev/v1alpha1
+kind: Function
+metadata:
+  name: query-3f1c2b7a9d4e4f60a1b2c3d4e5f60718
+spec:
+  kind: query
+  orchestratorKey: ryvb4aqbbsHireHWlPQfxxqDHQJo6YkVYhE9imKt0b8=
+  value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  query:
+    assembly: 0123456789ab
+    deadlineSeconds: 660
+---
+apiVersion: jr2.dev/v1alpha1
+kind: Function
+metadata:
+  name: script-8a0d6c5e4b3a29181706f5e4d3c2b1a0
+spec:
+  kind: script
+  orchestratorKey: ryvb4aqbbsHireHWlPQfxxqDHQJo6YkVYhE9imKt0b8=
+  value: 123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0
+  selection:
+    assembly: 0123456789ab
+    nodeClass: highmem
+---
+apiVersion: jr2.dev/v1alpha1
+kind: Function
+metadata:
+  name: script-c4d5e6f708192a3b4c5d6e7f8091a2b3
+spec:
+  kind: script
+  orchestratorKey: ryvb4aqbbsHireHWlPQfxxqDHQJo6YkVYhE9imKt0b8=
+  value: 23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01
+  take:
+    workspace:
+      name: ws-run1-coder-0123456789ab
+      uid: 5b2d3c4e-1111-4222-8333-444455556666
+    unit:
+      kind: pinned
+      effect: 9c1f0e2d-7777-4888-9999-aaaabbbbcccc

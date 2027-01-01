@@ -1147,7 +1147,7 @@
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "The Effects that ended in each interval, by kind and outcome. Many outcomes such as timeout, refused, rejected, unreachable or aborted tell you to read the Effects of those runs in their traces.",
+      "description": "The Effects that ended in each interval, by kind and outcome. Many outcomes such as invalid, timeout, refused, rejected, unreachable or aborted tell you to read the Effects of those runs in their traces.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1274,6 +1274,652 @@
         }
       ],
       "title": "Effect duration",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 59
+      },
+      "id": 21,
+      "panels": [],
+      "title": "Scripts and Queries",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The time from the intent of a Script or of a Query to the first start of its function in a pod. A point is an exemplar with the run id; when the Orchestrator sends spans, it also opens the trace of its run, where the span `function wait` shows this time. Long times tell you that the pool has no ready pod, that a bound of the Instance holds the function, or that the cluster has too little capacity.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 60
+      },
+      "id": 22,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "calculate": false,
+        "cellGap": 1,
+        "color": {
+          "exponent": 0.5,
+          "fill": "dark-blue",
+          "mode": "scheme",
+          "reverse": false,
+          "scale": "exponential",
+          "scheme": "Blues",
+          "steps": 64
+        },
+        "exemplars": {
+          "color": "rgba(255,0,255,0.7)"
+        },
+        "filterValues": {
+          "le": 1e-9
+        },
+        "legend": {
+          "show": true
+        },
+        "rowsFrame": {
+          "layout": "auto"
+        },
+        "showValue": "never",
+        "tooltip": {
+          "mode": "single",
+          "showColorScale": false,
+          "yHistogram": false
+        },
+        "yAxis": {
+          "axisPlacement": "left",
+          "reverse": false,
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "exemplar": true,
+          "expr": "sum by (le) ((jr2_function_ready_seconds_bucket{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_function_ready_seconds_bucket{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_function_ready_seconds_bucket{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "format": "heatmap",
+          "instant": false,
+          "legendFormat": "{{le}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Time to start a function",
+      "type": "heatmap"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The script pods that a Workspace's first Script or a pinned Script took in each interval, for all Workflows. ready: the Script got a pod of the pool. new: the Script waited for a new pod. Many new pods tell you to make the pool larger.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ready"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "new"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 60
+      },
+      "id": 23,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) ((jr2_script_pods_taken_total{namespace=\"$namespace\"} - last_over_time(jr2_script_pods_taken_total{namespace=\"$namespace\"}[1h] offset $__interval) >= 0) or jr2_script_pods_taken_total{namespace=\"$namespace\"})",
+          "instant": false,
+          "legendFormat": "{{result}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Script pods taken",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The programs that Scripts started and that ended in each interval, by outcome. exited has each exit code. timeout, killed, not-started and unknown tell you to read the programs of those runs with `jr2 status <run>`. aborted: jr2 ended the program with its Script.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 68
+      },
+      "id": 24,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (outcome) ((jr2_script_programs_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_script_programs_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_script_programs_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "instant": false,
+          "legendFormat": "{{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Programs of Scripts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The calls that Queries made and that ended in each interval, by kind and outcome. An http with any status is a response. Many refused, unreachable or unknown calls tell you to check the host of the call and its Effect secrets: read the span `call http` or `call mcp` of those runs.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 68
+      },
+      "id": 25,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, outcome) ((jr2_query_calls_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_query_calls_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_query_calls_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}: {{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Calls of Queries",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "What the Orchestrator refused of the pods of functions in each interval, for all Workflows, by kind and reason. value: the pod did not give the random value of its object, so it is not that pod; a wrong value of a function is the outcome invalid. request: a call that the Query does not declare, an input that its schema refuses, or a call above the maxCalls of the Query. frame and late: the pod broke a rule of the wire, which code in the pod that is not jr2's can cause. The lines `jr2.orchestrator action=function-refused` of the Orchestrator's log name the run and the Effect.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 68
+      },
+      "id": 26,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, reason) ((jr2_function_refusals_total{namespace=\"$namespace\"} - last_over_time(jr2_function_refusals_total{namespace=\"$namespace\"}[1h] offset $__interval) >= 0) or jr2_function_refusals_total{namespace=\"$namespace\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}: {{reason}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Refusals of functions",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 76
+      },
+      "id": 27,
+      "panels": [],
+      "title": "Reads and Pools",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The reads of the looks and of the Sources that ended in each interval, by outcome. When many reads of one kind fail, a Gate does not see its fact, or a Pool does not find its items: read the lines `jr2.orchestrator action=look-failed` of the Orchestrator's log, or the Pool's run with `jr2 status <run>`.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 77
+      },
+      "id": 28,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, outcome) ((jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}: {{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Reads",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The same reads, by what started them. timer: the every of a look or the pollEvery of a Source. relook: a Hook or a wake said that the fact can have changed. start: the Gate opened or the Pool started. settled: a worker of the Pool ended. Many timer reads with a Hook in place tell you that the interval can be longer.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 77
+      },
+      "id": 29,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind, cause) ((jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_reads_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "instant": false,
+          "legendFormat": "{{kind}}: {{cause}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Reads by cause",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The Pools that ended in each interval, by status. deadlocked: items stay that nothing makes ready. unread: the last read of the Source failed, so the run ended failed: `jr2 status <run>` gives the reason. A standing Pool never ends by itself.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "barAlignment": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "drained"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "deadlocked"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "unread"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 77
+      },
+      "id": 30,
+      "interval": "2m",
+      "maxDataPoints": 150,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (status) ((jr2_pools_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"} - last_over_time(jr2_pools_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[1h] offset $__interval) >= 0) or jr2_pools_ended_total{namespace=\"$namespace\",workflow=~\"$workflow\"})",
+          "instant": false,
+          "legendFormat": "{{status}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Pools ended",
       "type": "timeseries"
     }
   ],

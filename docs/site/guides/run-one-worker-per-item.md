@@ -214,6 +214,73 @@ holds the [Failure](../reference/glossary.md#failure) of each worker that failed
 Source, `context.status` is always `drained`, because `next` never gives `open`.
 [Pools and Sources](../concepts/pools-and-sources.md#how-the-run-ends) tells what each status means.
 
+## Read the items with a Query
+
+A [`next`](../reference/authoring-surface/type-sourcespec.md) runs in the Orchestrator and holds no secret. When the
+list of the items needs a token, or has many pages, read it with a [Query](../reference/glossary.md#query). This
+Workflow writes one comment on each open pull request that nobody changed for some days. Save it as
+`workflows/reminders.ts`:
+
+<<< @/examples/guides/run-one-worker-per-item/reminders.ts
+
+`https://tracker.example.com` is an example. Write the URL of your own service. The Workflow names the
+[Effect secret](../reference/glossary.md#effect-secret) `tracker-token`: add an entry for it to the
+[`secrets`](../reference/config.md#secrets) list of `jr2.config.ts`.
+
+- **The Source has `read`, and no `next`.** The Query reads the whole set each time. Its input is the run input of the
+  Pool, here `days`.
+- **The items are the value of the Query**, in its order. When the value is not the list, give `items` too:
+  `items: (output) => returnedOf(output)?.pulls ?? []`.
+- **The Pool keeps the record.** It does not start an item that a worker has now, or that ended in this run. So the
+  Query returns each open pull request, and does not ask which ones are new. A new run starts with an empty record.
+- **The items reach a write with no person between.** Anybody who can open a pull request can choose its title and its
+  text. So the worker takes only the number, and the text of the comment is its own. For a write that does more, filter
+  the items on a field that only your team can set, or put a Gate in the worker before the first write.
+  [Where a false value reaches a write](../concepts/effects.md#where-a-false-value-reaches-a-write) gives each such
+  place.
+
+The Pool reads when the run starts and each time that a worker ends. While it waits for its workers, it also reads after
+`pollEvery` milliseconds, on the `wake` event, and when a Hook's handler gives `reread()`. Each read starts a
+[query pod](../reference/glossary.md#query-pod), so prefer a Hook to a short `pollEvery`.
+
+Run it:
+
+```sh
+jr2 run reminders --input '{"days":30}'
+```
+
+### When the read fails
+
+A read fails when the Query does not return a value: its function threw, its value is wrong, its timeout passed, or jr2
+lost it. A failed read starts no item, and the Pool does not take it for an empty set:
+
+- While a worker runs, the Pool reads again when that worker ends, and at the next `pollEvery`.
+- When no worker runs, the Pool ends `unread`. It does not know if work is left. So the run ends `failed`, also with
+  `failures: "report"`.
+
+`jr2 run` then prints the reason and exits with `1`:
+
+<!-- output: not run -->
+
+```text
+…
+  → failed "unread"
+failed: the last read of the Source failed: <reason>
+…
+```
+
+`jr2 status <run id>` shows the read with the slot `read`:
+
+<!-- output: not run -->
+
+```text
+query: read threw, 1 run
+```
+
+The detail of the Failure is `{ status: "unread", items, failures }`, so you see what the workers did before. Correct
+the cause, such as a token that expired, and start a new run. To try a read again before it fails, call
+[`retry()`](../reference/authoring-surface/retry.md) in the function, as the example does.
+
 ## Rules
 
 - `itemId` must give each item an id of its own, and the same id each time. It is the id of the worker, the key in
@@ -232,6 +299,10 @@ Source, `context.status` is always `drained`, because `next` never gives `open`.
   `<n> of <m> items failed`, and `jr2 run` exits 1. The detail of the Failure is `{ status, items, failures }`. With the
   option `failures: "report"`, the run ends `done`, and the failures are in its output.
 - When `next` rejects, the run stops. Its status is `error`, and its `fault` is the message of the error.
+- When the last `read` of a Source failed and no worker runs, the run ends `failed`:
+  `the last read of the Source failed: <reason>`.
+- `pool()` refuses a `read` that is a [Script](../reference/glossary.md#script), a write, or an `http` Effect with no
+  `idempotent: true`. For a Script, the text has: `a Script needs a Workspace, and a read often runs when none is open`.
 - `pool()` does not carry the item type of the Source to `itemId` and `itemInput`. Write the type on their parameter, as
   in `(issue: Issue)`.
 - A worker gets its item, or what `itemInput` makes of it. It never gets the run input. `cap` and `itemInput` get the
@@ -251,7 +322,9 @@ Source, `context.status` is always `drained`, because `next` never gives `open`.
 - [Pools and Sources](../concepts/pools-and-sources.md)
 - [Composition](../concepts/composition.md)
 - [Gates](../concepts/gates.md)
+- [Read with a Query](read-with-a-query.md)
 - Reference: [`pool()`](../reference/authoring-surface/pool.md), [`source()`](../reference/authoring-surface/source.md),
   [`PoolSpec`](../reference/authoring-surface/type-poolspec.md),
-  [`SourceSpec`](../reference/authoring-surface/type-sourcespec.md), [`task`](../reference/machines.md#task)
+  [`SourceSpec`](../reference/authoring-surface/type-sourcespec.md),
+  [`ReadSourceSpec`](../reference/authoring-surface/type-readsourcespec.md), [`task`](../reference/machines.md#task)
 - [ADR-0017](../reference/decisions/0017-pool-over-a-source-port.md): the run loop is a Pool over a Source

@@ -115,6 +115,9 @@ export type KubeWorkspacesOptions = {
   signingKey: Buffer;
   /** The watch. Default: one started on first use. */
   watch?: WorkspaceWatch;
+  /** A Workspace closes: hears the UID of its object before the delete of it, to delete its script pods (ADR-0001). The
+   * garbage collector deletes those that nobody hears of. */
+  onDestroy?: (uid: string) => void;
   /** The `git.credentials` of the config that applies now (ADR-0051, ADR-0069): a per-run url must
    * match an entry. Read at each place. Default: none, so each per-run url is refused. */
   credentials?: () => readonly GitCredential[];
@@ -158,6 +161,9 @@ export type KubeWorkspacesPort = SandboxPort & {
   /** Whether the watch has listed the Workspace objects: before that, no address and no key is
    * known, and none is missing (ADR-0021). */
   known(): boolean;
+  /** The Workspace object of a Sandbox: its UID and the Assembly that it names, or undefined when there is none. It waits
+   * for the first list of the watch. A script pod names the object by its UID (ADR-0001). */
+  workspaceObject(name: string): Promise<{ uid: string; assembly: string } | undefined>;
   /** Start the watch now: its first list is the restore reconcile (ADR-0012). */
   start(): void;
   /** Stop the watch, if it started. */
@@ -899,7 +905,18 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       return { sandboxUid: id.sandboxUid, ...(report ? { report } : {}), ...(kills ? { kills } : {}) };
     },
 
+    async workspaceObject(name) {
+      await workspaces().synced();
+      const view = workspaces().get(name);
+      const { assembly } = view?.spec ?? {};
+      return view?.uid === undefined || view.deleting || assembly === undefined
+        ? undefined
+        : { uid: view.uid, assembly };
+    },
+
     async destroy(name) {
+      const uid = watch?.get(name)?.uid;
+      if (uid !== undefined) opts.onDestroy?.(uid);
       pinned.delete(name);
       memoryLimits.delete(name);
       lastUids.delete(name);

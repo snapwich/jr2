@@ -1,0 +1,83 @@
+# Verify the branch, then read if a person approved its pull request. The Chart ends with the
+# whole output of the Query.
+
+version = 1
+id = "ready"
+initial = "cutting"
+
+[context]
+found = ""
+why = ""
+
+[output]
+found = "{{context.found}}"
+
+[states.cutting.invoke]
+src = "cut"
+
+[states.cutting.invoke.input]
+path = "/work/app/ready"
+branch = "{{input.branch}}"
+
+[[states.cutting.invoke.onDone]]
+guard = "jr2.ready"
+target = "verifying"
+
+[[states.cutting.invoke.onDone]]
+target = "failed"
+
+# The lent Script. Its input is the Worktree and the keys of its schema.
+
+[states.verifying.invoke]
+src = "verify"
+
+[states.verifying.invoke.input]
+worktree = "/work/app/ready"
+scripts = ["typecheck", "test"]
+
+[[states.verifying.invoke.onDone]]
+guard = "jr2.returned"
+target = "reading"
+
+[[states.verifying.invoke.onDone]]
+target = "failed"
+
+[[states.verifying.invoke.onDone.actions]]
+type = "set"
+path = "why"
+from = "{{event.output}}"
+
+# The lent Query.
+
+[states.reading.invoke]
+src = "reviews"
+
+[states.reading.invoke.input]
+branch = "{{input.branch}}"
+
+[[states.reading.invoke.onDone]]
+guard = "jr2.returned"
+target = "done"
+
+[[states.reading.invoke.onDone.actions]]
+type = "set"
+path = "found"
+from = "{{event.output}}"
+
+[[states.reading.invoke.onDone]]
+target = "failed"
+
+[[states.reading.invoke.onDone.actions]]
+type = "set"
+path = "why"
+from = "{{event.output}}"
+
+[states.failed.invoke]
+src = "fail"
+
+[states.failed.invoke.input]
+reason = "the branch is not ready"
+detail = "{{context.why}}"
+
+[states.done]
+type = "final"

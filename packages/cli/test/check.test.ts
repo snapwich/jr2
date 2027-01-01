@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { main } from "../src/cli.ts";
+import { commandPodText } from "../src/converge/instance-check.ts";
 import type { KubeAdmin } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
 import { linkKit } from "./_kit.ts";
@@ -48,6 +49,13 @@ const OPEN_SLOT =
   `const body = jr2Setup()\n` +
   `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
   `export const machine = workspace(body, { repos: { target: open } });\n`;
+
+/** A Script that no `workspace()` encloses: it has no Sandbox for its programs. */
+const SCRIPT_ALONE =
+  `import { script } from ${JSON.stringify(KIT_SRC)};\nimport { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
+  `const verify = script(async () => "ok", { output: z.string() });\n` +
+  `export const machine = jr2Setup({ actors: { verify } })\n` +
+  `  .createMachine({ id: "alone", initial: "idle", states: { idle: {} } });\n`;
 
 async function mkInstance(workflows: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "jr2-check-"));
@@ -155,6 +163,72 @@ test("a walk refusal (an Open Repo Slot): the lines of `jr2 up`, and nothing sta
   assert.match(why(check.err).join("\n"), /^refusing: workflow "packaged" leaves Repo Slot "target" open/m);
   assert.deepEqual(up.kube, ["context"], "`jr2 up` read the context, and then the same check refused");
   assert.deepEqual(check.kube, []);
+});
+
+test("a Script with no Workspace around it: the refusal of `jr2 up`, before any cluster work (ADR-0090)", async () => {
+  const root = await mkInstance({ alone: SCRIPT_ALONE });
+  const check = mkIo(root);
+  const up = mkIo(root);
+  assert.equal(await main(["check"], check.io), 1);
+  assert.equal(await main(["up", "--yes"], up.io), 1);
+  assert.deepEqual(why(check.err), why(up.err));
+  assert.match(why(check.err).join("\n"), /^refusing: workflow "alone": script "verify" is in no Workspace/m);
+  assert.deepEqual(check.kube, []);
+});
+
+/** The import lines of a module with functions. */
+const FUNCTIONS =
+  `import { bearer, http, query, script, secret } from ${JSON.stringify(KIT_SRC)};\nimport { z } from ${JSON.stringify(ZOD)};\n` +
+  `const output = z.string();\n`;
+
+test("a Query that a Machine spawns with no key of actors has no address: the refusal of `jr2 up` (ADR-0090)", async () => {
+  const root = await mkInstance({
+    spawned:
+      FUNCTIONS +
+      `import { spawnChild } from ${JSON.stringify(XSTATE)};\n` +
+      `const uses = { page: http({ method: "GET", url: "https://e.test", idempotent: true }) };\n` +
+      `const entry = spawnChild(query(async () => "", { output, uses }));\n` +
+      `export const machine = jr2Setup({}).createMachine({ id: "m", entry });\n`,
+  });
+  const check = mkIo(root);
+  const up = mkIo(root);
+  assert.equal(await main(["check"], check.io), 1);
+  assert.equal(await main(["up", "--yes"], up.io), 1);
+  assert.deepEqual(why(check.err), why(up.err));
+  assert.match(
+    why(check.err).join("\n"),
+    /^refusing: workflow "spawned": machine "m": state "m" spawns a Query .*spawnChild\("<name>"\)/m,
+  );
+});
+
+test("the Scripts and the Queries of a Workflow are under its `effects:`: the seat of each one, and a line for each call with `reads: true` (ADR-0090)", async () => {
+  const root = await mkInstance({
+    ticket:
+      FUNCTIONS +
+      `const page = http({ method: "GET", url: "https://api.test/pages", auth: bearer(secret("READER")), idempotent: true });\n` +
+      `const search = http({ method: "POST", url: "https://search.test/graphql", request: () => ({ json: {} }), reads: true, auth: bearer(secret("READER")) });\n` +
+      `const body = jr2Setup({ actors: {\n` +
+      `  verify: script(async () => "", { output, pin: true, idempotent: true, timeout: "5m" }),\n` +
+      `  notes: script(async () => "", { output }),\n` +
+      `  count: query(async () => "", { output, uses: { page, search } }),\n` +
+      `} }).createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+      `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" } });\n`,
+  });
+  await writeFile(
+    join(root, "jr2.config.ts"),
+    `export default { name: "myinst", secrets: [{ name: "READER", value: "a-long-value" }], functions: { readyScriptPods: 0 } };\n`,
+  );
+  const w = mkIo(root);
+  assert.equal(await main(["check"], w.io), 0, w.err.join(""));
+  const said = w.err.join("").split("\n");
+  const at = said.findIndex((l) => l.startsWith('effects: workflow "ticket"'));
+  assert.deepEqual(said.slice(at + 1, at + 6), [
+    "  verify: script — 300s, in a script pod, its programs in a Command pod of the Workspace of the Workflow, pinned, no secret, idempotent",
+    "  notes: script — 3600s, in a script pod, its programs in the Sandbox of the Workspace of the Workflow",
+    '  count: query — 600s, in a query pod, GET, POST to api.test, search.test, secrets "READER"',
+    '    count.search: http POST to search.test, reads: true, secrets "READER" — the function chooses the body of this POST: give it a token that can only read',
+    "functions: ready script pods: 0 for the Instance's own nodes (each Script there waits for a new pod) (functions.readyScriptPods, ADR-0052)",
+  ]);
 });
 
 test("a lost final-state output in a Machine of xstate's `setup()`: the walk refuses it, with the error of `jr2 up`", async () => {
@@ -327,4 +401,33 @@ test('a guest harness on a "none" Agent, and one on the custom provider: `jr2 ch
   assert.match(lines, /^refusing: workflow "guests": Agent "triage" has workspace: "none" and a guest harness/m);
   assert.deepEqual(up.kube, ["context"], "`jr2 up` read the context, and then the same check refused");
   assert.deepEqual(check.kube, []);
+});
+
+test("the line of a command in a Command pod states what the pod runs on, and that it holds no secret (ADR-0068)", () => {
+  assert.equal(commandPodText({ secrets: ["aws"], pin: true }), "a Command pod, pinned");
+  assert.equal(commandPodText({ pin: true }), "a Command pod, pinned, no secret");
+  assert.equal(
+    commandPodText({ pin: true, files: ["report.json", ".npmrc"] }),
+    'a Command pod, pinned, files "report.json", ".npmrc", no secret',
+  );
+  assert.equal(commandPodText({ secrets: ["aws"], worktree: false }), "a Command pod, with no Worktree");
+});
+
+test("a bound of `functions` that is out of range: `jr2 check` and `jr2 up` refuse it alike, before any cluster work (ADR-0090)", async () => {
+  for (const [functions, field] of [
+    ["{ maxQueryPods: 0 }", "maxQueryPods"],
+    ["{ queryPodStartsPerSecond: 0 }", "queryPodStartsPerSecond"],
+    ["{ readyScriptPods: -1 }", "readyScriptPods"],
+    ["{ readyScriptPods: 1.5 }", "readyScriptPods"],
+    ["{ readyScriptPods: 257 }", "readyScriptPods"],
+  ]) {
+    const root = await mkInstance({});
+    await writeFile(join(root, "jr2.config.ts"), `export default { name: "myinst", functions: ${functions} };\n`);
+    for (const command of ["check", "up"]) {
+      const w = mkIo(root);
+      assert.equal(await main([command], w.io), 1, `${command} ${functions}`);
+      assert.match(w.err.join("\n"), new RegExp(`error: .*functions\\.${field}`));
+      assert.deepEqual(w.kube, []);
+    }
+  }
 });

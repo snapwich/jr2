@@ -177,7 +177,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
       "A delivery of an outside service to the Hook that the current Assembly's config names. The Hook's verifier authenticates it, and it goes to the open Gates whose handlers hear its kind and event key. 413 for a body above 2 MiB, before the verifier and with no more of the body read than that; 401 for a delivery that fails the verifier, 404 for a name that no Hook has, 503 with no current Assembly, and 503 when a standing Pool that hears it has no live run and is not paused, or when the delivery followed the Pool's hand-overs 3 times and the Pool handed its run over again. A 503 claims no delivery id.",
     body: "the service's own request",
     response:
-      "the kind's answer to a handshake, or HookOutcome: { delivery, seen, delivered, refused, ignored, sources, payloadRefused? }",
+      "the kind's answer to a handshake, or HookOutcome: { delivery, seen, delivered, relooked?, refused, ignored, sources, payloadRefused? }",
     stream: false,
     adrs: ["0011", "0078"],
   },
@@ -957,6 +957,13 @@ type SseStream = { write: (s: string) => Promise<unknown>; aborted: boolean; clo
 const BACKLOG_FRAMES = 64;
 
 /**
+ * How many characters of frames one subscriber may leave unread at one time (ADR-0022). A frame can be large: the settled
+ * line of an `http` Effect has the whole body, up to 16 MiB. The next frame above this bound closes the reader at once, because
+ * the frames of one ping interval can fill the memory of the Orchestrator. One frame alone always goes.
+ */
+const BACKLOG_LENGTH = 32 * 1024 * 1024;
+
+/**
  * One SSE frame, spelled as hono's `writeSSE` spells it. JSON has no raw newline, so the payload is
  * always one `data:` line.
  */
@@ -1012,13 +1019,19 @@ function subscriber(stream: SseStream): Subscriber {
   let sent = 0;
   let read = 0;
   let sentByLastPing = 0;
+  let unreadLength = 0;
   return {
     async send(frame) {
+      // Aborted, not drained, as at a ping.
+      if (unreadLength > 0 && unreadLength + frame.length > BACKLOG_LENGTH) stream.abort();
+      if (stream.aborted) return;
       sent++;
+      unreadLength += frame.length;
       try {
         await stream.write(frame);
       } finally {
         read++; // a stream's writes settle in order, so this counts a prefix
+        unreadLength -= frame.length;
       }
     },
     behind() {

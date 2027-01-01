@@ -141,6 +141,7 @@ function reviewMachine(id: string, say: "text" | "throw" | "none" = "text") {
     reply: (o, { meta }) => {
       if (say === "none") return undefined;
       if (say === "throw") throw new Error("the reply broke");
+      if (o.state === "relooked") return `${id} ${o.run}: read again.`;
       return o.state === "delivered"
         ? `${id} ${o.run}: ${meta.pr} approved by ${o.event.by} <ok>.`
         : `${id} ${o.run}: not taken (${o.reason}).`;

@@ -31,6 +31,7 @@ export const ONE: Record<string, FromKind> = {
   rename: "done",
   remove: "removeResult",
   defaultAcl: "done",
+  fillFile: "done",
 };
 const OPENS = new Set([...Object.keys(ONE), "spawn", "streamRead", "streamWrite"]);
 

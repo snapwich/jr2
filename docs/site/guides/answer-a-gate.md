@@ -1,10 +1,11 @@
 ---
 title: Answer a Gate
-description: Send an event to an open Gate of a run, from the CLI, the Console, a webhook handler or a CI job.
+description: Send an event to an open Gate of a run, or let the Gate read its own answer with a look.
 ---
 
 Send an event to an open [Gate](../reference/glossary.md#gate) of a run from the CLI, the
-[Console](../reference/glossary.md#console), a webhook handler or a CI job.
+[Console](../reference/glossary.md#console), a webhook handler or a CI job. A Gate can also read the answer itself:
+[Let the Gate read its own answer](#let-the-gate-read-its-own-answer).
 
 A run waits at a Gate until a person or a different system answers it. The Gate is open while the run is in the state
 that invokes it, and it closes when the run leaves that state. An open Gate has an id, its events, and the input schema
@@ -81,9 +82,10 @@ jr2 gates --workflow release
 ```
 
 Each entry has the fields of a Gate in `gates`, and also `runId`, `workflow` and `openedAt`, the time when the Gate
-opened. When the Gate hears a [Hook](../reference/glossary.md#hook), `hook` gives the
-[Hook kinds](../reference/glossary.md#hook-kind). An entry never holds the `context` of the run. A Gate that takes no
-event from a [Caller](../reference/glossary.md#caller), such as the `source` Gate of a
+opened. When the Gate has a look, `look` tells how its reads go: see
+[See the reads of a look](#see-the-reads-of-a-look). When the Gate hears a [Hook](../reference/glossary.md#hook), `hook`
+gives the [Hook kinds](../reference/glossary.md#hook-kind). An entry never holds the `context` of the run. A Gate that
+takes no event from a [Caller](../reference/glossary.md#caller), such as the `source` Gate of a
 [Pool](../reference/glossary.md#pool) that hears only Hooks, is not in the list. `jr2 gates` reads
 [`GET /gates`](../reference/http-api.md#get-gates), and it needs the `answer` scope.
 
@@ -222,6 +224,126 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 send <run id> --gate review -
 delivered approve to gate "review" on cad78069-0d8d-4c04-9cf4-3f771693274f
 ```
 
+## Let the Gate read its own answer
+
+Some answers are a fact that a service has, such as the result of the checks of a commit. A person does not decide it.
+Give such a Gate a `look`: a read of the fact, which gives the event when the fact is there.
+
+This Workflow waits until each named check of one commit on GitHub passed, or until one of them failed. Save it as
+`workflows/checks.ts`:
+
+<<< @/examples/guides/answer-a-gate/checks.ts
+
+The read is the [Query](../reference/glossary.md#query) `readChecks`, because GitHub gives the checks in pages. For one
+call, use an [`http`](../reference/authoring-surface/http.md) [Effect](../reference/glossary.md#effect) with
+`idempotent: true`. A look also takes a promise (`fromPromise`).
+
+The Workflow names the [Effect secret](../reference/glossary.md#effect-secret) `github-token`, and the Hook of GitHub
+has a secret of its own, `GH_HOOK`. Add both secrets and the Hook to `jr2.config.ts`, and set `GITHUB_TOKEN` and
+`GH_HOOK` in `.env`. The token needs only the right to read the checks:
+
+<<< @/examples/guides/answer-a-gate/jr2.config.ts
+
+[Answer a Gate from a forge](answer-a-gate-from-a-forge.md#the-hook) tells how GitHub reaches the Hook. The Gate works
+with no Hook too. Then only `every` starts the next read. Start a run with the commit and the names of its checks:
+
+```sh
+jr2 run checks --input '{"owner":"<you>","repo":"app","sha":"<commit>","checks":["build","test"]}'
+```
+
+### How a look reads
+
+- The look reads once after the Gate opens, and once after each restart of the Orchestrator. While the Gate is open, it
+  reads again after each `every`. The default `every` is `"10m"`.
+- `input` makes the input of the read from the `meta` of the Gate.
+- `until` gets the output of the read. It gives one event of `delivers`, or `undefined` for "not yet".
+- What `until` reads decides what the run does next, and no person looks at it. Read a field that only the service sets,
+  such as `conclusion` here, and no text that anybody can write. When the next state is a write, see
+  [Where a false value reaches a write](../concepts/effects.md#where-a-false-value-reaches-a-write).
+- One look has one read at a time. When the run takes the event, the look stops until the Gate opens again.
+- When the Gate closes, jr2 ends the read that runs. That is no failure.
+
+### Read again when something changed
+
+`every: "1h"` alone would be slow, and `every: "10s"` would start a pod each 10 seconds for nothing. So let a Hook tell
+when to read. A handler of the Gate gives [`relook()`](../reference/authoring-surface/relook.md), and the look reads
+now.
+
+Use `relook()` when the delivery says that something changed, and does not say the answer. Here, GitHub sends
+`check_suite.completed` for each suite. One suite that ended does not tell if the other checks passed. When the delivery
+is the answer, such as an approval, let the handler give the event.
+
+A `relook()` that comes during a read starts one more read after it, also when more than one came. The next `every`
+counts from the end of the last read. Keep a long `every` beside the Hook, because a delivery can be lost.
+
+The door drops a delivery whose id or body this Hook got before, and a dropped delivery starts no read: its answer has
+`seen: true`. A forge sends an id and a time in each body, so each body is different. When a program of your own sends
+the delivery, put a value that changes into the body, such as the time.
+
+With the same body each time, only the first delivery makes the look read now. After the others, the look reads at the
+next `every`.
+
+### When a read fails
+
+A read failed when its Query did not return a value, when its `http` call got no status from 200 to 299, or when its
+promise rejected. The run goes on, and the Gate stays open. The look reads again after `every`, or at the next
+`relook()`. A read that waits for a pod or for a bound did not fail.
+
+`until` also gets the output of an Effect that failed. Thus it can take a 404 as an answer. In the example,
+[`returnedOf`](../reference/authoring-surface/returnedof.md) gives `undefined` for a Query with no value, and `until`
+then gives "not yet".
+
+A look has no last try. To stop a wait that is too long, write an `after` on the state of the Gate. A person can also
+answer the Gate with `jr2 send`.
+
+### See the reads of a look
+
+`jr2 gates` shows the look of each Gate that you can answer:
+
+```sh
+jr2 gates --workflow checks
+```
+
+<!-- output: not run -->
+
+```text
+[{"runId":"<run id>","workflow":"checks","gate":"waiting",…,"hook":["github"],"look":{"last":{"at":"<time>","cause":"timer","outcome":"failed","reason":"<reason>"},"failed":2,"waits":{"message":"16 query pods of the Instance exist, and its bound is 16 (functions.maxQueryPods)","since":"<time>"}}}]
+```
+
+- `look.last`: the last read that ended. `cause` is `start`, `timer` (the `every`) or `relook`. `outcome` is `passed` or
+  `failed`, and `reason` says why it failed. Before the end of the first read, there is no `last`.
+- `look.failed`: how many reads in a row failed. It is `0` after a read that passed.
+- `look.waits`: why the read waits now, and since when. A Query waits for a
+  [query pod](../reference/glossary.md#query-pod) or for a bound, and an `http` read waits for room in the
+  [Instance Effector](../reference/glossary.md#instance-effector).
+
+The Orchestrator keeps `last` and `failed` in its memory. So they start again after a restart.
+
+`jr2 status <run id>` prints a line for each of the last reads with a Query. The slot is `look`, and the Gate is after
+`in`:
+
+<!-- output: not run -->
+
+```text
+query: look in waiting returned, 1 run
+query: look in waiting threw, 1 run
+```
+
+### Many open Gates
+
+Each read with a Query starts a pod. The Instance starts at most 2 query pods in one second, and has at most 16 at one
+time. All the runs of the Instance share these bounds. For 200 open Gates:
+
+- With `every: "10m"`, there are 20 reads in one minute. They need no wait when they are spread in time.
+- After a restart of the Orchestrator, each look reads at once. So there are 200 reads at one time, and 2 starts in one
+  second make the last one wait for about 100 seconds. The same is true when many runs open their Gates together.
+- With `every: "1m"`, the Gates ask for 200 reads in one minute, and 2 starts in one second permit 120. So the reads
+  wait, and each Gate gets a read less than one time in a minute. The other Queries of the Instance wait behind them.
+
+A wait is not a failure, but an answer comes later. First make `every` longer and use `relook()`. Then raise the bounds:
+[Set the pods of Scripts and Queries](set-the-pods-of-scripts-and-queries.md#many-reads-of-gates-and-pools). An `http`
+read starts no pod.
+
 ## Rules
 
 - The Orchestrator refuses a Gate that is not open on the run, with the status code `404`:
@@ -256,6 +378,19 @@ delivered approve to gate "review" on cad78069-0d8d-4c04-9cf4-3f771693274f
   `the Caller <via>/<name> needs the "answer" scope for Gate "<name>" of Workflow "<workflow>" (ADR-0078)`. `<name>` is
   the name of the Gate, its invoke id. The body also holds `scope`, `workflow` and `gate`.
   [Give a Caller a scope](give-a-caller-a-scope.md) tells how a scope names single Gates.
+- `gate()` refuses a look whose read is a [Script](../reference/glossary.md#script), a write, or an `http` Effect with
+  no `idempotent: true`. [Answer a Gate from a forge](answer-a-gate-from-a-forge.md#rules) gives each text.
+- The Hook's answer names the Gate in `refused` when its look cannot follow a `relook()`. The `reason` is one of these:
+  - `the run took the event of the look, and the look reads again when the Gate opens again`
+  - `its handler gave relook(), and this Gate has no look that can read again`
+- A look whose `input` throws reads nothing. The `reason` of `look.last` is `the input of the look threw: <error>`.
+- The Orchestrator's log has a line `jr2.orchestrator action=look-failed` with `run`, `gate` and `reason`. `reason` is
+  one of these:
+  - `read-failed` or `input-threw`: the read failed.
+  - `until-threw`: `until` threw an error.
+  - `not-delivered`: `until` gave an event that is not in `delivers`.
+  - `not-accepted`: the Gate does not accept the event now, or the input of the event is wrong.
+  - `not-taken`: the run did not take the event.
 - `jr2 send` prints each refusal of the Orchestrator as `error: <refusal>`, and exits with `1`. After a `404` refusal,
   it also prints the version of the Instance in one more line:
   ``instance: <version> (<hash>) — if it predates this CLI, `jr2 up` converges the cluster to this kit``. `<hash>` is
@@ -269,6 +404,8 @@ delivered approve to gate "review" on cad78069-0d8d-4c04-9cf4-3f771693274f
 ## Read next
 
 - [Gates](../concepts/gates.md)
+- [Read with a Query](read-with-a-query.md): the options of a Query and its failures.
+- [Answer a Gate from a forge](answer-a-gate-from-a-forge.md): a Hook that answers a Gate.
 - [ADR-0011](../reference/decisions/0011-workflow-defined-events.md): a Gate, its events, and its `meta`.
 - [ADR-0013](../reference/decisions/0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md): why an
   Agent cannot answer a Gate, and why a refused event is not delivered.

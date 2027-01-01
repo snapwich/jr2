@@ -15,11 +15,13 @@
 //
 // THREE SOURCE FORMS, THREE CLAIM PATHS:
 //   - PULL: `next({ active, settled, input }) → item | null`, one item a call, as before.
-//   - READ: `read` reads the whole set (an `http` Effect marked idempotent, or a promise), and
+//   - READ: `read` reads the whole set (an `http` Effect marked idempotent, a Query, or a promise), and
 //     `items` turns its answer into items. One read claims every free slot (the reads merge), after
 //     the Pool drops each known id — and, for a Pool of runs, each key that a run of the callee
 //     holds (the store's key check). A `reread` or a settled worker during a read sets the LATCH,
-//     and the loop reads once more after that read, so no change is lost.
+//     and the loop reads once more after that read, so no change is lost. A read that FAILED starts
+//     no item and does not say that the set is empty: a standing Pool reads again, and a Pool that
+//     does not stand ends `unread` when no worker is live.
 //   - PUSH: `item`, a zod schema, and `hooks` that `carry(item)`. The Pool HOLDS each carried item
 //     in its context (so in the run's blob), in arrival order, and claims it when a slot is free.
 //     The key check comes before the hold, and `hold` bounds the held items.
@@ -28,10 +30,12 @@
 // it reaches any open Gate, and its seat on the registration runs the Source's handler and answers
 // the verdict (`held`, `existing`, `hold-full`, `reread`, `skipped`).
 //
-// Terminal triage of a Pool of children is three-valued (ADR-0017, forced by parking-is-retention):
+// Terminal triage of a Pool of children is four-valued (ADR-0017, forced by parking-is-retention):
 //   - drained    — source empty and all children settled → final (jr exit 0);
 //   - deadlocked — open-but-never-ready items and nothing running that could unblock them →
 //                  final, distinct status (jr exit 2), never an indistinguishable idle poll;
+//   - unread     — the last read of a read Source failed and no child is live, so the pool does not
+//                  know if work is left → the run fails (ADR-0073), also when no item failed;
 //   - waiting    — children parked (gates, agents) → the run stays open; the gates list is the
 //                  "what needs me" surface (jr exit 3).
 // With failures and `failures: "fail"` (the default), a drained or deadlocked pool fails the run instead
@@ -56,10 +60,21 @@ import type { EventDef } from "../turns/define-event.ts";
 import type { KindHooks } from "../hook-kinds/index.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import { poolWorker } from "../effects/dispatch-effect.ts";
-import type { DispatchOutput, EffectLogic } from "../effects/effect.ts";
+import { faultOf, returnedOf } from "../effects/outcome.ts";
+import { isEffect, type DispatchOutput, type EffectLogic } from "../effects/effect.ts";
 import { fail, failurePayload, isFailure, type FailureInput } from "../turns/fail.ts";
 import { scheduleOf, type ScheduleInfo } from "./schedule.ts";
-import { hooksTableFault, lookFault, plainGate, sourceGate, type LookOutput, type SourceSeatOf } from "./gate.ts";
+import {
+  hooksTableFault,
+  LOOK_EVERY_DEFAULT,
+  lookEveryMs,
+  plainGate,
+  readFault,
+  sourceGate,
+  type LookOutput,
+  type NoScriptReads,
+  type SourceSeatOf,
+} from "./gate.ts";
 import { attachWrapperBody, type JR2Wrapper, type WrapperActors } from "./parts.ts";
 import {
   boundRun,
@@ -68,6 +83,7 @@ import {
   type PoolMarker,
   type SourceHeard,
 } from "../turns/registration.ts";
+import type { ReadCause } from "../turns/tap.ts";
 import { parsedNestedDoor } from "../turns/vocabulary.ts";
 import { attachInputSchema, attachVocabulary } from "../turns/vocabulary.ts";
 
@@ -204,20 +220,30 @@ export type SourceSpec<T, TInput = unknown> = {
 
 /**
  * A read Source. `read` reads the whole set, and `items` turns its answer into the items, in
- * order. The read is an `http` Effect marked `idempotent: true`, so it can spend a secret that the
- * Instance Effector holds, or a promise (`fromPromise`). Its input is the Pool's input. A read that
- * fails gives no items. The read is the truth: a Hook's delivery only says "read again". Make one
- * with {@link source}.
+ * order. The read is an `http` Effect marked `idempotent: true` or a Query, whose calls can spend a
+ * secret that the Instance Effector holds, or a promise (`fromPromise`). `pool()` refuses any other
+ * read, and a Script too: a Script needs a Workspace. The read's input is the Pool's input. The read
+ * is the truth: a Hook's delivery only says "read again". Make one with {@link source}.
+ *
+ * A read FAILED when its promise rejects, when its `http` Effect got no status from 200 to 299, when
+ * its Query did not return, or when `items` throws or gives no array. A failed read starts no item,
+ * and it does not say that the set is empty. A standing Pool reads again: at its `pollEvery`, or after 10 minutes when it has
+ * none. A Pool that does not stand reads again when a live worker settles; when no worker is live,
+ * it ends `unread`, and the run fails. So let a promise read throw when it cannot read the set, and
+ * do not give `[]`.
  */
 export type ReadSourceSpec<T, TInput = unknown, R extends AnyActorLogic = AnyActorLogic> = {
-  /** The read: an `http` Effect marked `idempotent: true`, or a promise. The Pool runs it at the
+  /** The read: an `http` Effect marked `idempotent: true`, a Query, or a promise. The Pool runs it at the
    * start, after a worker settles, on `wake`, on a Hook's `reread()` and every `pollEvery`. */
-  read: R;
-  /** The items in the read's answer, in order. Default: the answer itself, when it is an array. */
+  read: R & NoScriptReads<R>;
+  /** The items in the read's answer, in order. It does not run for a read that failed. Default: the
+   * answer itself, when it is an array: what the promise gave, what the Query returned, or the `value` of an
+   * `http` Effect with an `output` schema. */
   items?: (output: LookOutput<R>, args: { input: TInput }) => readonly T[];
   /** As a pull Source's `wake`. */
   wake?: EventDef;
-  /** Read again after this many milliseconds while the Pool waits. Default: none. */
+  /** Read again after this many milliseconds while the Pool waits. Default: none; a standing Pool
+   * then reads again only after a failed read, 10 minutes later. */
   pollEvery?: number;
   /** What a Hook's delivery does: a handler gives `reread()` or `skip(reason)`. Default: none. */
   hooks?: SourceHooks<Reread, TInput>;
@@ -314,10 +340,16 @@ export function source(spec: unknown): unknown {
 
 // --- The Pool ------------------------------------------------------------------------------------
 
+/** How a Pool ends. `drained`: no item is left and no worker is live. `deadlocked`: items exist, but
+ * none of them can start. `unread`: the last read of its Source failed and no worker is live, so the
+ * Pool does not know if work is left. The run then ends `failed`, so `unread` shows in the detail of
+ * the Failure. */
+export type PoolEnd = "drained" | "deadlocked" | "unread";
+
 /** How a pool run ends (its machine output). `items` maps itemId → the output of a worker that got
  * to a final state. `failures` maps itemId → the Failure of a worker that failed (ADR-0073). */
 export type PoolOutput = {
-  status: "drained" | "deadlocked";
+  status: PoolEnd;
   items: Record<string, unknown>;
   failures: Record<string, FailureInput>;
 };
@@ -361,7 +393,8 @@ export type PoolSpec<T, TInput = unknown> = {
    * Failure either way, so one failed item does not stop the other workers. `"fail"`: when the Pool
    * ends with failures, `drained` or `deadlocked`, it fails the run with the reason
    * `"<n> of <m> items failed"` and the detail `{ status, items, failures }`. `"report"`: the Pool
-   * ends `done`, with the failures in its output. Default: `"fail"`. */
+   * ends `done`, with the failures in its output. In both modes, a Pool that ends `unread` fails the
+   * run. Default: `"fail"`. */
   failures?: "fail" | "report";
   /** A Pool of child Machines never stands: a child cannot be handed over. */
   standing?: false;
@@ -440,7 +473,9 @@ type PoolCtx = {
   items: Record<string, unknown>;
   /** Failed workers' payloads, by item id (ADR-0073). */
   failures: Record<string, FailureInput>;
-  status?: "drained" | "deadlocked";
+  status?: PoolEnd;
+  /** Why the last read of a read Source failed: there from that read to the start of the next one. */
+  readFault?: string;
   /** A push Source's carried items, in arrival order, until the Pool claims them (ADR-0017). */
   held: Held[];
   /** The items that the last read found and may start, in the read's order: claimed while a slot
@@ -452,7 +487,9 @@ type PoolCtx = {
    * under its key: the key finds the run, and the wait follows it, so `cap` still counts it. */
   again: string[];
   /** A `reread`, a `wake` or a settled worker came while the Source read: read once more after it. */
-  latch: boolean;
+  latch: "relook" | "settled" | false;
+  /** Why the read of the Source that runs now, or the last one, started. */
+  readCause?: ReadCause;
   /** How many items this run claimed and spawned a worker for (ADR-0017). */
   taken: number;
   /** A Pool of runs: the active keys that a hand-over carried to this run (ADR-0017). Each is sent
@@ -478,6 +515,8 @@ function normalizeClaim(output: unknown): Claim {
   }
   return { item: output, open: 0 };
 }
+
+const textOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** The event that holds a carried item (ADR-0017): sent by the `source` Gate's seat after the key
  * check. */
@@ -593,8 +632,8 @@ function refusal(worker: unknown, spec: Record<string, unknown>): string | undef
   const hooksFault = hooksTableFault(src.hooks);
   if (hooksFault) return `its source: ${hooksFault.replace(/^its /, "")}`;
   if (form === "read") {
-    const fault = lookFault({ read: src.read, input: () => undefined, until: () => undefined });
-    if (fault) return `its source's read: ${fault.replace(/^its look's read is|^its look reads with/, "it is")}`;
+    const fault = readFault(src.read);
+    if (fault) return `its source's read ${fault}`;
     if (src.items !== undefined && typeof src.items !== "function") return "its source's items is a function";
   }
   if (form === "push") {
@@ -701,8 +740,11 @@ export function isStandingPool(machine: unknown): boolean {
  * Failure stops only that worker: the other workers and their Sandboxes stay. When the Pool ends
  * with one or more failures, `drained` or `deadlocked`, it fails the run by default: the reason is
  * `"<n> of <m> items failed"`, and the detail is `{ status, items, failures }`. With
- * `failures: "report"`, it ends `done` with that output. A worker's defect ends the whole run
- * `error`. While workers wait on Gates, the run stays open.
+ * `failures: "report"`, it ends `done` with that output. When the last read of a read Source failed
+ * and no worker runs, the Pool does not know if work is left: it ends `unread`, and it fails the run
+ * in both modes, also when no item failed. The reason is then the failed read, and the detail has
+ * the same shape. A worker's defect ends the whole run `error`. While workers wait on Gates, the run
+ * stays open.
  *
  * `customize()` reaches through a Pool to its worker: `customize(pool, { agents })` retunes the
  * worker's Agents. The events that the Pool accepts are its `wake` event only; each worker keeps
@@ -951,8 +993,14 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       input: { output: unknown; runInput: Record<string, unknown>; known: string[] };
       system: AnyActorSystem;
     }): Promise<Held[]> => {
-      const found = src.items ? src.items(input.output as never, { input: input.runInput }) : input.output;
-      if (!Array.isArray(found)) throw new Error("the read's items are not an array");
+      // The answer of an Effect is its `value`: the output around it is no list.
+      let found: unknown = isEffect(src.read) ? returnedOf(input.output as DispatchOutput) : input.output;
+      try {
+        if (src.items) found = src.items(input.output as never, { input: input.runInput });
+      } catch (err) {
+        throw new Error(`its items threw: ${textOf(err)}`, { cause: err });
+      }
+      if (!Array.isArray(found)) throw new Error("its items are not an array");
       const known = new Set(input.known);
       const out: Held[] = [];
       for (const [i, item] of found.entries()) {
@@ -1070,6 +1118,15 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
     assign({ again: ({ context, event }) => [...ctxOf(context).again, childOf(event)] }),
     stopChild(({ event }: { event: unknown }) => childOf(event)),
   ];
+  /** Why a read starts (`jr2_reads_ended`, ADR-0087): what came while the read before it ran, else the event that led here. */
+  const readCauseOf = ({ context, event }: { context: unknown; event: unknown }): ReadCause => {
+    const { latch } = ctxOf(context);
+    if (latch !== false) return latch;
+    const { type } = event as { type: string };
+    if (type.startsWith("xstate.after.")) return "timer";
+    if (wakeNames.includes(type)) return "relook";
+    return type === "xstate.init" ? "start" : "settled";
+  };
   // After a settle: claim again. A pull Source asks `next`; a read Source reads (or latches, when
   // it reads now); a push Source claims from its held items (the root's `always`).
   const settleTarget = form === "pull" ? ".discovering" : form === "read" ? ".reading" : undefined;
@@ -1081,7 +1138,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
         // child's.
         ...(runs ? { guard: isActive } : {}),
         ...(inRead ? {} : settleTarget ? { target: settleTarget } : {}),
-        actions: [...doneActions, ...(inRead ? [assign({ latch: true })] : [])],
+        actions: [...doneActions, ...(inRead ? [assign({ latch: "settled" as const })] : [])],
       },
     ],
     // A worker failed (ADR-0073): keep its Failure, free its slot, stop the ref, and go look for
@@ -1094,13 +1151,13 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       guard: (a: { context: unknown; event: unknown }) =>
         isActive(a) && (runs || isFailure((a.event as { error?: unknown }).error)),
       ...(inRead ? {} : settleTarget ? { target: settleTarget } : {}),
-      actions: [...errorActions, ...(inRead ? [assign({ latch: true })] : [])],
+      actions: [...errorActions, ...(inRead ? [assign({ latch: "settled" as const })] : [])],
     },
   });
 
   const hearAgain = form === "pull" ? "discovering" : form === "read" ? "reading" : undefined;
   const wakeNames = [...(wake ? [wake.name] : []), ...(hears ? [REREAD] : [])];
-  const latchOn = Object.fromEntries(wakeNames.map((n) => [n, { actions: assign({ latch: true }) }]));
+  const latchOn = Object.fromEntries(wakeNames.map((n) => [n, { actions: assign({ latch: "relook" as const }) }]));
 
   /** Spawn the next claimed item: the root's `always`, one item a microstep, so each spawn is a
    * top-level `spawnChild`. A wait sent again first (its slot is counted already), then a read's
@@ -1162,6 +1219,12 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
     },
   ];
 
+  /** The Pool ended with its status (`jr2_pools_ended`, ADR-0087). */
+  const ended = ({ context, system }: { context: unknown; system: unknown }): void => {
+    const { status = "drained" } = ctxOf(context);
+    boundRun(system as AnyActorSystem)?.tap?.({ type: "pool-ended", labels: { status } });
+  };
+
   /** Idle with nothing to claim: a Pool of children ends; a standing Pool parks. */
   const idleEnd = (status: (event: unknown) => "drained" | "deadlocked") => [
     ...(report || runs
@@ -1210,6 +1273,20 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
     }
     return { held, active: Object.keys(claimed), claimed, refused };
   };
+
+  // `passed` reads the output of an Effect (ADR-0067). The output of a promise read is the author's
+  // data, so only a reject makes that read a failed one.
+  const readsWithEffect = (src.read as { effect?: unknown } | undefined)?.effect !== undefined;
+  const readFaultOf = (event: unknown): string | undefined =>
+    readsWithEffect ? faultOf((event as { output: { outcome: string } }).output) : undefined;
+  /** A read failed (ADR-0017): it gives no items, and `readDone` says what that means. */
+  const readFailed = {
+    target: "#jr2PoolReadDone",
+    actions: assign({ readFault: ({ event }) => textOf((event as unknown as { error: unknown }).error) }),
+  };
+  // A standing Pool reads again after a failed read, also when it has no `pollEvery`: a delivery
+  // whose read failed is not lost. The time is that of a look with no `every`.
+  const readAgainMs = form === "read" && runs && !src.pollEvery ? lookEveryMs(LOOK_EVERY_DEFAULT)! : undefined;
 
   const actors: Record<string, AnyActorLogic> = {
     worker: worker as AnyActorLogic,
@@ -1339,7 +1416,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
                   },
                   // A `reread` or a `wake` came while `next` ran: ask once more.
                   {
-                    guard: ({ context }: { context: unknown }) => ctxOf(context).latch,
+                    guard: ({ context }: { context: unknown }) => ctxOf(context).latch !== false,
                     target: "discovering",
                     reenter: true,
                   },
@@ -1378,7 +1455,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       ...(form === "read"
         ? {
             reading: {
-              entry: assign({ latch: false, ready: [] }),
+              entry: assign((at) => ({ latch: false, ready: [], readFault: undefined, readCause: readCauseOf(at) })),
               // During a read, a `reread`, a `wake` and a settled worker set the latch: the loop
               // reads once more after this read, so no change is lost.
               on: { ...settleTransitions(true), ...latchOn },
@@ -1389,9 +1466,15 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
                     id: "read",
                     src: "read",
                     input: ({ context }: { context: unknown }) => ctxOf(context).runInput,
-                    onDone: { target: "check" },
-                    // A failed read gives no items. The next settle, `reread` or poll reads again.
-                    onError: { target: "#jr2PoolReadDone" },
+                    onDone: [
+                      {
+                        guard: ({ event }: { event: unknown }) => readFaultOf(event) !== undefined,
+                        target: "#jr2PoolReadDone",
+                        actions: assign({ readFault: ({ event }) => readFaultOf(event) }),
+                      },
+                      { target: "check" },
+                    ],
+                    onError: readFailed,
                   },
                 },
                 check: {
@@ -1407,7 +1490,8 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
                       target: "claiming",
                       actions: assign({ ready: ({ event }) => (event as unknown as { output: Held[] }).output }),
                     },
-                    onError: { target: "#jr2PoolReadDone" },
+                    // An answer with no list of items says nothing of the set either.
+                    onError: readFailed,
                   },
                 },
                 // The reads merge: the root's `always` claims the ready items while a slot is free.
@@ -1424,8 +1508,17 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
             },
             readDone: {
               id: "jr2PoolReadDone",
+              // Each read ends here, one time.
+              entry: ({ context, system }: { context: unknown; system: unknown }) => {
+                const { readCause: cause = "start", readFault } = ctxOf(context);
+                const outcome = readFault === undefined ? "passed" : "failed";
+                boundRun(system as AnyActorSystem)?.tap?.({
+                  type: "read-ended",
+                  labels: { kind: "source", cause, outcome },
+                });
+              },
               always: [
-                { guard: ({ context }: { context: unknown }) => ctxOf(context).latch, target: "reading" },
+                { guard: ({ context }: { context: unknown }) => ctxOf(context).latch !== false, target: "reading" },
                 {
                   guard: ({ context }: { context: unknown }) => runs || ctxOf(context).active.length > 0,
                   target: "parked",
@@ -1433,6 +1526,11 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
                 ...(runs
                   ? []
                   : [
+                      {
+                        guard: ({ context }: { context: unknown }) => ctxOf(context).readFault !== undefined,
+                        target: "unread",
+                        actions: assign({ status: () => "unread" as const }),
+                      },
                       ...idleEnd(() => "drained"),
                       { target: "drained", actions: assign({ status: () => "drained" as const }) },
                     ]),
@@ -1444,13 +1542,43 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
         // Waiting on the world: a `wake`, a Hook's `reread()`, or the poll's cadence reads again. A
         // push Source's held items are claimed by the root's `always` as slots free.
         on: hearAgain ? Object.fromEntries(wakeNames.map((n) => [n, { target: hearAgain }])) : {},
-        after: hearAgain && src.pollEvery ? { [src.pollEvery]: { target: hearAgain } } : {},
+        after:
+          hearAgain && src.pollEvery
+            ? { [src.pollEvery]: { target: hearAgain } }
+            : readAgainMs !== undefined
+              ? {
+                  [readAgainMs]: {
+                    guard: ({ context }: { context: unknown }) => ctxOf(context).readFault !== undefined,
+                    target: "reading",
+                  },
+                }
+              : {},
       },
+      // Not a final state, in either mode of `failures`: nobody read the set, so the work did not
+      // succeed (ADR-0017). No worker is live here, so the Failure deletes no sibling's Sandbox.
+      ...(form === "read" && !runs
+        ? {
+            unread: {
+              entry: ended,
+              invoke: {
+                src: "fail" as const,
+                input: ({ context }: { context: unknown }) => {
+                  const { status, items, failures, readFault } = ctxOf(context);
+                  return {
+                    reason: `the last read of the Source failed: ${readFault}`,
+                    detail: { status, items, failures },
+                  };
+                },
+              },
+            },
+          }
+        : {}),
       // Not a final state: the run ends `failed`, and the Failure says which items failed.
       ...(report || runs
         ? {}
         : {
             failing: {
+              entry: ended,
               invoke: {
                 src: "fail" as const,
                 input: ({ context }: { context: unknown }) => {
@@ -1463,7 +1591,9 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
             },
           }),
       // A standing Pool never ends by itself (ADR-0017): it has no final state.
-      ...(runs ? {} : { drained: { type: "final" as const }, deadlocked: { type: "final" as const } }),
+      ...(runs
+        ? {}
+        : { drained: { type: "final" as const, entry: ended }, deadlocked: { type: "final" as const, entry: ended } }),
     },
     // Outcome-in-context (the documented cast-free idiom): the two finals stamped `status`.
     output: ({ context }: { context: unknown }): PoolOutput => ({

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { CLUSTER_RECORD } from "../src/converge/cluster-record.ts";
-import { FENCE_TRIAL_APP } from "../src/converge/fence-trial.ts";
+import { FENCE_TRIAL_APP, type FenceTarget } from "../src/converge/fence-trial.ts";
 import { GUEST_TRIAL_APP } from "../src/converge/guest-trial.ts";
 import {
   KATA_ANNOTATION,
@@ -20,7 +20,7 @@ import { VSOCK_CONTROL_APP, VSOCK_DIAL_APP, VSOCK_LISTEN_APP } from "../src/conv
 import type { KubeAdmin } from "../src/kube.ts";
 import { KIT_VERSION } from "../src/converge/deploy.ts";
 import { SANDBOX_POD_SELECTOR } from "../src/converge/live-sandboxes.ts";
-import { FakeAdmission, guestLine, rejectedByNode, trialPod } from "./_trials.ts";
+import { execFence, FakeAdmission, guestLine, rejectedByNode, trialPod } from "./_trials.ts";
 
 /** The short word of a Trial's pod in `trialOrder`. */
 const ORDER: Record<string, string> = {
@@ -86,6 +86,13 @@ export class FakeKata {
     const refused = this.admission.refusal(object, opts.as);
     if (refused !== undefined) throw new Error(refused);
     return object;
+  }
+  /** What a pod that dials the one of a function gets, by the pod; unset, what {@link execFence} gives. */
+  dialed?: (pod: string, t: FenceTarget) => object | undefined;
+  execs: Array<{ pod: string; namespace?: string; argv: readonly string[] }> = [];
+  async execIn(opts: { pod: string; namespace?: string; argv: readonly string[] }) {
+    this.execs.push(opts);
+    return execFence(opts.argv, (t) => this.dialed?.(opts.pod, t));
   }
   /** The order of the trial pods of each node, as they were applied. */
   trialOrder: string[] = [];

@@ -96,6 +96,8 @@ func script(t *testing.T, c *Conn, letters string) (streams []*Stream, outputs [
 			ask(mkdirRequest("/", "x"), isDone)
 		case 'd':
 			ask(removeRequest("/", "x"), isRemoved)
+		case 't':
+			ask(statRequest("/x"), isStat)
 		}
 	}
 	return streams, outputs
@@ -114,7 +116,7 @@ func scriptOf(f *testing.F, s frametest.Session) (letters string, answers []byte
 				f.Fatal(err)
 			}
 			letters += map[string]string{"Spawn": "s", "StreamRead": "r", "StreamWrite": "w", "Chunk": "c", "Close": "C",
-				"Env": "e", "Mkdir": "m", "Remove": "d"}[string(frametest.Body(m).ProtoReflect().Descriptor().Name())]
+				"Env": "e", "Mkdir": "m", "Remove": "d", "Stat": "t"}[string(frametest.Body(m).ProtoReflect().Descriptor().Name())]
 		}
 		if step.From != nil || step.FromHex != "" {
 			b, err := step.Bytes()

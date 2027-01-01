@@ -404,6 +404,8 @@ export async function proofLevels(): Promise<Record<string, Record<string, strin
   }
   return out;
 }
+/** The Proof that a query pod is closed, as {@link proofLevels} names it. It is of no RuntimeClass (ADR-0089). */
+export const QUERY_PROOF = "query/query_pod";
 const PROOF_LABEL = /^(.+)\.proof\.jr2\.dev\.node-restriction\.kubernetes\.io\/(.+)$/;
 const proofsBefore = new WeakMap<E2EWorld, Awaited<ReturnType<typeof proofLevels>>>();
 
@@ -628,6 +630,57 @@ Then("jr2 cluster prove exits with 0, and each node has the Proofs that it had",
   assert.equal(this.last?.code, 0, saidBy(this).slice(-6000));
   assert.deepEqual(await proofLevels(), proofsBefore.get(this)!);
 });
+
+// ---- a query pod is closed ------------------------------------------------------------------------------------------
+
+Then("each node proves that a query pod is closed", async function (this: E2EWorld): Promise<void> {
+  const proofs = Object.entries(await proofLevels());
+  const { state, text } = reportIn(saidBy(this)).at(-1)!.rows.get("query pod")!;
+  assert.equal(state, "proven", saidBy(this).slice(-6000));
+  assert.ok(text.startsWith(`${proofs.length} of ${proofs.length} node`), text);
+  for (const [node, of] of proofs) assert.equal(of[QUERY_PROOF], "full", node);
+});
+
+Given(
+  "a NetworkPolicy of another owner in jr2-system lets each pod of the role query reach the API server",
+  async function (this: E2EWorld): Promise<void> {
+    const before = await proofLevels();
+    this.closers.push(async () => {
+      await removeOpening();
+      if (JSON.stringify(await proofLevels()) !== JSON.stringify(before)) await prove(this);
+    });
+    await input(["apply", "-f", "-"], {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name: OPENS, namespace: "jr2-system" },
+      spec: {
+        podSelector: { matchLabels: { [ROLE]: "query" } },
+        policyTypes: ["Egress"],
+        // The API server's port at its node: a CNI judges the packet after the Service's address is translated.
+        egress: [{ ports: [{ protocol: "TCP", port: 6443 }] }],
+      },
+    });
+  },
+);
+
+Then(
+  "jr2 cluster prove exits with 1, names each node as one that can serve no query pod, with that policy, and takes that Proof alone",
+  async function (this: E2EWorld): Promise<void> {
+    const said = saidBy(this);
+    assert.equal(this.last?.code, 1, said.slice(-6000));
+    const before = proofsBefore.get(this)!;
+    const nodes = Object.keys(before);
+    assert.ok(said.includes(`cluster prove: ${nodes.join(", ")} can serve no query pod (ADR-0089)`), said.slice(-6000));
+    const { leftOutForQuery } = reportIn(said).at(-1)!;
+    assert.deepEqual(leftOutForQuery.map((l) => l.node).sort(), [...nodes].sort());
+    for (const { why } of leftOutForQuery) {
+      assert.match(why, /^query pod: .* reached the API server's Service /, why);
+      assert.ok(why.includes(OPENS), `the cause names the policy: ${why}`);
+    }
+    const without = Object.entries(before).map(([node, { [QUERY_PROOF]: _, ...rest }]) => [node, rest]);
+    assert.deepEqual(await proofLevels(), Object.fromEntries(without));
+  },
+);
 
 // ---- the kubelet's answer to the affinity to a Proof ---------------------------------------------------------------
 

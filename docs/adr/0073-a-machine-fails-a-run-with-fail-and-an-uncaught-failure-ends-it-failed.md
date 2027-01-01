@@ -67,7 +67,8 @@ comment "the run faults rather than lie about a decision", and that run ended `d
   does not delete the Sandboxes of its siblings ([ADR-0017](0017-pool-over-a-source-port.md)). When it ends with
   failures, `drained` or `deadlocked`, it fails the run with the reason `"<n> of <m> items failed"` and the detail
   `{ status, items, failures }`, unless its option `failures` is `"report"`: then it ends `done`, with the failures in
-  its output. The docs examples whose final states mean "this did not succeed" change in the same way.
+  its output. A Pool that ends `unread` fails the run with the failed read as the reason (ADR-0017). The docs examples
+  whose final states mean "this did not succeed" change in the same way.
 - **A restart replays a Failure.** The state that invokes `fail` persists as any state does
   ([ADR-0007](0007-durable-machine-state.md)), and on restore `fail` runs again and throws again.
 

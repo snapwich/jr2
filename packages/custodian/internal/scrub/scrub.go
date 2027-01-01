@@ -43,6 +43,8 @@ type form struct {
 // Scrubber holds the forms it replaces, longest first.
 type Scrubber struct {
 	forms []form
+	// byFirst are the forms by their first byte.
+	byFirst map[byte][]string
 }
 
 // New builds a scrubber for every secret the Effector holds, by name.
@@ -89,12 +91,17 @@ func (s *Scrubber) add(seen map[string]bool, name, value string) {
 }
 
 // sort puts the forms longest first, so a form that contains another is replaced whole. Forms of
-// one length are in the order of their bytes, so the order does not depend on a map's order.
+// one length are in the order of their bytes, so the order does not depend on a map's order. It also lists
+// them by their first byte.
 func (s *Scrubber) sort() {
 	sorts.Add(1)
 	slices.SortFunc(s.forms, func(a, b form) int {
 		return cmp.Or(cmp.Compare(len(b.value), len(a.value)), strings.Compare(a.value, b.value))
 	})
+	s.byFirst = map[byte][]string{}
+	for _, f := range s.forms {
+		s.byFirst[f.value[0]] = append(s.byFirst[f.value[0]], f.value)
+	}
 }
 
 // Forms lists one value's forms: exact; base64 (standard and url-safe, padded and not, and the
@@ -341,19 +348,15 @@ func (s *Scrubber) Bytes(in []byte) []byte {
 	return in
 }
 
-// Longest is the length of the longest form: a stream holds back one byte fewer than this.
-func (s *Scrubber) Longest() int {
-	if len(s.forms) == 0 {
-		return 0
-	}
-	return len(s.forms[0].value)
-}
-
-// Stream scrubs a stream that arrives in chunks. A form split over two chunks is still matched:
-// it keeps back the last `Longest()-1` bytes of what it has seen until the next chunk or Flush.
+// Stream scrubs a stream that arrives in chunks. It holds back only the bytes that can be the start of a form, at most
+// one byte fewer than the longest form, until the next chunk or Flush tells what they are. So each other byte leaves at
+// once, and what leaves does not depend on where the chunks were cut.
 type Stream struct {
-	s       *Scrubber
+	s *Scrubber
+	// pending are the bytes that are held back, as they came. The first `covered` of them are of a match whose
+	// replacement left already.
 	pending []byte
+	covered int
 }
 
 // Stream starts a stream scrubber.
@@ -361,20 +364,71 @@ func (s *Scrubber) Stream() *Stream { return &Stream{s: s} }
 
 // Write takes one chunk and returns what may leave now, scrubbed.
 func (st *Stream) Write(chunk []byte) []byte {
-	buf := st.s.Bytes(append(st.pending, chunk...))
-	keep := max(st.s.Longest()-1, 0)
-	if len(buf) <= keep {
-		st.pending = buf
-		return nil
-	}
-	out := buf[:len(buf)-keep]
-	st.pending = slices.Clone(buf[len(buf)-keep:])
-	return out
+	buf := append(st.pending, chunk...)
+	return st.release(buf, st.s.undecided(buf))
 }
 
 // Flush returns what is held back, scrubbed. The stream is then empty.
-func (st *Stream) Flush() []byte {
-	out := st.s.Bytes(st.pending)
-	st.pending = nil
+func (st *Stream) Flush() []byte { return st.release(st.pending, len(st.pending)) }
+
+// release gives the bytes of buf before `until`, scrubbed, and holds back the others. Matches that overlap become one
+// replacement, so no part of a value stays beside the replacement of another one.
+func (st *Stream) release(buf []byte, until int) []byte {
+	out := make([]byte, 0, until)
+	// The bytes before `at` left, as they are or as a replacement. A match that starts before it overlaps the last one.
+	at := st.covered
+	for _, m := range st.s.matches(buf, until) {
+		if m.from >= at {
+			out = append(append(out, buf[at:m.from]...), Replacement(m.name)...)
+		}
+		at = max(at, m.to)
+	}
+	if at < until {
+		out = append(out, buf[at:until]...)
+		at = until
+	}
+	st.pending, st.covered = slices.Clone(buf[until:]), at-until
 	return out
+}
+
+// match is where a form is in some bytes.
+type match struct {
+	from, to int
+	name     string
+}
+
+// matches gives each match in buf that starts before `until`, in the order of their starts, the longer one first.
+func (s *Scrubber) matches(buf []byte, until int) []match {
+	var found []match
+	for _, f := range s.forms {
+		value := []byte(f.value)
+		for from := 0; from < until; from++ {
+			next := bytes.Index(buf[from:], value)
+			if next < 0 || from+next >= until {
+				break
+			}
+			from += next
+			found = append(found, match{from: from, to: from + len(value), name: f.name})
+		}
+	}
+	slices.SortStableFunc(found, func(a, b match) int {
+		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(b.to, a.to))
+	})
+	return found
+}
+
+// undecided is the first place in buf from which the bytes to its end are the start of a longer form, or the length of
+// buf.
+func (s *Scrubber) undecided(buf []byte) int {
+	if len(s.forms) == 0 {
+		return len(buf)
+	}
+	for i := max(0, len(buf)-len(s.forms[0].value)+1); i < len(buf); i++ {
+		for _, form := range s.byFirst[buf[i]] {
+			if len(form) > len(buf)-i && form[:len(buf)-i] == string(buf[i:]) {
+				return i
+			}
+		}
+	}
+	return len(buf)
 }

@@ -16,10 +16,10 @@ model key
   (user-built or user-brought, [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)),
   with jr2's files at `/opt/jr2` and the guest agent as its command. The Agent's toolchain is here because the programs
   of the Working tools run here: the tools that the Agent can reach are this image's. Each program that the Harness asks
-  for (a Working tool's shell, a test, git, a `command` Effect that names no secret, a stdio MCP server) is a child of
-  the guest agent (ADR-0076). It is also where a person inspects a run with the Agent's exact tools, Worktrees and
-  filesystem: `jr2 workspace shell` ([ADR-0009](0009-cli-and-instance-interface.md)). One such container serves every
-  Agent of the Workspace.
+  for (a Working tool's shell, a test, git, a `command` Effect with no secret, no `pin` and no `files`, a stdio MCP
+  server) is a child of the guest agent (ADR-0076). It is also where a person inspects a run with the Agent's exact
+  tools, Worktrees and filesystem: `jr2 workspace shell` ([ADR-0009](0009-cli-and-instance-interface.md)). One such
+  container serves every Agent of the Workspace.
 - **User Container**: an opt-in seat, composed only when the `workspace()` names its image (a `file:` docker context the
   Machine ships or a registry ref, the same resolution as the Sandbox Image, no default,
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)). The authoring surface is that string,
@@ -112,6 +112,23 @@ process namespace. All three meet the Pod Security level `restricted` (no root, 
 the `RuntimeDefault` seccomp profile), and each has a read-only root filesystem. The pod sets
 `net.ipv4.ip_unprivileged_port_start: "0"`, so that `proxy` binds ports below 1024 with no capability (ADR-0084). A
 Custodian pod runs on the node's own runtime, never on the Sandboxes' RuntimeClass: no Workspace code runs in it.
+
+## The pod of a function
+
+The function of a Script runs in a script pod, and the function of a Query in a query pod
+([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). They are not part of a
+Workspace's two pods. Each has one container, whose image has Node and the packages of the Orchestrator's Kit image
+([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). It meets the Pod Security
+level `restricted`, one user runs each function of the pod, and its root filesystem is read-only, but for a private
+temporary folder. The pod's `fsGroup` is the group of that user, because on jr2's Kata an emptyDir is of root, and the
+user could not write its folder. It has no probe, so its Ready does not say that it listens
+([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). It gets 1 second from its delete to its kill: it has no
+work to save, and a function must not run on after its end. It holds no secret, no ServiceAccount token and no service
+links, and it has no variable and no volume of the Orchestrator. The two differ in the kernel, and in what follows from
+it. A script pod names the RuntimeClass that the Proofs of its nodes name, as a Sandbox does. A query pod names none,
+and its first program is `jr2-launch`, which the image of the Orchestrator has: it puts jr2's own seccomp filter on the
+pod and then becomes the program that runs the function
+([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)).
 
 ## Sharing `/work` across uids
 

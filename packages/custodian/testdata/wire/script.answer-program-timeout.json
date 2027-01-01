@@ -1,0 +1,10 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "program",
+    "outcome": "timeout",
+    "stdout": 0,
+    "stderr": 0,
+    "cut": false
+  }
+}

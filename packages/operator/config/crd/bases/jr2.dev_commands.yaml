@@ -23,8 +23,8 @@ spec:
     - jsonPath: .spec.workspace
       name: Workspace
       type: string
-    - jsonPath: .spec.slot
-      name: Slot
+    - jsonPath: .spec.command
+      name: Command
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -56,25 +56,24 @@ spec:
             type: object
           spec:
             description: |-
-              CommandSpec is what the Orchestrator asks for: one Command pod for one credentialed `command`
-              Effect (ADR-0001, ADR-0068). It names its Workspace object, the Effect by its slot in the
-              Assembly, and a random value. The image, the Size, the env and the Secrets of the pod are in the
-              converged ConfigMap under that Workspace and slot. So an object cannot name an image, a Secret,
-              a Size or a host: this spec has no field for them.
+              CommandSpec is what the Orchestrator asks for: one Command pod, for one `command` Effect with a
+              secret, a `pin` or `files`, or for the programs of one pinned Script (ADR-0001, ADR-0068, ADR-0090). It names
+              its Workspace object, the Effect by its id in that Workspace, and a random value. The image, the Size and the
+              Secrets of the pod are in the converged ConfigMap under that Workspace and id, and a command that names no secret
+              and a Script have none there. So an object cannot name an image, a Secret, a Size or a host: this spec has no field for them.
 
               Each field is fixed at create: the operator makes the pod one time, so a later change could
               reach no pod.
             properties:
-              slot:
+              command:
                 description: |-
-                  Slot is the Effect's slot in the Assembly: the key of the command's facts under its
-                  Workspace in the converged ConfigMap (ADR-0067, ADR-0068).
-                maxLength: 253
-                minLength: 1
-                pattern: ^[^\x00-\x1f\x7f]+$
+                  Command is the id of the command, or of the pinned Script, in its Workspace: the key of the facts of its
+                  Command pod in the converged ConfigMap (ADR-0067, ADR-0068). It is made from the route to the Machine of the
+                  Effect and from its slot there, because two Machines of one Workspace can each have a command at one slot name.
+                pattern: ^cmd-[0-9a-f]{16}$
                 type: string
                 x-kubernetes-validations:
-                - message: slot is immutable
+                - message: command is immutable
                   rule: self == oldSelf
               value:
                 description: |-
@@ -97,7 +96,7 @@ spec:
                 - message: workspace is immutable
                   rule: self == oldSelf
             required:
-            - slot
+            - command
             - value
             - workspace
             type: object

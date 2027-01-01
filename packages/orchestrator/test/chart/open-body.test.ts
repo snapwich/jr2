@@ -7,17 +7,28 @@ import { jsonOver } from "../../src/chart/references.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { assign, createActor, fromPromise, SimulatedClock, type AnyActorRef, type AnyStateMachine } from "xstate";
+import {
+  assign,
+  createActor,
+  fromPromise,
+  SimulatedClock,
+  type AnyActorLogic,
+  type AnyActorRef,
+  type AnyStateMachine,
+} from "xstate";
 import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith, isChartAgent } from "../../src/turns/actor.ts";
 import type { AgentDefinition } from "../../src/turns/agent.ts";
 import { CHART_BRIEFING, chartSchema, ChartRefusal, admitChart, type ParsedChart } from "../../src/chart/chart.ts";
-import { toml } from "../_toml.ts";
+import { endable, toml } from "../_toml.ts";
 import { parse } from "smol-toml";
 import { customize } from "../../src/authoring/customize.ts";
 import { arg } from "../../src/effects/effect.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { script } from "../../src/effects/script-effect.ts";
 import { isFailure } from "../../src/turns/fail.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
 import {
@@ -38,7 +49,7 @@ import {
 } from "../../src/chart/open-body-actor.ts";
 import { compileChart } from "../../src/chart/compile.ts";
 import { chartWrapperOf } from "../../src/chart/charts.ts";
-import { attachWrapperBody } from "../../src/authoring/parts.ts";
+import { actorRoute, attachWrapperBody, partsOf } from "../../src/authoring/parts.ts";
 import { fromPick } from "../../src/turns/pick.ts";
 import { bindRun, RegistrationTable } from "../../src/turns/registration.ts";
 import { compileStored, observe, RunHost, StoredCompiles, type WorkflowDef } from "../../src/runs/run-host.ts";
@@ -113,6 +124,8 @@ function chartedMachine(
     catchError?: boolean;
     /** Make the wrapper's `agent.fault` route a guard that is false, so that no transition takes it. */
     dropFault?: boolean;
+    /** Lend these Effects too. */
+    effects?: Record<string, AnyActorLogic>;
   } = {},
 ): AnyStateMachine {
   const lendGuard = opts.lendGuard ?? true;
@@ -127,11 +140,12 @@ function chartedMachine(
       coder: agent(coderDefinition),
       ws: fakeWorkspace(handles({})),
       tests: commandWith(ports.exec.factory, ["pnpm", "test", arg("filter")]),
+      ...opts.effects,
       body: openBodyWith(
         {
           lends: {
             agents: lendCoder ? ["coder"] : [],
-            effects: ["tests"],
+            effects: ["tests", ...Object.keys(opts.effects ?? {})],
             ...(lendGuard ? { guards: ["underLimit", "keepGoing"] } : {}),
             delays: ["cooldown"],
             ...(opts.lendFail ? { fail: true } : {}),
@@ -805,6 +819,22 @@ test("the planner: a pick carrying a refused Chart is answered with the report, 
   );
   await waitFor(() => JSON.stringify(host.status(runId)?.value) === JSON.stringify({ planning: "idle" }));
 
+  // A Chart whose one way on has no `target` never runs: its state is a line of the same answer.
+  const stuck = {
+    ...LOOP_DATA,
+    states: { ...LOOP_DATA.states, draft: { ...LOOP_DATA.states.draft, on: { submit: {} } } },
+  };
+  const second = host.sendToAgent(iid, { type: "run_chart", chart: toml(stuck) });
+  const refused = second.answered ? second : await host.awaitDelivery(iid, second.deliveryId!);
+  assert.deepEqual((refused?.answer as { output?: unknown }).output, {
+    outcome: "refused",
+    report: [
+      'states.draft: no edge leaves this state, so the Chart stays here and never ends (on.submit has no `target`, and an edge goes on only with one); write `target = "<state>"` in an edge of this state, with the name of the next state, and lead the Chart to a final state (shipped)',
+    ],
+  });
+  assert.equal(ports.coder.admits.length, 0, "no Turn of a refused Chart starts");
+  await waitFor(() => JSON.stringify(host.status(runId)?.value) === JSON.stringify({ planning: "idle" }));
+
   host.sendToAgent(iid, { type: "run_chart", chart: LOOP });
   await waitFor(() => ports.coder.admits.length === 1);
   assert.equal(host.status(runId)?.bound, true);
@@ -831,7 +861,7 @@ test("ceiling: Turns — a Chart that loops its Agent is settled when it starts 
   const { ports, def } = rig({ ceilings: { turns: 2 } });
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const looping: ParsedChart = {
+  const looping: ParsedChart = endable({
     events: { again: { input: { ...EMPTY } } },
     initial: "work",
     states: {
@@ -840,7 +870,7 @@ test("ceiling: Turns — a Chart that loops its Agent is settled when it starts 
         on: { again: { target: "work", reenter: true } },
       },
     },
-  };
+  });
   const runId = await started(host, looping);
   await waitFor(() => ports.coder.admits.length === 1);
   host.sendToAgent(ports.coder.admits[0]!.instanceId, { type: "again" });
@@ -857,13 +887,13 @@ test("ceiling: transitions — a guarded `always` ping-pong ends at the microste
   const { def } = rig({ ceilings: { transitions: 50 } });
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const pingPong: ParsedChart = {
+  const pingPong: ParsedChart = endable({
     initial: "ping",
     states: {
       ping: { always: { target: "pong", guard: "keepGoing" } },
       pong: { always: { target: "ping", guard: "keepGoing" } },
     },
-  };
+  });
   const runId = await started(host, pingPong);
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
@@ -875,14 +905,14 @@ test("ceiling: transitions is one microstep budget for the run, across events (A
   const host = newHost({ store: await mkStore() });
   host.register(def());
   // Each timer event takes three microsteps: x -> y on the event, then two guarded `always` hops.
-  const hops: ParsedChart = {
+  const hops: ParsedChart = endable({
     initial: "x",
     states: {
       x: { after: { "0": "y" } },
       y: { always: { target: "z", guard: "keepGoing" } },
       z: { always: { target: "x", guard: "keepGoing" } },
     },
-  };
+  });
   const runId = await started(host, hops);
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
@@ -897,14 +927,14 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   host.register(def());
   // Two copies of one list are one structure in memory, and twice its JSON.
   const double = { type: "set", path: "a", from: ["{{context.a}}", "{{context.a}}"] };
-  const timed: ParsedChart = {
+  const timed: ParsedChart = endable({
     context: { a: ["x"] },
     initial: "x",
     states: {
       x: { entry: [double], after: { "0": "y" } },
       y: { entry: [double], after: { "0": "x" } },
     },
-  };
+  });
   const runId = await started(host, timed);
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
@@ -916,14 +946,14 @@ test("ceiling: size — a context that doubles its JSON on each transition is se
   // body still settles on a ceiling, never a fault of the run.
   const host2 = newHost({ store: await mkStore() });
   host2.register(def());
-  const looped: ParsedChart = {
+  const looped: ParsedChart = endable({
     context: { a: ["x"] },
     initial: "x",
     states: {
       x: { always: { target: "y", guard: "keepGoing", actions: [double] } },
       y: { always: { target: "x", guard: "keepGoing", actions: [double] } },
     },
-  };
+  });
   const run2 = await started(host2, looped);
   const result2 = await ceilingOf(host2, run2);
   assert.equal(result2.outcome, "ceiling");
@@ -958,6 +988,27 @@ test("ceiling: size — strings that double inside one transition are settled at
     assert.match(String(result.detail), /more than \d+ (characters|bytes of JSON); an Open body holds at most that/);
     assert.ok(process.memoryUsage().rss - before < 300 * 1024 * 1024, "no transition held more than a few bounds");
   }
+});
+
+test("ceiling: size — an input that names one large value many times is settled before the child starts", async () => {
+  // Each reference alone gives the value itself, so the context stays small and the input is 200 MiB of JSON.
+  const { def } = rig({ lendFail: true });
+  const host = newHost({ store: await mkStore() });
+  host.register(def());
+  const double = { type: "set", path: "a", from: "{{context.a}}{{context.a}}" };
+  const runId = await started(host, {
+    context: { a: "0123456789abcdef" },
+    initial: "draft",
+    states: {
+      draft: { entry: Array(16).fill(double), after: { "10": "again" } },
+      again: { invoke: { src: "fail", input: { reason: "x", detail: Array(200).fill("{{context.a}}") } } },
+    },
+  });
+  assert.deepEqual(await ceilingOf(host, runId), {
+    outcome: "ceiling",
+    ceiling: "size",
+    detail: "a value that the Chart gives is more than 4194304 bytes of JSON; an Open body holds at most that",
+  });
 });
 
 test("a `set` at an index above a list's length settles the body `refused` with the path; at the length it appends", async () => {
@@ -1005,13 +1056,13 @@ test("ceiling: fan-out — a parallel state of five invokes is more than four ch
     invoke: { id: `c${n}`, src: n === 1 ? "coder" : `helper${n}`, input: { prompt: `part ${n}` } },
   });
   const helper = { model: "stub/model", instructions: "You help.", workspace: "none" } as const;
-  const wide: ParsedChart = {
+  const wide: ParsedChart = endable({
     agents: { helper2: helper, helper3: helper, helper4: helper, helper5: helper },
     initial: "fan",
     states: {
       fan: { type: "parallel", states: { r1: region(1), r2: region(2), r3: region(3), r4: region(4), r5: region(5) } },
     },
-  };
+  });
   const runId = await started(host, wide);
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
@@ -1026,7 +1077,7 @@ test("ceiling: fan-out — a parallel state of five invokes is more than four ch
 
 test("ceiling: wall clock — xstate's own delayed event ends a parked Chart (a fake clock)", async () => {
   const { machine } = rig({ ceilings: { wallClock: "10m" } });
-  const parked: ParsedChart = { initial: "wait", states: { wait: {} } };
+  const parked: ParsedChart = endable({ initial: "wait", states: { wait: {} } });
   const clock = new SimulatedClock();
   const actor = createActor(machine, { clock, input: { endpoint: ENDPOINT, task: "t", chart: toml(parked) } });
   actor.start();
@@ -1493,6 +1544,32 @@ test("the lent Effect: an input that resolves to no string is THAT invoke's erro
   assert.equal(ports.exec.starts.length, 0, "the Effect never ran");
 });
 
+test("a lent Script and a lent Query start from a Chart with a value that is no string, and a start with no cluster says so", async () => {
+  const output = z.object({ ok: z.boolean() });
+  const input = z.object({ most: z.number() });
+  const uses = { runs: http({ method: "GET", url: "https://example.com", idempotent: true }) };
+  const ok = async () => ({ ok: true });
+  const { def } = rig({ effects: { size: script(ok, { output, input }), ci: query(ok, { output, input, uses }) } });
+  const host = newHost({ store: await mkStore() });
+  host.register(def());
+  for (const [src, kind] of [
+    ["size", "script"],
+    ["ci", "query"],
+  ] as const) {
+    const invoking = (most: string): ParsedChart => ({
+      context: { most: 5, list: [1], end: {} },
+      initial: "check",
+      states: { check: { invoke: { src, input: { most }, onDone: "ran" } }, ran: { type: "final" } },
+      output: "{{context.end}}",
+    });
+    const runId = await started(host, invoking("{{context.most}}"));
+    await waitFor(() => host.status(runId) === undefined);
+    const final = (await host.read(runId))!;
+    assert.equal(final.status, "error");
+    assert.match(JSON.stringify(final), new RegExp(`${kind} .*"${src}.*: this Orchestrator has no cluster`));
+  }
+});
+
 test("`jr2.failure` is false for a defect: a plain error takes the next branch, or with none it ends the run `error`", async () => {
   // The Effect's input resolves to no string: the invoke's error is a plain Error, no Failure.
   const defect = (branches: unknown): ParsedChart => ({
@@ -1720,7 +1797,7 @@ test("the transitions ceiling: an aborted macrostep's Agent never starts, so no 
     provide: () => ({}),
   });
   // The loop starts on an event, so the aborted macrostep is a transition of a running body.
-  const looping: ParsedChart = {
+  const looping: ParsedChart = endable({
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "idle",
     states: {
@@ -1731,7 +1808,7 @@ test("the transitions ceiling: an aborted macrostep's Agent never starts, so no 
       },
       b: { always: { target: "a", guard: "keepGoing" } },
     },
-  };
+  });
   const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(looping) });
   await waitFor(() => host.gates(runId).length === 1);
   host.sendToGate(runId, host.gates(runId)[0]!.gate, { type: "go" });
@@ -1764,10 +1841,10 @@ test("the Turns ceiling counts a lent Machine's Agent Turns too (ADR-0070: the c
     machine: lendingMachine({ coder }, { machines: { sub }, ceilings: { turns: 2, transitions: 100 } }),
     provide: () => ({}),
   });
-  const again: ParsedChart = {
+  const again: ParsedChart = endable({
     initial: "a",
     states: { a: { invoke: { src: "sub", onDone: { target: "a", reenter: true } } } },
-  };
+  });
   const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(again) });
   const result = await ceilingOf(host, runId);
   assert.equal(result.outcome, "ceiling");
@@ -1790,7 +1867,7 @@ test("fan-out counts live children: a child that is done while its state is acti
     provide: () => ({}),
   });
   const region = (n: number) => ({ initial: "x", states: { x: { invoke: { id: `q${n}`, src: "quick" } } } });
-  const wide: ParsedChart = {
+  const wide: ParsedChart = endable({
     events: { go: { input: { ...EMPTY }, audience: "external" } },
     initial: "fan",
     states: {
@@ -1811,7 +1888,7 @@ test("fan-out counts live children: a child that is done while its state is acti
         },
       },
     },
-  };
+  });
   const { runId } = await host.start("lending", { endpoint: ENDPOINT, chart: toml(wide) });
   await waitFor(() => host.gates(runId).length === 1);
   host.sendToGate(runId, host.gates(runId)[0]!.gate, { type: "go" });
@@ -2099,7 +2176,7 @@ test("restore: a parked Chart's wall clock is armed again in a new host, and sti
   const { def } = rig({ ceilings: { wallClock: "1s" } });
   const host = newHost({ store });
   host.register(def());
-  const parked: ParsedChart = { initial: "wait", states: { wait: {} } };
+  const parked: ParsedChart = endable({ initial: "wait", states: { wait: {} } });
   const runId = await started(host, parked);
   await savedAt(store, runId, (blob) => JSON.stringify(blob).includes(WALL_CLOCK_EVENT));
   await host.stop(runId);
@@ -2116,7 +2193,7 @@ test("close(): a live Chart's wall-clock timer stays armed but no longer holds t
   const { def } = rig();
   const host = newHost({ store: await mkStore() });
   host.register(def());
-  const runId = await started(host, { initial: "wait", states: { wait: {} } });
+  const runId = await started(host, endable({ initial: "wait", states: { wait: {} } }));
   const timers = (host as unknown as { timers: Set<NodeJS.Timeout> }).timers;
   assert.ok(timers.size >= 1, "the wall clock is armed on the host's clock");
   assert.ok([...timers].every((t) => t.hasRef()));
@@ -2126,4 +2203,22 @@ test("close(): a live Chart's wall-clock timer stays armed but no longer holds t
     "every timer is unref'd",
   );
   assert.ok(host.status(runId), "the run is untouched");
+});
+
+// --- The route of a lent Effect (ADR-0068) --------------------------------------------------------
+
+test("the placement route of a lent Effect that a Chart runs is the route that the walk gives: the Open body is no hop", async () => {
+  const { ports, def, machine } = rig();
+  const host = newHost({ store: await mkStore() });
+  host.register(def());
+  const runId = await started(host, {
+    initial: "check",
+    states: { check: { invoke: { src: "tests", input: { filter: "a" }, onDone: "end" } }, end: { type: "final" } },
+  });
+  await waitFor(() => ports.exec.starts.length === 1);
+  const chart = bodyOf(actorOf(host, runId)).getSnapshot() as { children: Record<string, AnyActorRef> };
+  const [effect] = Object.values(chart.children);
+  assert.equal(effect!.src, "tests");
+  const walked = partsOf([machine]).effects.find((e) => e.name === "tests")!;
+  assert.deepEqual(actorRoute(effect!._parent), walked.route);
 });

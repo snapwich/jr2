@@ -76,7 +76,7 @@ func TestEachListenerOfTheCustodianHasItsOwnGuestValue(t *testing.T) {
 	}
 	// A Command pod's guest agent dials the Effector alone, with the Command object's value, which
 	// the Orchestrator gives the Effector in the start and no container of the Custodian holds.
-	cf := in.F.Commands["deploy"]
+	cf := in.F.Commands[deployID]
 	cmd := command("cmd-deploy", "value-cmd-0123456789abcdef")
 	cp, err := CommandPod(in, cmd, &cf, testKeys())
 	if err != nil {

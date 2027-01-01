@@ -1,0 +1,5 @@
+{
+  "about": "The bounds of the Command pods of one Workspace in the converged ConfigMap (ADR-0068). The operator refuses the whole ConfigMap above one of them (checkCommands, packages/operator/internal/workspace/converged.go), so `jr2 up` refuses the Machine first (packages/cli/src/converge/converged.ts). A test of each package compares its numbers with this file. `maxCommands`: the commands that run in a Command pod. `maxDeadlineSeconds`: the deadline of one Command pod.",
+  "maxCommands": 64,
+  "maxDeadlineSeconds": 604800
+}

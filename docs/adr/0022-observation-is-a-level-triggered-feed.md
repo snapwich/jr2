@@ -58,13 +58,17 @@ can get away with fetching once, because a person can press a button; an API can
   wire string, rendered once per event, never once per subscriber. A subscriber has a bounded backlog of unread writes,
   judged at each ping: one that still leaves the bound's worth of writes unread a whole ping interval after they were
   sent has fallen behind, and is closed. Lag, not burst size — one transition's Emits reach every subscriber in the same
-  tick, and a reader that keeps up drains them before any ping judges it. Closing is safe because the feed is
+  tick, and a reader that keeps up drains them before any ping judges it. The size has a bound of its own: a frame that
+  would make more than 32 MiB unread closes the reader at once, because one settled line of an `http` Effect can have 16
+  MiB, and the lines of one ping interval can fill the memory of the Orchestrator
+  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). Closing is safe because the feed is
   level-triggered: the client reconnects and receives the whole current truth, having missed no state — only activity
   (Emits, retries) that fell in the gap. A page reconnects with EventSource's own retry; the CLI (`jr2 run`,
   `jr2 watch`) re-attaches any feed that ends before a terminal status, and never reads such an end as the run's —
   except `gone`: a run stopped before it settled (parked, ADR-0025) reads through as `active`, so its one-shot feed says
   `gone` after the status, and the CLI ends there instead of re-attaching in a loop. The server keeps no per-client
-  queue and no slow-client accounting beyond counting the subscriber's writes (scaling review R10, 2026-09-30).
+  queue and no slow-client accounting beyond the count and the length of the subscriber's unread writes (scaling review
+  R10, 2026-09-30).
 - **Shutdown ends feeds explicitly.** `RunHost.close()` delivers `closed` to every listener. `server.close()` waits for
   in-flight requests and an observation feed has no end of its own, so without this a single attached watcher wedges
   `jr2 dev` shutdown indefinitely.

@@ -41,6 +41,7 @@ import type { EventDef } from "../turns/define-event.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isGateInvoke } from "../turns/gate-brand.ts";
 import { inputKeysOf, inputShapeOf, isEffect } from "../effects/effect.ts";
+import { keysUnknown } from "../effects/function-effect.ts";
 import { mayTake, partiesAt } from "../turns/party.ts";
 import { isAnswer, isPickMapper } from "../turns/pick.ts";
 
@@ -251,8 +252,9 @@ export function effectChecks(
       return {
         effect,
         // Undefined: no Effect, or an Open argv whose slots the composer binds (ADR-0054) — it gets
-        // every param here, and `customize()` runs this check again once the argv is bound.
-        keys: effect ? inputKeysOf(effect) : undefined,
+        // every param here, and `customize()` runs this check again once the argv is bound. The keys
+        // of a Query whose `input` schema is no object are not known here, so each param counts as read.
+        keys: effect && !keysUnknown(logic) ? inputKeysOf(effect) : undefined,
         slot: typeof inv.src === "string" ? inv.src : inv.id,
         mapper: configs[i]?.input,
       };

@@ -169,6 +169,8 @@ node that has KVM, it installs Kata Containers with the runtime of jr2. Each San
 a kernel of its own. The plan lists each part that the install puts in the cluster and on the node. The install restarts
 the container runtime of the node one time. Type `y`:
 
+<!-- output: not run -->
+
 ```text
 jr2 cluster init — context kind-jr2
 cluster init: the plan:
@@ -189,12 +191,14 @@ requirements: 1 node, RuntimeClass kata-jr2
   privilege   proven       1 of 1 node (needed by Docker access)
   work        proven       1 of 1 node
   docker      proven       1 of 1 node (needed by Docker access)
+  query pod   proven       1 of 1 node (needed by a Query)
   operator    proven
 cluster init: each node where a Trial ran can serve a Sandbox
 ```
 
 Each line under `requirements:` is a [Requirement](../reference/glossary.md#requirement), or a function that a Sandbox
-needs. `jr2 cluster init` tries each one on the node with a [Trial](../reference/glossary.md#trial). `proven` tells that
+needs. `query pod` is the one Requirement that is not of a Sandbox: each [Query](../reference/glossary.md#query) needs
+it. `jr2 cluster init` tries each one on the node with a [Trial](../reference/glossary.md#trial). `proven` tells that
 the Trial passed, and that the node has the [Proof](../reference/glossary.md#proof). `operator` is of the cluster and
 not of a node, so it has no Proof.
 

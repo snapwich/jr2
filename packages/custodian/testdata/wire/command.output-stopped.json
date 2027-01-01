@@ -1,0 +1,8 @@
+{
+  "outcome": "exited",
+  "ok": false,
+  "signal": "SIGTERM",
+  "code": 0,
+  "stdout": "ok\n",
+  "stderr": ""
+}

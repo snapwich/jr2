@@ -20,6 +20,7 @@
 
 import { isIP } from "node:net";
 import {
+  assemblyCommandId,
   assemblyWorkspaceId,
   claimedNamesOf,
   heldHostRefusal,
@@ -29,12 +30,14 @@ import {
   gitCredentialSecrets,
   heldSecretsSecret,
   isStdioServer,
+  functionBounds,
   matchCredential,
   MODEL_KEYS,
   PROVIDER_KEY_NAME,
   repoHostFault,
   repoIdentity,
   type CarriedEffect,
+  type CarriedScript,
   type CarriedSize,
   parseEgressList,
   type EgressEntry as ConfigEgressEntry,
@@ -47,6 +50,7 @@ import {
   type ResolvedSize,
   type SandboxEffectorPlan,
   type SecretPlacements,
+  type WorkspacePod,
 } from "@jr2/orchestrator/internal";
 
 import { placementOf } from "./nodes.ts";
@@ -56,11 +60,20 @@ export const CONVERGED_PREFIX = "jr2-converged-";
 /** The one key of a converged ConfigMap. */
 export const CONVERGED_KEY = "converged.json";
 /** The version of the content that this writer writes, and the operator reads. */
-export const CONVERGED_VERSION = 3;
+export const CONVERGED_VERSION = 4;
 /** The label of a converged ConfigMap: its Assembly's hash, so `jr2 up` finds the ones that it keeps. */
 export const LABEL_CONVERGED = "jr2.dev/converged";
 /** The bound of the content: a ConfigMap holds at most 1 MiB (`MaxConverged` of the operator). */
 export const MAX_CONVERGED = 1 << 20;
+
+/** The most commands of one Workspace that run in a Command pod. The operator refuses the whole ConfigMap
+ * above it (packages/operator/testdata/command-bounds.json). */
+export const MAX_POD_COMMANDS = 64;
+/** The longest deadline of a Command pod, in seconds: 7 days. The operator refuses the whole ConfigMap above it
+ * (packages/operator/testdata/command-bounds.json). */
+export const MAX_COMMAND_DEADLINE_SECONDS = 7 * 24 * 3600;
+/** How long a Command pod can outlive the timeout of its command, in seconds (`commandDeadlineSeconds`). */
+const COMMAND_DEADLINE_MARGIN_SECONDS = 300;
 
 /** The name of the converged ConfigMap of an Assembly. */
 export const convergedName = (assembly: string): string => `${CONVERGED_PREFIX}${assembly}`;
@@ -100,7 +113,14 @@ export type HeldFact = {
 export type ProxyTarget = { id: string; url: string; secrets?: string[] };
 export type BoundRepo = { slot: string; url: string; base?: string };
 export type EffectorTarget = { scheme: "http" | "https"; host: string; port: number; secrets?: string[] };
+/** What the Command pod of one `command`, or of one pinned Script, runs with (ADR-0068, ADR-0090). `secrets`: what that
+ * command names, in its options `secrets` or in the `text` of a file. Absent for a command with only a `pin` or `files`, and
+ * for each Script: its pod gets no secret. */
 export type CommandFacts = {
+  /** The slot of the Effect: the operator's words name it. */
+  slot: string;
+  /** A pinned Script. */
+  script?: true;
   image: string;
   fallbackUser?: boolean;
   env?: EnvVar[];
@@ -108,17 +128,30 @@ export type CommandFacts = {
   deadlineSeconds: number;
 };
 
+/** Where the pods of one selection run (ADR-0052): the Node class's labels and taints, or the Instance's own. */
+export type PlacementFacts = {
+  nodeSelector?: Record<string, string>;
+  tolerations?: unknown[];
+  /** By RuntimeClass, the nodes that `jr2 up` left out for this Instance: the operator keeps each Sandbox off them. */
+  leftOut?: Record<string, string[]>;
+};
+
+/** What the pods of the Assembly's functions are made from (ADR-0090). */
+export type FunctionFacts = {
+  /** The Orchestrator's Kit image: that of each script pod and each query pod (ADR-0069). */
+  image: string;
+  /** Each selection that a Workspace with a Script has, one time each, with the size of its pool (ADR-0052). A Function
+   * object of the pool names the selection by its Node class, and with none it is the Instance's own. Absent: no Workflow
+   * has a Script. */
+  readyScriptPods?: Array<{ nodeClass?: string; size: number; placement: PlacementFacts }>;
+};
+
 export type WorkspaceFacts = {
   image: string;
   size: { cpu: string; memory: string };
-  /** Where the Sandbox and the Command pods run (ADR-0052): the Node class's selection, resolved, or the
-   * Instance's own. The class's name stays here: the operator reads labels and taints only. */
-  placement: {
-    nodeSelector?: Record<string, string>;
-    tolerations?: unknown[];
-    /** By RuntimeClass, the nodes that `jr2 up` left out for this Instance: the operator keeps each Sandbox off them. */
-    leftOut?: Record<string, string[]>;
-  };
+  /** Where the Sandbox, the Command pods and the script pods run. The name of the Node class stays here: for a Workspace the
+   * operator reads labels and taints only. */
+  placement: PlacementFacts;
   workGroup?: number;
   fallbackUser?: boolean;
   env?: EnvVar[];
@@ -135,6 +168,7 @@ export type WorkspaceFacts = {
   harness: { heldSecrets?: string[]; grantedSecrets?: string[]; projectContext?: "worktree" | "workspace" };
   secrets: { effector?: SecretFile[]; push?: string[] };
   effector: { targets?: EffectorTarget[] };
+  /** By the id of the `command` or the pinned Script in its Workspace (`assemblyCommandId`: its route and its slot). */
   commands?: Record<string, CommandFacts>;
 };
 
@@ -162,6 +196,8 @@ export type Converged = {
    * `sandbox` container of each Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of
    * `jr2-sandbox-env`, never here. */
   sandboxEnv?: { env: ContainerEnvEntry[] };
+  /** Absent: no Workflow has a Script or a Query, and the operator makes no pod of a function. */
+  functions?: FunctionFacts;
   workspaces: Record<string, WorkspaceFacts>;
 };
 
@@ -241,6 +277,8 @@ export type ConvergedInput = {
     effector: string;
     guest: string;
     dockerd?: string;
+    /** The image of the pods of functions. */
+    orchestrator: string;
   };
   /** The commands of each Kit image's container (`KIT_COMMANDS` of build.ts). */
   commands: {
@@ -329,9 +367,9 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
  * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
  * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), a host of a Held secret
  * that `proxy` would refuse (`heldHostRefusal`: an address, for example), the host of a bound Repo that `proxy` would
- * refuse (`boundRepoRefusal`), two Workspaces of one id, and a credentialed command that names a secret that the
- * `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
- * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
+ * refuse (`boundRepoRefusal`), two Workspaces of one id, a command that names a secret that the `secrets` list does
+ * not hold, and commands that pass a bound of the operator (`commandBoundRefusals`). The Instance check runs them, so
+ * `jr2 up` refuses before it builds or applies anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
  */
 export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk): string[] {
   const out: string[] = [];
@@ -380,6 +418,47 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
         }
       }
     }
+    out.push(...commandBoundRefusals(where, [...podCommandsOf(ws.pod), ...pinnedScriptsOf(ws.pod)]));
+  }
+  return out;
+}
+
+type PodCommand = Extract<CarriedEffect, { kind: "command" }>;
+
+/** Each `command` of a Workspace that runs in a Command pod (ADR-0068): it names a secret, or has a `pin` or `files`. */
+const podCommandsOf = (pod: WorkspacePod): PodCommand[] =>
+  pod.effects.filter((e): e is PodCommand => e.kind === "command" && e.placement === "sandbox");
+
+/** Each pinned Script of a Workspace (ADR-0090): its programs run in a Command pod, on the commit of its input. */
+const pinnedScriptsOf = (pod: WorkspacePod): CarriedScript[] => (pod.scripts ?? []).filter((script) => script.pin);
+
+/**
+ * The pod's own deadline, above the command's timeout, so that the pod ends when no Orchestrator lives to delete it
+ * (ADR-0068).
+ */
+const commandDeadlineSeconds = (timeoutMs: number): number =>
+  Math.ceil(timeoutMs / 1000) + COMMAND_DEADLINE_MARGIN_SECONDS;
+
+/**
+ * The commands and the pinned Scripts of a Workspace that pass a bound of the operator: too many, or a pod with too long a
+ * deadline. The operator refuses the whole converged ConfigMap for one of them, so each Workspace of the Assembly would wait.
+ */
+function commandBoundRefusals(where: string, commands: ReadonlyArray<PodCommand | CarriedScript>): string[] {
+  const out: string[] = [];
+  if (commands.length > MAX_POD_COMMANDS) {
+    out.push(
+      `${where}: the Workspace has ${commands.length} commands and Scripts that run in a Command pod, and the most is ` +
+        `${MAX_POD_COMMANDS}. Each command with a secret, a \`pin\` or \`files\` runs in one, and the programs of each ` +
+        "Script with a `pin`: put some of them in another workspace(), or run them in the Sandbox (ADR-0068, ADR-0090)",
+    );
+  }
+  for (const { kind, name, timeoutMs } of commands) {
+    if (commandDeadlineSeconds(timeoutMs) <= MAX_COMMAND_DEADLINE_SECONDS) continue;
+    const most = MAX_COMMAND_DEADLINE_SECONDS - COMMAND_DEADLINE_MARGIN_SECONDS;
+    out.push(
+      `${where}: the ${kind} "${name}" runs in a Command pod with a timeout of ${Math.ceil(timeoutMs / 1000)} s, and ` +
+        `the longest is ${most} s (7 days less 5 minutes). Give it a shorter \`timeout\` (ADR-0068)`,
+    );
   }
   return out;
 }
@@ -591,6 +670,15 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
   };
 
   const leftOut = Object.fromEntries(Object.entries(input.leftOut ?? {}).map(([c, nodes]) => [c, [...nodes]]));
+  const placementFacts = (nodeClass: string | undefined): PlacementFacts => {
+    const { nodeSelector, tolerations } = placementOf(config.sandbox, nodeClass);
+    return {
+      ...(nodeSelector ? { nodeSelector: { ...nodeSelector } } : {}),
+      ...(tolerations?.length ? { tolerations: [...tolerations] } : {}),
+      ...(Object.keys(leftOut).length > 0 ? { leftOut } : {}),
+    };
+  };
+  const readyScriptPods: NonNullable<FunctionFacts["readyScriptPods"]> = [];
   for (const ws of input.walk.workspaces) {
     const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
     const where = `workflow "${ws.workflow}"`;
@@ -633,7 +721,8 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       });
     const push = [...new Set(repos.map((r) => pushOf(r.url)).filter((s): s is string => s !== undefined))];
 
-    // The Effector (ADR-0068): its Effect secrets as files, its targets, and the credentialed commands.
+    // The Effector (ADR-0068): its Effect secrets as files, its targets, and the commands of its Command
+    // pods.
     const plan = input.placements.sandbox.find((p) => p.pod === id);
     const files = effectorFiles(plan, id);
     const effectorLiterals: Record<string, string> = {};
@@ -648,11 +737,15 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       secrets.push({ name: effectorSecretName(id), placement: id, container: "effector", data: effectorLiterals });
     }
     const image = input.image(carried.image);
+    // One image for each Command pod of the Workspace (ADR-0068): the one it states for them, else its Sandbox Image.
+    const commandImage = ws.pod.effector?.image !== undefined ? input.image(ws.pod.effector.image) : image;
+    const podCommands = podCommandsOf(ws.pod);
+    const pinnedScripts = pinnedScriptsOf(ws.pod);
+    const refusal = commandBoundRefusals(where, [...podCommands, ...pinnedScripts])[0];
+    if (refusal !== undefined) throw new ConvergedRefusal(refusal);
     const commands: Record<string, CommandFacts> = {};
-    for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
-      if (effect.kind !== "command" || !effect.secrets?.length) continue;
-      const commandImage = ws.pod.effector?.image !== undefined ? input.image(ws.pod.effector.image) : image;
-      const named = new Set(effect.secrets);
+    for (const effect of podCommands) {
+      const named = new Set(effect.secrets ?? []);
       for (const name of named) {
         if (!files.some((f) => f.name === name)) {
           throw new ConvergedRefusal(
@@ -660,13 +753,21 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           );
         }
       }
-      commands[effect.name] = {
+      commands[assemblyCommandId({ route: effect.route, slot: effect.name })] = {
+        slot: effect.name,
         image: commandImage.ref,
         ...(commandImage.fallbackUser ? { fallbackUser: true } : {}),
-        secrets: files.filter((f) => named.has(f.name)),
-        // The pod's own deadline, above the command's timeout, so that the pod ends when no
-        // Orchestrator lives to delete it (ADR-0068).
-        deadlineSeconds: Math.ceil(effect.timeoutMs / 1000) + 300,
+        ...(named.size ? { secrets: files.filter((f) => named.has(f.name)) } : {}),
+        deadlineSeconds: commandDeadlineSeconds(effect.timeoutMs),
+      };
+    }
+    for (const script of pinnedScripts) {
+      commands[assemblyCommandId({ route: script.route, slot: script.name })] = {
+        slot: script.name,
+        script: true,
+        image: commandImage.ref,
+        ...(commandImage.fallbackUser ? { fallbackUser: true } : {}),
+        deadlineSeconds: commandDeadlineSeconds(script.timeoutMs),
       };
     }
 
@@ -678,15 +779,18 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           "does not run as root (ADR-0005): give the image a numeric USER above 0, such as `USER 1000`",
       );
     }
-    const { nodeSelector, tolerations } = placementOf(config.sandbox, carried.nodeClass);
+    const placement = placementFacts(carried.nodeClass);
+    if (ws.pod.scripts?.length && !readyScriptPods.some((s) => s.nodeClass === carried.nodeClass)) {
+      readyScriptPods.push({
+        ...(carried.nodeClass !== undefined ? { nodeClass: carried.nodeClass } : {}),
+        size: functionBounds(config.functions).readyScriptPods(carried.nodeClass),
+        placement,
+      });
+    }
     workspaces[id] = {
       image: image.ref,
       size: { cpu: cpuText(size.cpu.millis), memory: memoryText(size.memory.bytes) },
-      placement: {
-        ...(nodeSelector ? { nodeSelector: { ...nodeSelector } } : {}),
-        ...(tolerations?.length ? { tolerations: [...tolerations] } : {}),
-        ...(Object.keys(leftOut).length > 0 ? { leftOut } : {}),
-      },
+      placement,
       ...(carried.workGroup !== undefined ? { workGroup: carried.workGroup } : {}),
       ...(image.fallbackUser ? { fallbackUser: true } : {}),
       // The Stand-in of each Held secret that the `workspace()` grants, as env of the Sandbox (ADR-0059).
@@ -765,10 +869,19 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     ...(input.harnessConfig !== undefined ? { harnessConfig: input.harnessConfig } : {}),
     ...(harnessEnv.length ? { harnessEnv: { env: harnessEnv } } : {}),
     ...(sandboxEnv.length ? { sandboxEnv: { env: sandboxEnv } } : {}),
+    ...(hasFunction(input.walk)
+      ? {
+          functions: { image: input.kit.orchestrator, ...(readyScriptPods.length ? { readyScriptPods } : {}) },
+        }
+      : {}),
     workspaces,
   };
   return { converged, secrets };
 }
+
+/** Whether a Workflow has a Script or a Query, so that the operator makes pods of functions (ADR-0090). */
+export const hasFunction = (walk: PlacementWalk): boolean =>
+  walk.effects.some(({ effect }) => effect.kind === "script" || effect.kind === "query");
 
 /** The content of a converged ConfigMap, as the operator reads it. Throws above its bound. */
 export function convergedJson(c: Converged): string {

@@ -15,7 +15,7 @@ import {
   type LowerLevel,
 } from "./converge/cluster-record.ts";
 import { OPERATOR_NAMESPACE } from "./converge/deploy.ts";
-import { PROVEN_LEVELS } from "./converge/proofs.ts";
+import { PROVEN_LEVELS, QUERY_PROOF } from "./converge/proofs.ts";
 import { LOWER_LEVEL_RISKS, REQUIREMENT_NAMES } from "./converge/requirements.ts";
 import { ctxOf } from "./converge/short-pods.ts";
 import type { KubeAdmin } from "./kube.ts";
@@ -27,7 +27,7 @@ export function acceptedLevelOf(
   level: string,
 ): { requirement: LowerableRequirement; level: LowerLevel | "full" } {
   if (!isLowerable(requirement)) {
-    const known = (REQUIREMENTS as readonly string[]).includes(requirement);
+    const known = requirement === QUERY_PROOF || (REQUIREMENTS as readonly string[]).includes(requirement);
     throw new Error(
       `${known ? `the Requirement ${requirement} has the full Level only` : `${JSON.stringify(requirement)} is not a Requirement`}. ` +
         `The Requirements with a lower Level: ${Object.entries(LOWER_LEVELS)

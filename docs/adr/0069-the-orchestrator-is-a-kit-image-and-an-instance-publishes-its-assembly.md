@@ -47,6 +47,14 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   `zod` is a Machine whose Menus are empty with no error anywhere
   ([ADR-0054](0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md)). "Its closure", not a list of
   three, so a new kit dependency cannot reopen the hole. The Assembly keeps `@jr2/machines` and the Instance's own deps.
+- **The pod of a function gets the tree of the Assembly that its run holds.** The function of a Script or of a Query
+  runs in a script pod or a query pod
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)), which imports the workflow
+  file there. The Orchestrator sends the tree on the wire, without `images/` and `jr2.config.ts`: a function builds no
+  image, and the config is reach and credentials, which the pod does not have. The image of these pods has the packages
+  of the Kit image at the Orchestrator's version, so a module resolves in the pod as in the Orchestrator. There is no
+  bundle for a Workflow here either. Each such pod gets the tree, so for an Instance with a Script or a Query `jr2 up`
+  bounds its size and prints it (ADR-0090).
 - **An Assembly names its exact Kit version, and the door refuses any other.** The Assembly's manifest names the
   `@jr2/orchestrator` version it was written against; admission refuses a mismatch naming both numbers, the refusal of
   [ADR-0056](0056-a-global-jr2-forwards-to-the-instances-own-and-an-instance-has-one-kit-version.md) moved to the door.

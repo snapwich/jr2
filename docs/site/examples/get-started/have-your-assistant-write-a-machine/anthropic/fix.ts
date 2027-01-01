@@ -5,8 +5,10 @@ import {
   command,
   defineEvent,
   fail,
+  faultOf,
   isReady,
   jr2Setup,
+  passed,
   push,
   workspace,
   worktree,
@@ -70,10 +72,10 @@ function branchOf(context: BodyInput): string {
 
 // Two guards. A guard with a name shows that name on its arrow in the Console's graph.
 function testsPassed({ event }: { event: { output: CommandOutput } }): boolean {
-  return event.output.outcome === "exited" && event.output.code === 0;
+  return passed(event.output);
 }
 function pushed({ event }: { event: { output: PushOutput } }): boolean {
-  return event.output.outcome === "pushed";
+  return passed(event.output);
 }
 
 const body = jr2Setup({
@@ -237,7 +239,7 @@ function promptOf(context: Context): string {
 
 // What the coder reads when the tests fail: the end of the output of `node --test`.
 function testFeedback(output: CommandOutput): string {
-  const text = "tail" in output ? output.tail : output.reason;
+  const text = "stdout" in output ? output.stdout + output.stderr : output.reason;
   return (
     `The tests do not pass (${output.outcome}). The end of their output:\n${text}\n\n` +
     "Fix the code, commit, then call finish."
@@ -246,12 +248,12 @@ function testFeedback(output: CommandOutput): string {
 
 // The commit that the fork has now.
 function publishedOf(output: PushOutput): string {
-  return output.outcome === "pushed" ? output.published : "";
+  return passed(output) ? output.published : "";
 }
 
-// Why the push did not happen, in the words of jr2 and git.
+// Why the push did not happen. faultOf gives the words of jr2 and git.
 function pushFailure(output: PushOutput): string {
-  return output.outcome === "pushed" ? "" : `The push did not happen (${output.outcome}): ${output.reason}`;
+  return `The push did not happen (${output.outcome}): ${faultOf(output)}`;
 }
 
 // #region workspace

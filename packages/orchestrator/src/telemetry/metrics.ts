@@ -13,7 +13,13 @@
 
 import type { StandingView, RestoreOutcome } from "../runs/run-host.ts";
 import type { HookLogLine } from "../runs/snapshot-store.ts";
-import { EFFECT_KINDS, type CommandOutput, type DispatchOutput, type LaterOutcome } from "../effects/effect.ts";
+import {
+  EFFECT_KINDS,
+  type ParsedCommandOutput,
+  type DispatchOutput,
+  type LaterOutcome,
+  type ScriptProgram,
+} from "../effects/effect.ts";
 import type { HttpOutput, McpOutput } from "../effects/effector-wire.ts";
 import type { PushOutput } from "../effects/sandbox-effect.ts";
 import { INCIDENT_KINDS, MAX_WORKSPACES } from "../turns/incidents.ts";
@@ -26,7 +32,24 @@ import {
   SUBMISSION_HARNESS_RESTARTED,
   SUBMISSION_RUNAWAY,
 } from "@jr2/agent-protocol/wire";
-import { OTHER_WORD, RESTORE_OUTCOMES, TURN_END_CAUSES, SAVE_KINDS } from "../turns/tap.ts";
+import {
+  FUNCTION_REFUSAL_REASONS,
+  OTHER_WORD,
+  READ_CAUSES,
+  READ_KINDS,
+  READ_OUTCOMES,
+  RESTORE_OUTCOMES,
+  SAVE_KINDS,
+  SCRIPT_POD_RESULTS,
+  TURN_END_CAUSES,
+} from "../turns/tap.ts";
+import type { PoolEnd } from "../authoring/pool.ts";
+import type { FunctionPodCount, ScriptPodFrom } from "../effects/function-pods.ts";
+import type { FunctionReport } from "../effects/function-run.ts";
+import { FUNCTION_KINDS } from "../effects/function-wire.ts";
+import type { HttpWireOutput, McpWireOutput } from "../effects/effector-wire.ts";
+import type { InstanceKind } from "../effects/http-effect.ts";
+import type { ScriptOutput } from "../effects/script-effect.ts";
 
 /** The names a label can have. `workflow`, `agent`, `gate`, `model`, `hook` and `version` are name
  * labels ({@link NAME_LABELS}); each other label has a list of fixed words on its metric. */
@@ -98,6 +121,7 @@ export const REFUSAL_REASONS = ["egress", "dns", "dial_guard"] as const;
  * output type that this list does not name fails the compile (`sameWords`). */
 export const EFFECT_OUTCOMES = [
   "exited",
+  "invalid",
   "timeout",
   "killed",
   "refused",
@@ -110,9 +134,29 @@ export const EFFECT_OUTCOMES = [
   "returned",
   "input-required",
   "response",
+  "threw",
   "unknown",
   "aborted",
 ] as const;
+/** The `outcome` words of a program that a Script started, and `aborted`: jr2 ended it with its Script. */
+export const PROGRAM_OUTCOMES = ["exited", "timeout", "killed", "not-started", "unknown", "aborted"] as const;
+/** The kinds of the calls of a Query. */
+export const CALL_KINDS = ["http", "mcp"] as const;
+/** The `outcome` words of a call of a Query, as the Effector gives them, and `aborted`: the function ended while the call was
+ * on its way. The pod checks a body against the `output` schema, so `invalid` is no word here. */
+export const CALL_OUTCOMES = [
+  "response",
+  "returned",
+  "input-required",
+  "refused",
+  "unreachable",
+  "unknown",
+  "aborted",
+] as const;
+/** How a Pool ends (`PoolEnd`). */
+export const POOL_ENDS = ["drained", "deadlocked", "unread"] as const;
+/** The states of a pod of a function. */
+export const FUNCTION_POD_STATES = ["ready", "serving"] as const;
 /** The result of a delivery at the Hook door: the kind of its hook log line, or a refusal that
  * writes no line (`no-assembly`: no current Assembly; `not-declared`: the config has no Hook of the
  * name; `unauthorized`: the check of the delivery refused it; `unavailable`: the check could not
@@ -147,9 +191,26 @@ const sameWords: [
   >,
   Same<
     Exclude<(typeof EFFECT_OUTCOMES)[number], "aborted">,
-    Exclude<(CommandOutput | DispatchOutput | HttpOutput | McpOutput | PushOutput)["outcome"], LaterOutcome["outcome"]>
+    Exclude<
+      (
+        | ParsedCommandOutput<unknown>
+        | DispatchOutput
+        | HttpOutput<unknown>
+        | McpOutput<unknown>
+        | PushOutput
+        | ScriptOutput<unknown>
+      )["outcome"],
+      LaterOutcome["outcome"]
+    >
   >,
-] = [true, true, true, true];
+  Same<Exclude<(typeof PROGRAM_OUTCOMES)[number], "aborted">, NonNullable<ScriptProgram["outcome"]>>,
+  Same<Exclude<(typeof CALL_OUTCOMES)[number], "aborted">, (HttpWireOutput | McpWireOutput)["outcome"]>,
+  Same<(typeof CALL_KINDS)[number], InstanceKind["kind"]>,
+  Same<(typeof POOL_ENDS)[number], PoolEnd>,
+  Same<(typeof FUNCTION_POD_STATES)[number], FunctionPodCount["state"]>,
+  Same<(typeof SCRIPT_POD_RESULTS)[number], Exclude<ScriptPodFrom, "held">>,
+  Same<(typeof FUNCTION_REFUSAL_REASONS)[number], Extract<FunctionReport, { event: "refusal" }>["reason"]>,
+] = [true, true, true, true, true, true, true, true, true, true, true];
 void sameWords;
 
 // --- Buckets ----------------------------------------------------------------------------------------
@@ -407,7 +468,82 @@ export const METRICS = [
     buckets: SHORT_DURATION_BUCKETS,
     reader: "Reliability: Effect duration",
   },
-  // Hooks and Pools
+  // Scripts and Queries
+  {
+    name: "jr2_function_ready_seconds",
+    type: "histogram",
+    help: "The time from the intent of a Script or a Query to the first start of its function in a pod.",
+    unit: "seconds",
+    labels: ["workflow", "kind"],
+    words: { kind: FUNCTION_KINDS },
+    buckets: SHORT_DURATION_BUCKETS,
+    reader: "Reliability: Time to start a function",
+  },
+  {
+    name: "jr2_functions_waiting",
+    type: "gauge",
+    help: "Scripts and Queries that wait now: for a pod or for a bound, or one of their programs, files, calls or answers waits.",
+    labels: ["kind"],
+    words: { kind: FUNCTION_KINDS },
+    reader: "Overview: Functions waiting",
+  },
+  {
+    name: "jr2_function_pods",
+    type: "gauge",
+    help: "The script pods and query pods of the Instance now: ready in the pool, or serving. A script pod serves its Workspace until that closes.",
+    labels: ["kind", "state"],
+    words: { kind: FUNCTION_KINDS, state: FUNCTION_POD_STATES },
+    reader: "Overview: Pods of functions",
+  },
+  {
+    name: "jr2_script_pods_taken",
+    type: "counter",
+    help: "Script pods that a Workspace's first Script or a pinned Script took: from the pool (ready), or made for it (new).",
+    labels: ["result"],
+    words: { result: SCRIPT_POD_RESULTS },
+    reader: "Reliability: Script pods taken",
+  },
+  {
+    name: "jr2_script_programs_ended",
+    type: "counter",
+    help: "Programs that Scripts started, by outcome. exited has each exit code. aborted: jr2 ended it with its Script.",
+    labels: ["workflow", "outcome"],
+    words: { outcome: PROGRAM_OUTCOMES },
+    reader: "Reliability: Programs of Scripts",
+  },
+  {
+    name: "jr2_query_calls_ended",
+    type: "counter",
+    help: "Calls of Queries, by kind and outcome. A call that retry() sends again counts again. An http with any status is a response. A call whose name or input jr2 refused is in jr2_function_refusals.",
+    labels: ["workflow", "kind", "outcome"],
+    words: { kind: CALL_KINDS, outcome: CALL_OUTCOMES },
+    reader: "Reliability: Calls of Queries",
+  },
+  {
+    name: "jr2_function_refusals",
+    type: "counter",
+    help: "What the Orchestrator refused of the pod of a function: not the random value of its object (value), a frame past a bound or of a wrong form (frame), a name, an input or a count of calls that the Assembly does not accept (request), or a frame after the end of the function (late).",
+    labels: ["kind", "reason"],
+    words: { kind: FUNCTION_KINDS, reason: FUNCTION_REFUSAL_REASONS },
+    reader: "Reliability: Refusals of functions",
+  },
+  // Reads, Hooks and Pools
+  {
+    name: "jr2_reads_ended",
+    type: "counter",
+    help: "Reads of a Gate's look and of a Pool's read Source that ended, by what started each one. The next of a pull Source is no read.",
+    labels: ["workflow", "kind", "cause", "outcome"],
+    words: { kind: READ_KINDS, cause: READ_CAUSES, outcome: READ_OUTCOMES },
+    reader: "Reliability: Reads; Reliability: Reads by cause",
+  },
+  {
+    name: "jr2_pools_ended",
+    type: "counter",
+    help: "Pools that ended, by the status of the end. unread: the last read of the Source failed, so the run failed. A standing Pool never ends by itself.",
+    labels: ["workflow", "status"],
+    words: { status: POOL_ENDS },
+    reader: "Reliability: Pools ended",
+  },
   {
     name: "jr2_hook_deliveries",
     type: "counter",
@@ -522,8 +658,8 @@ export type HistogramName = Extract<Def, { type: "histogram" }>["name"];
 
 /** The counters that are 0 for each Workflow registered now, for each fixed word of their other label
  * (`Metrics.workflows`): each counter whose labels are `workflow` alone, or `workflow` and one label of
- * fixed words. `jr2_effects_ended` is not here: its two labels of fixed words give 75 series for each
- * Workflow, and most pairs of an Effect kind and an outcome never happen. */
+ * fixed words, but for those of a part that most Workflows do not have. `jr2_effects_ended` is not here: most pairs of an Effect kind and an outcome never happen. The counters of the
+ * Pools, the Scripts and the Queries are not here: most Workflows have none of them. */
 export const ZEROED_FOR_WORKFLOW: readonly CounterName[] = [
   "jr2_runs_started",
   "jr2_runs_ended",

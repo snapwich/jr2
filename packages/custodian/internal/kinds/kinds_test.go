@@ -61,15 +61,15 @@ func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 	}
 }
 
-// A credentialed command of a Custodian's Effector runs in a Command pod (ADR-0068): a start with no
+// A command of a Custodian's Effector runs in a Command pod (ADR-0068): a start with no
 // Command object's value, or that names a secret the Effector does not hold, is a defect.
 func TestACommandPodStartNamesItsValue(t *testing.T) {
 	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Secrets: map[string]string{"aws": "v"}}}
-	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandSpec{
-		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w"},
-		URL:    "https://github.com/ourorg/app.git",
-		Branch: "w", Argv: []string{"true"}, Tail: 10, Pin: strings.Repeat("a", 40),
-		Env: map[string]wire.EnvRef{"AWS": {Secret: "aws"}}}}
+	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandPodSpec{
+		Clone: &wire.CommandClone{Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w"},
+			URL: "https://github.com/ourorg/app.git", Branch: "w", Pin: strings.Repeat("a", 40)},
+		Argv: []wire.PlainOrFile{{Plain: "true"}}, Tail: 10,
+		Secrets: map[string]wire.EnvRef{"AWS": {Secret: "aws"}}}}
 	if got := r.Missing(req); !strings.Contains(got, "command.value") {
 		t.Fatalf("got %q", got)
 	}
@@ -80,8 +80,14 @@ func TestACommandPodStartNamesItsValue(t *testing.T) {
 	if got := r.Missing(req); got != "" {
 		t.Fatalf("got %q", got)
 	}
-	req.Command.Env["KUBE"] = wire.EnvRef{Secret: "kube"}
+	req.Command.Secrets["KUBE"] = wire.EnvRef{Secret: "kube"}
 	if got := r.Missing(req); got != "kube" {
+		t.Fatalf("got %q", got)
+	}
+	delete(req.Command.Secrets, "KUBE")
+	// A secret in a `text` of `files` is one that the Effector must hold too (ADR-0068).
+	req.Command.Files = []wire.CommandFile{{To: "config.json", Text: &wire.Text{{Secret: new("ghcr")}}}}
+	if got := r.Missing(req); got != "ghcr" {
 		t.Fatalf("got %q", got)
 	}
 	// A short value is malformed on the wire.

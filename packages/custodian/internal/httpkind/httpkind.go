@@ -3,8 +3,9 @@
 //
 // Every outcome is output (ADR-0067): `response` (a status came back), `unreachable` (nothing
 // was sent: the name did not resolve, the connection or TLS failed), `refused` (the Effector
-// refused it before anything was sent — a path segment that is `.`, `..` or empty, a host no
-// Effect placed here names), and `unknown` (it may have been sent, and no answer came). A defect
+// refused it before anything was sent — a path segment that is empty or has a part `.` or `..`, a
+// query parameter that the definition's url has, a file body with another sha256 than the expected
+// one, a host no Effect placed here names), and `unknown` (it may have been sent, and no answer came). A defect
 // of jr2 or config — a secret this Effector does not hold — is no outcome: the server refuses
 // the request before it starts.
 package httpkind
@@ -31,7 +32,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/snapwich/jr2/packages/custodian/internal/beneath"
 	"github.com/snapwich/jr2/packages/custodian/internal/dialguard"
 	"github.com/snapwich/jr2/packages/custodian/internal/guestwire"
 	"github.com/snapwich/jr2/packages/custodian/internal/scrub"
@@ -56,13 +56,15 @@ type Runner struct {
 	// SandboxRoot is the work root in the Sandbox. Default guestwire.WorkRoot (/work); a test sets
 	// its own.
 	SandboxRoot string
-	// MaxFileBody bounds the bytes of a file body. Default DefaultMaxFileBody.
+	// MaxFileBody bounds the bytes of a file body, and the bytes of all file bodies that are held at
+	// one time. Default DefaultMaxFileBody.
 	MaxFileBody int64
-}
+	// Scratch is a folder of the Effector's own on disk, where a file body is held whole before it is
+	// sent (ADR-0067). Default the folder for temporary files of the system.
+	Scratch string
 
-// DefaultMaxFileBody is the bound on a file body that the Effector reads from its Sandbox: the
-// bound of a Handoff (ADR-0080), 1 GiB.
-const DefaultMaxFileBody = 1 << 30
+	held room
+}
 
 // FileBodies says whether this Runner can send a file body: it has a Worktree to read.
 func (r *Runner) FileBodies() bool { return r.Sandbox != nil }
@@ -131,7 +133,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
 	defer cancel()
 	var body io.Reader
-	length := int64(-1)
+	var file *heldFile
 	if req.Body != nil {
 		switch {
 		case req.Body.JSON != nil:
@@ -146,14 +148,13 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 			}
 		case req.Body.File != nil:
 			// A Worktree file (a file-body http, ADR-0067): opened beneath the Worktree with no
-			// symlink, one link, a regular file — anything else is output, with nothing sent.
-			f, size, err := r.openFromSandbox(ctx, req.Body.File)
-			if err != nil {
+			// symlink, one link, a regular file, and held whole — anything else is output, with
+			// nothing sent.
+			if file, err = r.holdFile(ctx, req.Body.File); err != nil {
 				return refused(err.Error())
 			}
-			defer func() { _ = f.Close() }()
-			body = f
-			length = size
+			defer file.drop()
+			body = io.NopCloser(file)
 			if header.Get("Content-Type") == "" {
 				ct := req.Body.File.ContentType
 				if ct == "" {
@@ -173,8 +174,8 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		return refused(fmt.Sprintf("the request could not be built: %v", err))
 	}
 	hreq.Header = header
-	if length >= 0 {
-		hreq.ContentLength = length
+	if file != nil {
+		hreq.ContentLength = file.size
 	}
 	resp, err := r.client().Do(hreq)
 	if err != nil {
@@ -187,75 +188,15 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return wire.Output{Outcome: wire.OutcomeResponse, Response: r.response(resp, req.MaxBody, built)}
+	answer := r.response(resp, req.MaxBody, built)
+	if file != nil {
+		answer.SHA256 = file.sha256
+	}
+	return wire.Output{Outcome: wire.OutcomeResponse, Response: answer}
 }
-
-// openFromSandbox opens the file by the safe stream read of the Sandbox's guest agent (ADR-0076):
-// openat2 beneath the Worktree, with no link at any part, no `..`, no other mount; a regular file,
-// with one link, of at most MaxFileBody bytes. The guest agent's answer is the Sandbox's word: the
-// bytes that come are counted against the size that it said, and a stream that ends early, sends
-// more, or never ends fails the request (ADR-0067: the host may have acted, `unknown`).
-func (r *Runner) openFromSandbox(ctx context.Context, ref *wire.FileRef) (io.ReadCloser, int64, error) {
-	if r.Sandbox == nil {
-		// The Effector refuses a file body before it starts (kinds.Runner.Missing).
-		return nil, 0, errors.New("a file body, which runs in the Effector of a Sandbox's Custodian")
-	}
-	if err := beneath.Clean(ref.Path); err != nil {
-		return nil, 0, err
-	}
-	limit := r.MaxFileBody
-	if limit <= 0 {
-		limit = DefaultMaxFileBody
-	}
-	conn, err := r.Sandbox(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("the file could not be read: %s", guestwire.Words(err.Error(), 300))
-	}
-	s, err := conn.OpenStream(ctx, guestwire.In(r.SandboxRoot, ref.Worktree), ref.Path, limit)
-	if err != nil {
-		var ge *guestwire.Error
-		switch {
-		case guestwire.Is(err, "ETOOLARGE"):
-			return nil, 0, fmt.Errorf("the file %s is larger than %d bytes, the bound of a file body", ref.Path, limit)
-		case guestwire.Is(err, "ENOTREG"), guestwire.Is(err, "EISDIR"):
-			return nil, 0, fmt.Errorf("the file %s is not a regular file", ref.Path)
-		case guestwire.Is(err, "ENOENT"):
-			return nil, 0, fmt.Errorf("the file %s does not exist in the Worktree", ref.Path)
-		case errors.As(err, &ge):
-			return nil, 0, fmt.Errorf("the file %s was refused: %s (a link at any part, `..`, an absolute "+
-				"path, another mount)", ref.Path, ge.Error())
-		}
-		return nil, 0, fmt.Errorf("the file could not be read: %s", guestwire.Words(err.Error(), 300))
-	}
-	if s.Links != 1 {
-		_ = s.Close()
-		return nil, 0, fmt.Errorf("the file %s has more than one link", ref.Path)
-	}
-	return &exactly{s: s, left: s.Size}, s.Size, nil
-}
-
-// exactly reads a stream that must hold n bytes: fewer or more is an error, never a short body.
-type exactly struct {
-	s    *guestwire.Stream
-	left int64
-}
-
-func (e *exactly) Read(p []byte) (int, error) {
-	n, err := e.s.Read(p)
-	e.left -= int64(n)
-	if e.left < 0 {
-		return 0, errors.New("the Sandbox's file grew while it was read")
-	}
-	if errors.Is(err, io.EOF) && e.left > 0 {
-		return n, errors.New("the Sandbox's file ended before the size it said")
-	}
-	return n, err
-}
-
-func (e *exactly) Close() error { return e.s.Close() }
 
 // target builds the url: the definition's, its secrets filled (percent-encoded), each path
-// segment encoded and appended. The host must be one an Effect placed here names.
+// segment and each query parameter encoded and appended. The host must be one an Effect placed here names.
 func (r *Runner) target(req *wire.StartRequest, built map[string]string) (*url.URL, error) {
 	var raw strings.Builder
 	var first string
@@ -290,14 +231,19 @@ func (r *Runner) target(req *wire.StartRequest, built map[string]string) (*url.U
 		path.WriteString(base.EscapedPath())
 	}
 	for i, seg := range req.Path {
-		if seg == "" || seg == "." || seg == ".." {
-			return nil, fmt.Errorf("path segment %d is %q, which a path may not hold", i, seg)
+		if leaves(seg) {
+			return nil, fmt.Errorf("path segment %d is %q: a segment is not empty and has no part . or .. between / or \\",
+				i, guestwire.Words(seg, 200))
 		}
 		path.WriteString("/" + url.PathEscape(seg))
 	}
 	full := base.Scheme + "://" + base.Host + path.String()
-	if base.RawQuery != "" {
-		full += "?" + base.RawQuery
+	query, err := queryOf(base.RawQuery, req.Query)
+	if err != nil {
+		return nil, err
+	}
+	if query != "" {
+		full += "?" + query
 	}
 	u, err := url.Parse(full)
 	if err != nil {
@@ -324,6 +270,46 @@ func (r *Runner) target(req *wire.StartRequest, built map[string]string) (*url.U
 	}
 	return u, nil
 }
+
+// leaves says whether a segment could change the path that the definition fixed: it is empty, or it
+// has a part `.` or `..` when it is split at `/` and `\`. The Effector encodes the segment, but a
+// proxy that decodes `..%2F` would leave the definition's url with the Effect's secret (ADR-0067).
+func leaves(seg string) bool {
+	if seg == "" {
+		return true
+	}
+	parts := strings.FieldsFunc(seg, func(c rune) bool { return c == '/' || c == '\\' })
+	return slices.Contains(parts, ".") || slices.Contains(parts, "..")
+}
+
+// queryOf is the definition's own query, as it is written, and then each parameter of the run in the
+// order of its key, with key and value percent-encoded. A key that the definition's query has is an
+// error: a server that reads the last of two would take the run's value for the author's (ADR-0067).
+func queryOf(defined string, run map[string]string) (string, error) {
+	have := map[string]bool{}
+	for _, part := range strings.FieldsFunc(defined, func(c rune) bool { return c == '&' || c == ';' }) {
+		key, _, _ := strings.Cut(part, "=")
+		if plain, err := url.QueryUnescape(key); err == nil {
+			key = plain
+		}
+		have[key] = true
+	}
+	var out []string
+	if defined != "" {
+		out = append(out, defined)
+	}
+	for _, key := range slices.Sorted(maps.Keys(run)) {
+		if have[key] {
+			return "", fmt.Errorf("query parameter %q is in the definition's url already", key)
+		}
+		out = append(out, percent(key)+"="+percent(run[key]))
+	}
+	return strings.Join(out, "&"), nil
+}
+
+// percent encodes a key or a value of a query with a space as %20: a `+` is a space to some servers
+// and a plus to others.
+func percent(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 
 func (r *Runner) fill(t wire.Text) string {
 	var b strings.Builder
@@ -383,6 +369,8 @@ func NewClient(roots *x509.CertPool, guard *dialguard.Guard) *http.Client {
 			TLSClientConfig:     &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
 			DisableKeepAlives:   true,
+			// An answer with longer headers is `unknown`: the request went out. See maxEncodedBody.
+			MaxResponseHeaderBytes: MaxHeaderBytes,
 		},
 		// A redirect is returned as the response, never followed: following it would send the
 		// request — and its Authorization — to a host the definition did not fix.
@@ -407,34 +395,62 @@ func (r *Runner) response(resp *http.Response, maxBody int, built map[string]str
 		return out
 	}
 	stream := r.Scrubber.With(built).Stream()
-	var body []byte
+	var body blocks
 	chunk := make([]byte, 32*1024)
 	var err error
 	for {
 		var n int
 		n, err = reader.Read(chunk)
 		out.Size += int64(n)
-		if n > 0 && len(body) <= maxBody {
-			body = append(body, stream.Write(chunk[:n])...)
+		if n > 0 && body.size <= maxBody {
+			body.add(stream.Write(chunk[:n]))
 		}
 		if err != nil {
 			break
 		}
 	}
-	if len(body) <= maxBody {
-		body = append(body, stream.Flush()...)
+	if body.size <= maxBody {
+		body.add(stream.Flush())
 	}
-	if len(body) > maxBody {
-		body = body[:maxBody]
-		out.Truncated = true
-	}
+	out.Truncated = body.size > maxBody
 	if err != nil && !errors.Is(err, io.EOF) {
 		// The body stopped before its end (the timeout, a reset): what came is returned, marked.
 		out.Truncated = true
 	}
-	text := strings.ToValidUTF8(string(body), string(utf8.RuneError))
+	text, whole := body.text(maxBody)
+	out.Truncated = out.Truncated || !whole
 	out.Body = &text
 	return out
+}
+
+// maxEncodedBody is the most bytes that a body takes in the JSON of the answer. The Orchestrator
+// reads at most 64 MiB of an answer (its MAX_EFFECTOR_ANSWER_BYTES), and one control character of a
+// body is six characters of JSON: without this bound a server could make an answer of 16 MiB that the
+// Orchestrator does not read, and the status would be lost. The rest is for the headers.
+const maxEncodedBody = 48 << 20
+
+// MaxHeaderBytes is the most bytes of headers in an answer, as in the `proxy`. An invalid byte of a
+// header is six characters of JSON, and the content type is in the answer two times, so the headers
+// take at most 12 MiB beside the body. The Effector counts them for each call in flight (ADR-0068).
+const MaxHeaderBytes = 1 << 20
+
+// fits is how many bytes of text, up to a whole character, take at most most bytes of JSON.
+func fits(text string, most int) int {
+	cost := 0
+	for i, c := range text {
+		switch {
+		case c == '"', c == '\\', c == '\n', c == '\r', c == '\t', c == '\b', c == '\f':
+			cost += 2
+		case c < 0x20, c == '\u2028', c == '\u2029':
+			cost += 6
+		default:
+			cost += utf8.RuneLen(c)
+		}
+		if cost > most {
+			return i
+		}
+	}
+	return len(text)
 }
 
 // isText says whether a body is text: a text/* type, JSON, XML, a form, JavaScript; with no

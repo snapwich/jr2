@@ -74,16 +74,28 @@ against by their own maintainers, and the escapes shipped in systems that used t
   every Effect (the url, argv, MCP server and tool, and secret were bound once by the author and the Chart fills only
   its input slots), every Repo and image, every secret, every child Machine, and every guard, action or delay beyond the
   generic set. Lending is attenuated by construction; an author who lends `command(["sh", "-c", arg("script")])` has
-  lent a shell, and that is theirs to choose. A lent name may not be dotted, `gate`, `fail`, a generic action's name or
-  an integer, because those are the kit's; the Gate itself is lent as `gate: true`, and a Gate slot that hears a Hook
-  ([ADR-0011](0011-workflow-defined-events.md)) is lent by its slot name in `lends.gates`, as an Effect is in
-  `lends.effects`; the door refuses a lent Gate slot whose `delivers` names an event that is not in the Chart's
-  Vocabulary. The Part that fails the run is lent as `fail: true`
+  lent a shell, and that is theirs to choose. A Script and a Query are lent as each other Effect: the function is the
+  author's, its address is the slot in `lends.effects`
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)), and the Chart fills only
+  its input, which the `input` schema reads. So a Chart can give each JSON value to a key of that schema, and it can
+  leave out a key that the schema makes optional or gives a default. `worktree` and `sha` stay strings, and the door
+  refuses a literal `sha` that is no full commit id. The door does not run the schema: it is the author's code, and a
+  schema that gives another answer on another day would make a restored Chart drift. A literal value that the schema
+  refuses is the outcome `invalid`. A lent function whose `input` schema names no keys takes no key from a Chart. A lent
+  name may not be dotted, `gate`, `fail`, a generic action's name or an integer, because those are the kit's; the Gate
+  itself is lent as `gate: true`, and a Gate slot that hears a Hook ([ADR-0011](0011-workflow-defined-events.md)) is
+  lent by its slot name in `lends.gates`, as an Effect is in `lends.effects`; the door refuses a lent Gate slot whose
+  `delivers` names an event that is not in the Chart's Vocabulary. A lent Gate slot keeps its look, and a lent Pool
+  keeps its Source, also when the read of one is a Query: the read is the author's, and the Chart cannot name another
+  one. The Chart gives only the `meta` of the Gate, which the `meta` schema of the slot reads before the look does. The
+  Part that fails the run is lent as `fail: true`
   ([ADR-0073](0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md)), because the Machine
   decides which ends a Chart can choose. The guards `jr2.failure`, which tells a Failure from a defect on an `onError`,
-  and `jr2.ready`, which says that a cut settled `ready`
-  ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)), are in every Chart, as `jr2.sentBy` is:
-  each is a predicate and gives no capability.
+  `jr2.ready`, which says that a cut settled `ready`
+  ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)), and `jr2.returned`, which says that a
+  Script or a Query settled `returned`, are in every Chart, as `jr2.sentBy` is: each is a predicate and gives no
+  capability. The door refuses `jr2.returned` where no lent Script or Query settles, and `jr2.ready` on the `onDone` of
+  one, because such an edge is never taken.
 - **Constants for authority, references for data.** `invoke.src`, guard and action `type`s, delay names and event names
   are constants, checked against the lent set and the Chart's own declarations at admission. Data flows through
   references: a placeholder `{{context.ticket.title}}`, or `{ "$ref" = "event.summary" }`, in an invoke's `input`, an
@@ -164,20 +176,24 @@ against by their own maintainers, and the escapes shipped in systems that used t
   lent Agents, and for a body that allows no model it says that a Chart there mints no Agent: a planner reads a field it
   cannot fill as one to fill (measured: eight of ten first Charts minted under a `never` model), and a planner's Chart
   that brings `agents` anyway reads why there is none in the door's line, beside each other fault. The briefing of a
-  body that lends an Effect says how a Chart works under Repo Slots: work happens in a Worktree; a lent cut takes a
-  `path` of `/work/<slot>/<name>` and a `branch`, and `<name>` is not the branch; its `onDone` has an edge with the
-  guard `jr2.ready` and an edge with no guard, for a refused cut; and that one literal path is the `cwd` of each Turn
-  and the `worktree` of each Effect there. Each briefing also says: give the Chart as a TOML document, with table
-  headers and arrays of tables, and write no table twice; set `initial` before the first table header; an Agent's invoke
-  never settles, so its `onDone` never fires; put each pick field that the Chart reads in its event's `required`; a
-  `set` path has no `context.` prefix; and the Chart's `[output]` is at its root, and a state has none. A rule states
-  the pattern of the one table header or key that it is about, as `[states.<state>.on.<event>]`, and the briefing shows
-  no whole Chart: the instrument copies what it is shown (it wrote the briefing's `set` verbatim), and a Chart template
-  would make every Chart that Chart. The briefing names `gate` and `fail` only where the body lends them. And the
-  Agent's surface MARKS a pick whose parameter is a Chart with that field's briefing (`SurfaceEvent.briefing`, by schema
-  identity), so the Harness says the text in the Turn part, right before "Allowed now", on every Turn where that pick is
-  Allowed, and on a restatement that opens it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)).
-  Nowhere else: the standing Briefing stays Chart-agnostic, the tools block stays the same bytes on every Turn
+  body that lends a Script or a Query names them, and says how a Chart runs one: by `src` and an input, with an `onDone`
+  that has an edge with the guard `jr2.returned` and an edge with no guard, and what the output holds for each outcome.
+  A declaration is names alone, so jr2 reads which Effect is a function off the Machine that has the body, and a body
+  that lends only other Effects reads nothing of a function. The briefing of a body that lends an Effect says how a
+  Chart works under Repo Slots: work happens in a Worktree; a lent cut takes a `path` of `/work/<slot>/<name>` and a
+  `branch`, and `<name>` is not the branch; its `onDone` has an edge with the guard `jr2.ready` and an edge with no
+  guard, for a refused cut; and that one literal path is the `cwd` of each Turn and the `worktree` of each Effect there.
+  Each briefing also says: give the Chart as a TOML document, with table headers and arrays of tables, and write no
+  table twice; set `initial` before the first table header; an Agent's invoke never settles, so its `onDone` never
+  fires; put each pick field that the Chart reads in its event's `required`; a `set` path has no `context.` prefix; and
+  the Chart's `[output]` is at its root, and a state has none. A rule states the pattern of the one table header or key
+  that it is about, as `[states.<state>.on.<event>]`, and the briefing shows no whole Chart: the instrument copies what
+  it is shown (it wrote the briefing's `set` verbatim), and a Chart template would make every Chart that Chart. The
+  briefing names `gate` and `fail` only where the body lends them. And the Agent's surface MARKS a pick whose parameter
+  is a Chart with that field's briefing (`SurfaceEvent.briefing`, by schema identity), so the Harness says the text in
+  the Turn part, right before "Allowed now", on every Turn where that pick is Allowed, and on a restatement that opens
+  it ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). Nowhere else: the standing Briefing stays
+  Chart-agnostic, the tools block stays the same bytes on every Turn
   ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)), and a seat whose Menu
   holds no Chart pick reads not a word of it. The cost is the author's to scope: a seat whose Menu holds a Chart pick
   carries the briefing in its tool parameters on every Turn, so an author who wants a planner that only sometimes writes
@@ -243,14 +259,25 @@ against by their own maintainers, and the escapes shipped in systems that used t
   schema subset above. The minted Agents: every model against the allowed list and the placed keys, every Workspace
   access against the allowed set. The structure: no `always` cycle without a guard, through parallel regions and history
   too; no `onDone` on an Agent invoke, because a Turn never settles by itself, it ends on a pick in `on`; no Agent state
-  that nothing can end; no parallel state at or below an Agent's; no Agent in two states that can be active together. An
-  Agent state of a Chart needs no `agent.fault` route. A state of a Machine needs one
-  ([ADR-0074](0074-an-unrouted-mechanism-event-is-refused-at-load-and-faults-the-run.md)). An `agent.fault` that no
-  transition of the Chart takes goes, unchanged, to the Machine that invoked the Open body, and that Machine's
-  `agent.fault` route takes it, as it takes the fault of an Agent of its own. So a Machine that invokes an Open body
-  that can run an Agent needs the route too, on that state or above it. A route in the Chart stays legal, and it can
-  read `{{event.reason}}`. The wrapper is the right place: a Chart under a body that lends no `fail` has no correct end
-  for a fault, because a final state means `done`
+  that nothing can end; no parallel state at or below an Agent's; no Agent in two states that can be active together;
+  and a way to an end. For that last rule the door reads the edges as a graph, and it reads no guard. It refuses a Chart
+  with no way from its initial state to an end, and a state that the Chart can get to and that has no way on to one: a
+  line for each such state that it finds, and first the states that no edge leaves. An end is a final state directly
+  under the root, or a state that runs a lent `fail` with no `onError` that has no guard, because such an `onError`
+  takes each Failure. A final state inside another state is no end, and neither is the end of the regions of a parallel
+  state, because a Chart has no state `onDone` that could go on from there: a parallel state has one line for all its
+  regions. An edge with no `target` stays where it is. Without the rule, a Chart whose edges have no `target` holds its
+  run to the wall clock, and its planner gets the name of a ceiling and not of the state. The rule refuses no Chart that
+  can end from each state that it gets to, so it does not find each Chart that cannot. A guard that is never true and an
+  edge whose event never comes count as a way on. Below a parallel state, and where the Chart has a history state, the
+  door can miss a dead end, because what the Chart does next depends on the other regions, or on where it was before.
+  The ceilings (below) are for those Charts. An Agent state of a Chart needs no `agent.fault` route. A state of a
+  Machine needs one ([ADR-0074](0074-an-unrouted-mechanism-event-is-refused-at-load-and-faults-the-run.md)). An
+  `agent.fault` that no transition of the Chart takes goes, unchanged, to the Machine that invoked the Open body, and
+  that Machine's `agent.fault` route takes it, as it takes the fault of an Agent of its own. So a Machine that invokes
+  an Open body that can run an Agent needs the route too, on that state or above it. A route in the Chart stays legal,
+  and it can read `{{event.reason}}`. The wrapper is the right place: a Chart under a body that lends no `fail` has no
+  correct end for a fault, because a final state means `done`
   ([ADR-0073](0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md)) and a state that waits
   holds the run until the wall clock. So the briefing does not teach the route. And two checks that stand in for the
   types a Chart does not have. **Dataflow**: every reference a Chart makes, `{{context.summary}}` or
@@ -280,13 +307,14 @@ against by their own maintainers, and the escapes shipped in systems that used t
 - **Counters are the Open body's.** Its declaration states the Chart's ceilings: Turns, every Agent Turn below the body,
   a lent Machine's included; wall clock, at most xstate's timer bound of 2^31-1 ms; transitions, one microstep budget
   for the whole run, since xstate has no loop guard; fan-out width, the children live at once; and the size of the
-  Chart's text in bytes, at most 1 MiB. One bound is the kit's and not the declaration's: a context or an output above 4
-  MiB. It is checked after each `set` and `append`, and the interpolations of one value make at most 4 MiB together,
-  because a check after the whole transition comes too late: an `entry` of `set`s that each double a string filled the
-  heap inside one transition, and a list of strings that each interpolate one large value made a copy for each string. A
-  ceiling met settles the body `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the Turns
-  ceiling never starts. A spend ceiling checked before each model call is the right next one; jr2 meters no spend today,
-  so it is named and deferred.
+  Chart's text in bytes, at most 1 MiB. One bound is the kit's and not the declaration's: a context, an output or an
+  input above 4 MiB, or one that nests more than 256 deep. A context 20,000 deep fits in a Chart of 60 KB, and the save
+  of its run overflowed the stack and ended the Orchestrator. It is checked after each `set` and `append`, and the
+  interpolations of one value make at most 4 MiB together, because a check after the whole transition comes too late: an
+  `entry` of `set`s that each double a string filled the heap inside one transition, and a list of strings that each
+  interpolate one large value made a copy for each string. A ceiling met settles the body
+  `{ outcome: "ceiling", ceiling }`, its children stopped, and a Turn one past the Turns ceiling never starts. A spend
+  ceiling checked before each model call is the right next one; jr2 meters no spend today, so it is named and deferred.
 - **The Console renders the run's Machine.** Every machine doc came from the definition, so a Chart's states would not
   render. A per-run doc route exists, `GET /workflows/<name>/runs/<id>/machine`, and the run view draws the bound
   Machine, keyed by the Charts the run binds now, so a planner's second Chart draws a second doc; a Chart the run cannot
@@ -363,6 +391,26 @@ against by their own maintainers, and the escapes shipped in systems that used t
   and the next Chart admitted. The miss wrote `type` and `required` on an event, beside its `input`: the grammar refused
   those keys, the door reads nothing after a grammar fault, so the second Chart met the line for `linter`, and the third
   admitted. That run's 9 of 10 is in the anchor. One run of ten does not give the cell's rate.
+- The `@model` tier gains the claim `chart-borrow`: a planner whose Open body lends a Query, and no Agent and no model,
+  is asked for a Chart that looks up a fact and ends at one of two ends, and its Chart ends where the Query's outcome
+  says. The claim measures jr2's text on a lent Script or a lent Query
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)): the three lines of the
+  Chart briefing, and the door's report. The wrapper runs the same Chart two times, with an input for which the Query
+  settles `returned` and with one for which it settles `threw`, and the measure is the two outputs, each with what the
+  Query said. So nothing reads the Chart's text, and a Chart with no guard, or with a guard that is never true, is a
+  miss. The Chart read is the first one that runs to an end, of at most three. The claim lends a Query because a Query
+  needs no Workspace; the lines are the same for a Script. A trial is void when a fault around the Query made the Chart
+  end wrong: jr2 or the Instance lost it, or the system that it asks failed. The cell measures the briefing and the
+  door's report together: the report names `jr2.returned` too, so a planner that did not use the three lines can pass
+  with its second or third Chart. Only a run without the three lines can show which text a pass needs, so a measured
+  value of this cell says also how many passes came with the first Chart. The floor is ADR-0066's, 7 of 10. Measured on
+  2026-12-31 on the home-lab instrument (Qwen4-35B-A3B), in a run of this claim alone: 9 of 10 with no void trial, in
+  under 7 minutes. 8 of the 9 passes came with the first Chart, and one came with the second, after the Chart named a
+  value that its run did not hold. The miss used the guard and the input as the lines say, in two Charts. The door
+  refused the first one for a key `value` in place of `from`. In the second one, the two edges had no `target`, so the
+  Query returned and the Chart stayed in its state to the wall clock. The door of that run did not have the rule of a
+  way to an end (Admission, above), so the value does not say what a planner does with the line of that rule. One run of
+  ten does not give the cell's rate.
 - The text that a planner reads holds levers that were measured before, on Qwen3.6-35B-A3B with the Chart as a JSON
   object, one lever per run of ten. With no briefing: 0, 4 and 2 trials (the first report was about twelve lines; the
   second Chart fixed most and not all). With the briefing and a body that allowed no model: 0 (the first report fell to

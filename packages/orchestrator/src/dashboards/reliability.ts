@@ -235,7 +235,7 @@ export const reliability: Dashboard = {
         bars({
           title: "Effects ended",
           description:
-            "The Effects that ended in each interval, by kind and outcome. Many outcomes such as timeout, refused, rejected, unreachable or aborted tell you to read the Effects of those runs in their traces.",
+            "The Effects that ended in each interval, by kind and outcome. Many outcomes such as invalid, timeout, refused, rejected, unreachable or aborted tell you to read the Effects of those runs in their traces.",
           w: 12,
           h: 8,
           unit: "short",
@@ -254,6 +254,94 @@ export const reliability: Dashboard = {
             series: [{ expr: effect95, legend: legendOf("kind") }],
           }),
         ),
+      ],
+    },
+    {
+      title: "Scripts and Queries",
+      panels: [
+        heatmap({
+          title: "Time to start a function",
+          description:
+            "The time from the intent of a Script or of a Query to the first start of its function in a pod. A point is an exemplar with the run id; when the Orchestrator sends spans, it also opens the trace of its run, where the span `function wait` shows this time. Long times tell you that the pool has no ready pod, that a bound of the Instance holds the function, or that the cluster has too little capacity.",
+          w: 12,
+          h: 8,
+          histogram: "jr2_function_ready_seconds",
+          unit: "s",
+        }),
+        bars({
+          title: "Script pods taken",
+          description:
+            "The script pods that a Workspace's first Script or a pinned Script took in each interval, for all Workflows. ready: the Script got a pod of the pool. new: the Script waited for a new pod. Many new pods tell you to make the pool larger.",
+          w: 12,
+          h: 8,
+          unit: "short",
+          series: [{ expr: perInterval("jr2_script_pods_taken", ["result"]), legend: legendOf("result") }],
+          colors: { ready: "green", new: "orange" },
+        }),
+        bars({
+          title: "Programs of Scripts",
+          description:
+            "The programs that Scripts started and that ended in each interval, by outcome. exited has each exit code. timeout, killed, not-started and unknown tell you to read the programs of those runs with `jr2 status <run>`. aborted: jr2 ended the program with its Script.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [{ expr: perInterval("jr2_script_programs_ended", ["outcome"]), legend: legendOf("outcome") }],
+        }),
+        bars({
+          title: "Calls of Queries",
+          description:
+            "The calls that Queries made and that ended in each interval, by kind and outcome. An http with any status is a response. Many refused, unreachable or unknown calls tell you to check the host of the call and its Effect secrets: read the span `call http` or `call mcp` of those runs.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [
+            { expr: perInterval("jr2_query_calls_ended", ["kind", "outcome"]), legend: legendOf("kind", "outcome") },
+          ],
+        }),
+        bars({
+          title: "Refusals of functions",
+          description:
+            "What the Orchestrator refused of the pods of functions in each interval, for all Workflows, by kind and reason. value: the pod did not give the random value of its object, so it is not that pod; a wrong value of a function is the outcome invalid. request: a call that the Query does not declare, an input that its schema refuses, or a call above the maxCalls of the Query. frame and late: the pod broke a rule of the wire, which code in the pod that is not jr2's can cause. The lines `jr2.orchestrator action=function-refused` of the Orchestrator's log name the run and the Effect.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [
+            { expr: perInterval("jr2_function_refusals", ["kind", "reason"]), legend: legendOf("kind", "reason") },
+          ],
+        }),
+      ],
+    },
+    {
+      title: "Reads and Pools",
+      panels: [
+        bars({
+          title: "Reads",
+          description:
+            "The reads of the looks and of the Sources that ended in each interval, by outcome. When many reads of one kind fail, a Gate does not see its fact, or a Pool does not find its items: read the lines `jr2.orchestrator action=look-failed` of the Orchestrator's log, or the Pool's run with `jr2 status <run>`.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [{ expr: perInterval("jr2_reads_ended", ["kind", "outcome"]), legend: legendOf("kind", "outcome") }],
+        }),
+        bars({
+          title: "Reads by cause",
+          description:
+            "The same reads, by what started them. timer: the every of a look or the pollEvery of a Source. relook: a Hook or a wake said that the fact can have changed. start: the Gate opened or the Pool started. settled: a worker of the Pool ended. Many timer reads with a Hook in place tell you that the interval can be longer.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [{ expr: perInterval("jr2_reads_ended", ["kind", "cause"]), legend: legendOf("kind", "cause") }],
+        }),
+        bars({
+          title: "Pools ended",
+          description:
+            "The Pools that ended in each interval, by status. deadlocked: items stay that nothing makes ready. unread: the last read of the Source failed, so the run ended failed: `jr2 status <run>` gives the reason. A standing Pool never ends by itself.",
+          w: 8,
+          h: 8,
+          unit: "short",
+          series: [{ expr: perInterval("jr2_pools_ended", ["status"]), legend: legendOf("status") }],
+          colors: { drained: "green", deadlocked: "orange", unread: "red" },
+        }),
       ],
     },
   ],

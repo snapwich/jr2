@@ -174,9 +174,9 @@ func (p *Peer) Ended() {
 
 // Spawn is a Spawn of argv with a PATH alone, in `/`, with no stdin, that runs on after the connection.
 func Spawn(argv ...string) *guestpb.Spawn {
-	return &guestpb.Spawn{Argv: argv, Env: map[string]string{"PATH": Path}, Cwd: new("/"), Stdin: new(false),
-		AtEnd: new(guestpb.AtEnd_AT_END_RUN_ON), Oom: &guestpb.Spawn_OomInherit{OomInherit: &guestpb.Inherit{}},
-		GuestHarness: new(false)}
+	return &guestpb.Spawn{Argv: argv, Env: map[string]string{"PATH": Path}, Folder: &guestpb.Spawn_Cwd{Cwd: "/"},
+		Stdin: new(false), AtEnd: new(guestpb.AtEnd_AT_END_RUN_ON),
+		Oom: &guestpb.Spawn_OomInherit{OomInherit: &guestpb.Inherit{}}, GuestHarness: new(false)}
 }
 
 // Ran is the whole answer of a Spawn: its pid and its output, and then its Exit or its Error.

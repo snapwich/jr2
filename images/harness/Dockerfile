@@ -23,7 +23,10 @@
 # Secrets: none are baked, and none arrive: the Harness holds Stand-ins, and `proxy` holds each
 # key (ADR-0059).
 
-# jr2-probe, on the BUILD platform, cross-compiled: Go needs no emulation to target another arch,
+# jr2-launch is here for the Trial of a query pod alone, whose pod runs jr2-probe through it as a live
+# query pod runs its function (ADR-0089).
+
+# jr2-probe and jr2-launch, on the BUILD platform, cross-compiled: Go needs no emulation to target another arch,
 # and the Go toolchain does not survive qemu user-mode (the foreign half of a multi-arch
 # `just kit-push`, ADR-0044, dies with `fatal error: fault`). The smoke runs the foreign binary
 # under binfmt, with `asyncpreemptoff`, because the emulator mishandles Go's preemption signal.
@@ -34,9 +37,13 @@ WORKDIR /custodian
 COPY packages/custodian/go.mod ./
 COPY packages/custodian/internal ./internal
 COPY packages/custodian/cmd/jr2-probe ./cmd/jr2-probe
+COPY packages/custodian/cmd/jr2-launch ./cmd/jr2-launch
 RUN set -eux; \
-    GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
-    GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'
+    for p in jr2-probe jr2-launch; do \
+      GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o "/out/$p" "./cmd/$p"; \
+    done; \
+    GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'; \
+    GODEBUG=asyncpreemptoff=1 /out/jr2-launch 2>&1 | grep -q '^usage: jr2-launch'
 
 # tini, the OFFICIAL static release, as process 1: it forwards SIGTERM to node and reaps each
 # orphan. Pinned version and literal per-arch sha256; the download asks again after an HTTP error,
@@ -107,7 +114,7 @@ RUN set -eux; \
 FROM scratch
 COPY --from=rootfs /out/ /
 COPY --from=tini /out-tini /usr/local/bin/tini
-COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
+COPY --from=go --chmod=0755 /out/jr2-probe /out/jr2-launch /usr/local/bin/
 WORKDIR /opt/jr2-harness
 COPY --from=deps /opt/jr2-harness/package.json ./package.json
 COPY --from=deps /opt/jr2-harness/node_modules ./node_modules

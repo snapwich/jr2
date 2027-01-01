@@ -48,7 +48,7 @@ type SteerArgs<TContext, TEvent> = { context: TContext; event: TEvent };
  * @example
  * ```ts
  * import { z } from "zod";
- * import { agent, defineEvent, jr2Setup, steer } from "@jr2/orchestrator";
+ * import { agent, defineEvent, fail, jr2Setup, steer } from "@jr2/orchestrator";
  *
  * const done = defineEvent({ name: "done", description: "The draft is ready.", input: z.object({}) });
  * const note = defineEvent({
@@ -62,8 +62,11 @@ type SteerArgs<TContext, TEvent> = { context: TContext; event: TEvent };
  *   actors: {
  *     writer: agent({ model: "anthropic/claude-haiku-5-5", instructions: "You write.", workspace: "none" }),
  *     reviewer: agent({ model: "anthropic/claude-haiku-5-5", instructions: "You review.", workspace: "none" }),
+ *     fail: fail(),
  *   },
  * }).createMachine({
+ *   id: "notes",
+ *   on: { "agent.fault": ".failed" },
  *   initial: "writing",
  *   states: {
  *     writing: {
@@ -80,6 +83,7 @@ type SteerArgs<TContext, TEvent> = { context: TContext; event: TEvent };
  *         },
  *       },
  *     },
+ *     failed: { invoke: { src: "fail", input: { reason: "a Turn could not go on" } } },
  *   },
  * });
  * ```

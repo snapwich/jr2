@@ -96,6 +96,65 @@ When the Chart gets to its Gate, the run waits. `jr2 status <run id>` gives the 
 `0.plan.planning.running.approve`, and the events that it takes. [Answer a Gate](answer-a-gate.md) tells how to answer
 it. Then the Chart ends, and the run ends with the status `done`.
 
+## Lend a Script or a Query
+
+An Agent that writes a Chart cannot write a program or a call. Lend it one that you wrote: a
+[Script](../reference/glossary.md#script) starts programs in the [Sandbox](../reference/glossary.md#sandbox), and a
+[Query](../reference/glossary.md#query) makes calls that read. The Chart then decides the order and the routes.
+
+This Chart wrapper lends one of each. It takes its Chart in the run input, so you can try it with no model. Save it as
+`workflows/repo-chart.ts`:
+
+<<< @/examples/guides/let-an-agent-write-a-chart/functions/repo-chart.ts
+
+Write your GitHub user name in place of `<you>`. `https://tracker.example.com` is an example: write the URL of your own
+service. Add the [Effect secret](../reference/glossary.md#effect-secret) `tracker-token` to the
+[`secrets`](../reference/config.md#secrets) list of `jr2.config.ts`.
+
+This is a Chart for it. Save it as `workflows/repo-chart/ready.chart.toml`:
+
+<<< @/examples/guides/let-an-agent-write-a-chart/functions/ready.chart.toml
+
+Run it with [`jr2 run`](../reference/cli.md#run), for a branch that is on the remote:
+
+```sh
+jr2 run repo-chart/ready --input '{"branch":"<branch>"}'
+```
+
+What each side gives:
+
+- **The wrapper lends a slot.** A Script and a Query are Effects, so their slots are in `lends.effects`.
+- **The Chart gives the input, and nothing else.** That is each key of the `input` schema, and the `worktree` of a
+  Script. A Script with `pin: true` also takes `sha`, a full commit id.
+- **The Chart cannot change the function.** Its programs, its calls, their hosts and their secrets are in your file. So
+  are its `timeout`, its `pin`, its `idempotent` and its `output` schema.
+- **The input schema is the bound on the Chart.** Write it narrow, as `z.enum([...])` in the example. Do not let a Chart
+  give a whole command line or a whole URL.
+
+The `onDone` of a lent Script or Query needs two edges:
+
+- `guard = "jr2.returned"`: the function returned a value.
+- no guard: each other outcome. These are `threw`, `invalid`, `timeout` and `unknown`.
+
+`"{{event.output}}"` is the whole output, such as `{ "outcome": "returned", "value": { "approved": true } }`. A Chart
+cannot read a part of it, and no guard of the kit compares its `value`. To let a Chart route on the value, lend a guard
+too, and give it the output as params. Or let the function throw when the answer is "no", as `verify` does.
+
+A lent [Gate](../reference/glossary.md#gate) slot whose look reads with a Query, and a lent
+[Pool](../reference/glossary.md#pool) whose Source does, work in a Chart too. The Chart gives a Gate slot only its
+`meta`.
+
+A value that the input schema refuses is no refusal of the door. The function does not start, and its outcome is
+`invalid`, with the `message`. The same is true for a [Reference](../reference/glossary.md#reference) that gives a wrong
+`worktree` or `sha`, because the door cannot know what it will hold.
+
+The input of a lent function has these bounds. Above one, the outcome is `invalid`:
+
+- 1 MiB as JSON
+- 64 levels deep
+- 200 000 values
+- no key with the name `__proto__`, `constructor` or `prototype`
+
 ## Rules
 
 - [`openBody()`](../reference/authoring-surface/openbody.md) refuses a declaration that is not correct, with one line
@@ -125,12 +184,21 @@ it. Then the Chart ends, and the run ends with the status `done`.
   of its TOML tables, joined by `.`, such as `states.approve.invoke.input.prompt`. A number in a path counts the entries
   of an array of tables, from `0`. For example:
   - `<path>: "<name>" is not a lent actor or an Agent of this Chart; lent: <names>; kit: <gate, fail or none>; minted: <names>`
-  - `<path>: "<name>" is not a lent guard; lent guards: <names> (and jr2.sentBy with params { id }, jr2.failure and jr2.ready)`
+  - `<path>: "<name>" is not a lent guard; lent guards: <names> (and jr2.sentBy with params { id }, jr2.failure, jr2.ready and jr2.returned)`
   - `<path>.type: "<name>" is not a generic or a lent action; generic: set, append, increment, clear; lent: <names>`
   - ``<path>: <reference> is supplied by nothing: it is not in the initial `context`, and no `set`, `append` or `increment` writes it``,
     then what a write supplies
   - `<path>: "<reference>" is not a reference: it starts at context, event or input (a reference is a path, never an expression)`
   - ``<path>.output: a state has no `output`; write the Chart's `output` at its root, beside `states`: it is resolved from `context` when the Chart reaches a final state``
+  - ``states: the Chart has no final state directly under `states`, so it can never end; write one as `[states.<final>]` with `type = "final"`, and give an edge `target = "<final>"` ``
+  - ``<path>: no edge leaves this state, so the Chart stays here and never ends (<edges> have no `target`, and an edge goes on only with one); write `target = "<state>"` in an edge of this state, with the name of the next state, and lead the Chart to a final state (<names>)``.
+    For a state with no edge at all, the line says to give the state an edge
+  - ``<path>: the Chart can never end from this state: its edges lead only to <names>, and no way from there gets to a final state; write an edge with the `target` of a final state (<names>), or of a state that leads to one``
+  - `<path>: no edge leaves this parallel state, so the Chart stays here and never ends: a parallel state does not end when its regions end; <fix>`
+  - `<path>: this final state is inside another state, so it does not end the Chart, and no edge leaves it: the Chart stays here; <fix>`.
+    The door finds these five from the edges only. It does not read whether a guard can be true or whether an event
+    comes, and it can miss such a state below a parallel state or in a Chart with a history state. A Chart that never
+    ends, and that the door does not find, runs to a ceiling.
   - ``<path>: the lent cut "<slot>" does not state `expect`, so a Chart cannot use it; <fix>``
   - ``<path>: the lent cut "<slot>" states `expect: "existing"` beside the lent force push "<slot>", and together they can force-push any existing branch; <fix>``.
     These two rules also apply to a cut at a [Handoff](../reference/glossary.md#handoff). The cut applies the `expect`
@@ -142,6 +210,20 @@ it. Then the Chart ends, and the run ends with the status `done`.
   - `agents: this body allows no model, so a Chart under it mints no Agent; its Agents are the lent ones: <names>`
   - `states: the Chart has <n> transitions; at most 2000`, and the same for `actions` and `invokes`
   - `<path>.path: "<path>" writes at index <index>; a path that a generic action writes indexes a list at most at 10000`
+- The door refuses these forms for a lent Script or a lent Query:
+  - a guard that is for a cut:
+    ``<path>: "jr2.ready" is for a cut, and "<slot>" is never `ready`: its outcome is returned, threw, invalid, timeout or unknown; write "jr2.returned" for `returned` ``
+  - `jr2.returned` on a different edge:
+    ``<path>: "jr2.returned" is only for the `onDone` of a lent Script or a lent Query, and it is never true here; lent Scripts and Queries: <names>``
+  - a part of the output:
+    ``<path>: event.output.<key>: an `onDone` transition supplies event.output, whole (the door does not know its shape)``
+  - a key that the input does not have, such as `timeout`:
+    `<path>.input: the lent Effect "<slot>" takes <keys>; not its input: <key>`
+  - a missing key: `<path>.input: the lent Effect "<slot>" takes <keys>; missing: <key>`
+  - a slot folder, or a different path, as the `worktree` of a Script:
+    `<path>.input.worktree: "<path>" is not a Worktree path: /work/<slot>/<name>`
+  - with `pin: true`, a `sha` that is not a full commit id:
+    `<path>.input.sha: "<value>" is not a full commit id; write one: 40 or 64 characters, each 0 to 9 or a to f`
 - A report has at most 50 lines. When the door finds more problems, the last line is
   `(chart): <n> more lines are not shown; a report shows at most 50: correct these faults, then send the Chart again`. A
   line longer than 1000 characters ends with `(the line is cut at 1000 characters)`, and a list of names that is too
@@ -155,6 +237,11 @@ it. Then the Chart ends, and the run ends with the status `done`.
   [`agent.fault`](../reference/mechanism-events.md#agent-fault), the Open body sends the event, unchanged, to this
   wrapper. The wrapper's root route takes it, as it takes the fault of `planner`, so the run ends `failed`.
 - A Chart that gets to a ceiling stops, and the Open body ends with `{ outcome: "ceiling", ceiling, detail }`.
+- The data of a Chart that runs has a bound of its own, and it also ends with the ceiling `size`. The `detail` is
+  `<what> is more than 4194304 bytes of JSON; an Open body holds at most that` or
+  `<what> nests more than 256 deep; an Open body holds at most that`. `<what>` is, for example, `the Chart's context`.
+- Give `openBody` and `chartSchemaFor` the same declaration object, as the example does with `declaration`. Then the
+  Chart briefing names the lent Scripts and Queries, and tells the Agent how to use them.
 - A `set`, `append` or `increment` at an index above the length of a list stops the Chart. The Open body ends with
   `{ outcome: "refused", report }`, and the line is
   ``(run time): a `set` at context.<path> writes at index <index> of context.<list>, a list of <n> items; a write is at an index at most the list's length (the length appends), so a list has no holes``.
@@ -164,6 +251,7 @@ it. Then the Chart ends, and the run ends with the status `done`.
 - [Charts](../concepts/charts.md)
 - [The Menu](../concepts/the-menu.md): how a pick waits for its answer.
 - [Run a Chart by name](run-a-chart-by-name.md)
+- [Run a Script](run-a-script.md) and [Read with a Query](read-with-a-query.md)
 - Reference: [`openBody`](../reference/authoring-surface/openbody.md),
   [`OpenBodyDeclaration`](../reference/authoring-surface/type-openbodydeclaration.md),
   [`chartSchemaFor`](../reference/authoring-surface/chartschemafor.md),

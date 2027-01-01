@@ -242,16 +242,17 @@ e2e-kind-gvisor-down:
 # `parallel` is the worker count, and it is a property of the HOST, not the tier: the profile's
 # default (5, e2e/cucumber.json) is measured on a dev box. The requests are the kit's, sized for a real cluster,
 # and are not lowered for a runner (ADR-0060). A scenario's control pods ask 900m (Orchestrator 500m, the Instance
-# Custodian 350m, the Repo cache 50m). Each Workspace asks its Custodian pod's 150m (`harness` 100m, `proxy` and
-# `effector` 25m each), its Size (500m, e2e/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the
-# RuntimeClass's 250m overhead: 900m. A 4-vCPU hosted runner's node allocates 4,000m, and its system pods with
-# Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with one Workspace asks 1,800m, and
-# two scenarios at once do not fit: the release job passes 1 (v0.4.0's run of four workers: every Sandbox Pending,
-# `0/1 nodes are available: 1 Insufficient cpu`). One scenario does not fit one node either: the nested Workflows
-# state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of theirs asks 600m, and two Pool workers' nested
-# Workspaces, four at once, ask 2,400m, the scenario 3,300m, more than the 3,000m that one node has left. So the
-# release job's cluster has two nodes, and both take pods (e2e/clusters/kind-runner.yaml): each node is a container
-# on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
+# Custodian 350m, the Repo cache 50m), and the one ready script pod of its Instance 350m, the RuntimeClass's 250m
+# overhead included (ADR-0052). Each Workspace asks its Custodian pod's 150m (`harness` 100m, `proxy` and `effector` 25m
+# each), its Size (500m, e2e/kind-instance/jr2.config.ts) and, on Kata (ADR-0085), the RuntimeClass's 250m overhead: 900m.
+# A Command pod asks 750m, and the script pod that serves the Workspace 350m. A 4-vCPU hosted runner's node allocates
+# 4,000m, and its system pods with Cilium and jr2's operator ask 1,000m (measured on a kind node). So one scenario with
+# one Workspace asks 2,150m, and two scenarios at once do not fit on one node: the release job passes 1 (v0.4.0's run of
+# four workers: every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). One scenario does not fit one node
+# either: the nested Workflows state a Size of 200m cpu (workflows/_nested.ts), so a Workspace of theirs asks 600m, and
+# two Pool workers' nested Workspaces, four at once, ask 2,400m, the scenario 3,650m, more than the 3,000m that one node
+# has left. So the release job's cluster has two nodes, and both take pods (e2e/clusters/kind-runner.yaml): each node is
+# a container on the runner and reports its 4 cpu, so the two place 8,000m, about 6,900m beside the system pods.
 #
 # `shard` takes a part of the tier for one runner of the release job: `<i>/<n>` (from 1) runs every n-th scenario of
 # the `kind` profile, starting at the i-th (cucumber's own `--shard`), `docker` runs the `kind-docker` profile, and
@@ -659,9 +660,31 @@ e2e-model: (_e2e-model "model")
 # build the @model tier's images once, serially, before a cold host runs it with several workers
 e2e-model-warm: (_e2e-model "model-warm")
 
-_e2e-model cucumber_profile:
+# `e2e-model-only` (evals/AGENTS.md, "How") is for a new claim, or for a change that one claim measures. Ask first, as
+# for the whole tier. The verdict judges the cells that ran, and an accepted run rolls them into the ledger, as a whole
+# run does. A name that matches nothing fails: a run of no scenario is not a pass, and cucumber's parallel mode never
+# ends with no scenario to run. An empty name fails too, because `_e2e-model` reads it as the whole tier.
+
+# run only the @model scenarios whose name matches a regular expression
+e2e-model-only name: (_e2e-model-name name) (_e2e-model "model" name)
+
+_e2e-model-name name:
+    @[ -n {{ quote(name) }} ] || { echo "error: give a regular expression on the scenarios' names; \`just e2e-model\` runs them all" >&2; exit 1; }
+
+_e2e-model cucumber_profile only="":
     #!/usr/bin/env bash
     set -euo pipefail
+    only={{ quote(only) }}
+    name_args=()
+    if [ -n "$only" ]; then
+        name_args=(--name "$only")
+        # On the guest harness axis only the scenarios tagged for it run.
+        axis=()
+        if [ -n "${JR2_MODEL_GUEST_HARNESS:-}" ]; then axis=(--tags "@${JR2_MODEL_GUEST_HARNESS}"); fi
+        # Read whole, and then searched: a `grep -q` on the pipe ends first, and `pipefail` takes the cut pipe as a failure.
+        found=$(pnpm --silent --filter @jr2/evals exec cucumber-js --profile {{ cucumber_profile }} --dry-run "${name_args[@]}" ${axis[@]+"${axis[@]}"})
+        grep -qE '^[1-9][0-9]* scenario' <<<"$found" || { echo "error: no scenario of the @model tier matches ${only}" >&2; exit 1; }
+    fi
     name="${JR2_MODEL_ENDPOINT:-homelab}"
     profile="evals/model-endpoints/${name}.json"
     [ -f "$profile" ] || { echo "error: no endpoint profile ${profile} (JR2_MODEL_ENDPOINT=${name})" >&2; exit 1; }
@@ -707,7 +730,7 @@ _e2e-model cucumber_profile:
     clean=$([ -z "$(git status --porcelain)" ] && echo 1 || echo 0)
     status=0
     KUBECONFIG={{ justfile_directory() }}/e2e/.tmp/kubeconfig-{{ cluster }} JR2_MODEL_ENDPOINT="$name" JR2_MODEL_SUITE="$suite" \
-        pnpm --filter @jr2/evals exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} || status=$?
+        pnpm --filter @jr2/evals exec cucumber-js --profile {{ cucumber_profile }} ${parallel[@]+"${parallel[@]}"} ${tags[@]+"${tags[@]}"} ${name_args[@]+"${name_args[@]}"} || status=$?
     if [ "{{ cucumber_profile }}" = "model" ]; then
         node evals/lib/model-verdict.ts run --suite "$suite" --commit "$commit" --clean "$clean" \
             --scenarios-failed "$([ "$status" = 0 ] && echo 0 || echo 1)" || { [ "$status" != 0 ] || status=1; }

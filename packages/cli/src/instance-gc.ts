@@ -1,6 +1,6 @@
 // The object half of `jr2 gc` (ADR-0001, ADR-0021, ADR-0051, ADR-0069): in each namespace that a jr2
 // Instance owns, what no live thing holds. Cluster-wide like the image sweep (sweep.ts), so "disk is
-// full now" reaches every Instance from anywhere. Four sweeps, in this order, each with the rule that
+// full now" reaches every Instance from anywhere. Five sweeps, in this order, each with the rule that
 // makes it garbage:
 //
 //   1. a Workspace object whose `shutdownTime` has passed on the API server's clock: no Lease renews it
@@ -9,20 +9,28 @@
 //      the person's way to take it sooner.
 //   2. a Command object whose Workspace object is gone, `released` or past its time (ADR-0068): the run
 //      that asked for it is out of that Workspace, so nothing reads its outcome.
-//   3. a converged ConfigMap `jr2-converged-<assembly>` of an Assembly that nothing holds (ADR-0001,
+//   3. a Function object (ADR-0001, ADR-0090), and the operator then deletes its pod. A script pod that a Workspace took:
+//      its Workspace object, by name and UID, is gone, `released` or past its time. A ready script pod and a query pod:
+//      the Assembly that the object names is one that nothing holds, by the rule of the next sweep, so no run can take
+//      the pod or read its result. When the Orchestrator does not answer, each query pod is kept,
+//      and each ready script pod goes: it ran no function, and the pool of an Orchestrator that is there fills again.
+//   4. a converged ConfigMap `jr2-converged-<assembly>` of an Assembly that nothing holds (ADR-0001,
 //      ADR-0069): not the current one, not one that a live run holds (the Orchestrator's open
 //      `GET /assembly`), and not one that a kept Workspace object names. When the Orchestrator does not
 //      answer, every converged ConfigMap of that namespace is kept, and the line says why: a held
 //      Assembly is a fact only the Orchestrator knows. One made within the last hour is kept too:
 //      `jr2 up` makes it before it publishes its Assembly.
-//   4. the Instance's Repo cache (ADR-0051): `instance-cache gc`, by `kubectl exec` with the rights of the
+//   5. the Instance's Repo cache (ADR-0051): `instance-cache gc`, by `kubectl exec` with the rights of the
 //      person who runs it, holding each Repo that a kept converged ConfigMap binds and each per-run url
 //      of a kept Workspace object. The cache removes a held one never, and an unheld one only when no
 //      Custodian asked for it within the TTL. A converged ConfigMap that does not parse holds what no
 //      one can tell, so that cache is not swept.
 //
-// Each Workspace and Command object is hostile data: it is read by its shape, and it can only keep more
+// Each Workspace, Command and Function object is hostile data: it is read by its shape, and it can only keep more
 // (a Workspace object's Assembly and urls join the hold set); it never makes another object garbage.
+//
+// The Command and the Function objects are listed before the Workspace objects, and the held Assemblies are asked after
+// all of them. So an object that a run makes during the sweep is not judged by a list that is older than it.
 
 import { commandView, repoIdentity } from "@jr2/orchestrator/internal";
 import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converge/converged.ts";
@@ -39,9 +47,11 @@ import { activity, type Io } from "./output.ts";
 import { REPO_CACHE } from "./converge/repo-cache.ts";
 import { rowsOf, WorkspaceChangedError, type WorkspaceKube, type WorkspaceRow } from "./workspaces.ts";
 
-/** The Command kind, fully qualified, and its API path for a delete with a precondition. */
+/** The Command kind, fully qualified. */
 export const COMMAND_RESOURCE = "commands.jr2.dev";
-const COMMAND_API = "/apis/jr2.dev/v1alpha1";
+/** The Function kind, the ask for one script pod or one query pod (ADR-0090). */
+export const FUNCTION_RESOURCE = "functions.jr2.dev";
+const JR2_API = "/apis/jr2.dev/v1alpha1";
 
 /** The eviction TTL of the cache that `jr2 gc` applies when none is given. */
 export const DEFAULT_REPO_TTL = "7d";
@@ -73,6 +83,7 @@ export type InstanceSweep = {
   namespace: string;
   workspaces: string[];
   commands: string[];
+  functions: string[];
   converged: string[];
   /** The Repos that the cache removed, or, dry, would remove. */
   repos: CacheRepo[];
@@ -160,18 +171,47 @@ export async function sweepInstance(opts: {
 }): Promise<InstanceSweep> {
   const { namespace, kube, ctx, dryRun } = opts;
   const where = { namespace, ...ctx };
-  const out: InstanceSweep = { namespace, workspaces: [], commands: [], converged: [], repos: [], kept: [] };
+  const out: InstanceSweep = {
+    namespace,
+    workspaces: [],
+    commands: [],
+    functions: [],
+    converged: [],
+    repos: [],
+    kept: [],
+  };
+
+  const listed = async (kind: string): Promise<unknown[]> => {
+    try {
+      return await kube.listJson<unknown>({ kind, namespace, ...ctx });
+    } catch (err) {
+      if (!isMissingResourceType(err)) throw err;
+      return [];
+    }
+  };
+  // Deletes the object as it was listed, and says false when it changed since then.
+  const remove = async (plural: "commands" | "functions", name: string, obj: unknown): Promise<boolean> => {
+    const meta = metaOf(obj);
+    const uid = str(meta["uid"]);
+    const resourceVersion = str(meta["resourceVersion"], 64);
+    if (uid === undefined || resourceVersion === undefined) return false; // no precondition, no delete.
+    if (dryRun) return true;
+    const apiPath = `${JR2_API}/namespaces/${encodeURIComponent(namespace)}/${plural}/${encodeURIComponent(name)}`;
+    return (await kube.deleteIf({ apiPath, uid, resourceVersion, ...ctx })) !== "changed";
+  };
+  const commands = await listed(COMMAND_RESOURCE);
+  const functions = await listed(FUNCTION_RESOURCE);
 
   // 1. Workspace objects that no Lease renews.
   let rows: WorkspaceRow[] = [];
   let items: unknown[] = [];
   let serverNow: number | undefined;
   try {
-    const listed = await opts.workspaces.list(where);
-    items = listed.items;
-    serverNow = listed.serverNow;
-    rows = rowsOf(items, listed.serverNow);
-    if (listed.serverNow === undefined && rows.length > 0) {
+    const found = await opts.workspaces.list(where);
+    items = found.items;
+    serverNow = found.serverNow;
+    rows = rowsOf(items, found.serverNow);
+    if (found.serverNow === undefined && rows.length > 0) {
       out.kept.push("workspaces: the API server's clock was not read, so no shutdown time is judged");
     }
   } catch (err) {
@@ -199,34 +239,39 @@ export async function sweepInstance(opts: {
   const live = new Map(rows.filter((r) => !gone.has(r.name)).map((r) => [r.name, r] as const));
 
   // 2. Command objects whose Workspace no run holds.
-  let commands: unknown[] = [];
-  try {
-    commands = await kube.listJson<unknown>({ kind: COMMAND_RESOURCE, namespace, ...ctx });
-  } catch (err) {
-    if (!isMissingResourceType(err)) throw err;
-  }
   for (const obj of commands) {
     const view = commandView(obj);
     if (view === undefined) continue;
     const ws = view.spec.workspace === undefined ? undefined : live.get(view.spec.workspace);
     if (ws !== undefined && ws.hold !== "released") continue;
-    const meta = metaOf(obj);
-    const uid = str(meta["uid"]);
-    const resourceVersion = str(meta["resourceVersion"], 64);
-    if (uid === undefined || resourceVersion === undefined) continue; // no precondition, no delete.
-    if (!dryRun) {
-      const done = await kube.deleteIf({
-        apiPath: `${COMMAND_API}/namespaces/${encodeURIComponent(namespace)}/commands/${encodeURIComponent(view.name)}`,
-        uid,
-        resourceVersion,
-        ...ctx,
-      });
-      if (done === "changed") continue;
-    }
-    out.commands.push(view.name);
+    if (await remove("commands", view.name, obj)) out.commands.push(view.name);
   }
 
-  // 3. Converged ConfigMaps of Assemblies that nothing holds.
+  // 3. Function objects that no run can use. One that a Workspace took is judged by that Workspace; the others by their
+  // Assembly, after the Orchestrator said what it holds. While it does not answer, each ready script pod goes (ADR-0001). A
+  // take since the list changed the object, so `remove` leaves it.
+  const untaken: Array<{ name: string; assembly: string; ready: boolean; obj: unknown }> = [];
+  for (const obj of functions) {
+    const name = str(metaOf(obj)["name"], 63);
+    const spec = isRecord(obj) && isRecord(obj["spec"]) ? obj["spec"] : {};
+    if (name === undefined) continue;
+    if (!isRecord(spec["take"])) {
+      const from = isRecord(spec["query"]) ? spec["query"] : isRecord(spec["selection"]) ? spec["selection"] : {};
+      const assembly = str(from["assembly"], 12);
+      if (assembly !== undefined && ASSEMBLY.test(assembly)) {
+        untaken.push({ name, assembly, ready: !isRecord(spec["query"]), obj });
+      }
+      continue;
+    }
+    const of = isRecord(spec["take"]["workspace"]) ? spec["take"]["workspace"] : {};
+    const [workspace, uid] = [str(of["name"], 63), str(of["uid"])];
+    if (workspace === undefined || uid === undefined) continue;
+    const there = items.some((i) => metaOf(i)["name"] === workspace && metaOf(i)["uid"] === uid);
+    if (there && !gone.has(workspace) && live.get(workspace)?.hold !== "released") continue;
+    if (await remove("functions", name, obj)) out.functions.push(name);
+  }
+
+  // 4. Converged ConfigMaps of Assemblies that nothing holds.
   const maps = (
     await kube.listJson<{
       metadata: { name: string; labels?: Record<string, string>; creationTimestamp?: string };
@@ -238,12 +283,18 @@ export async function sweepInstance(opts: {
       ...ctx,
     })
   ).filter((m) => m.metadata.name.startsWith(CONVERGED_PREFIX));
-  const asked = maps.length > 0 ? await heldAssemblies(opts.port, opts.fetch, where) : { held: new Set<string>() };
+  const asked =
+    maps.length + untaken.length > 0 ? await heldAssemblies(opts.port, opts.fetch, where) : { held: new Set<string>() };
   const held = "held" in asked ? new Set(asked.held) : undefined;
   if (held === undefined && "error" in asked) {
-    out.kept.push(`converged: every ConfigMap is kept — ${asked.error}`);
+    if (maps.length > 0) out.kept.push(`converged: every ConfigMap is kept — ${asked.error}`);
+    if (untaken.some((u) => !u.ready)) out.kept.push(`functions: every query pod is kept — ${asked.error}`);
   }
   for (const row of live.values()) if (row.assembly) held?.add(row.assembly);
+  for (const { name, assembly, ready, obj } of untaken) {
+    if (held === undefined ? !ready : held.has(assembly)) continue;
+    if (await remove("functions", name, obj)) out.functions.push(name);
+  }
   const kept: typeof maps = [];
   for (const m of maps) {
     const assembly = m.metadata.name.slice(CONVERGED_PREFIX.length);
@@ -258,7 +309,7 @@ export async function sweepInstance(opts: {
     out.converged.push(m.metadata.name);
   }
 
-  // 4. The Repo cache, holding each Repo that a kept Assembly binds or a kept Workspace names.
+  // 5. The Repo cache, holding each Repo that a kept Assembly binds or a kept Workspace names.
   const cache = await kube.getJson({ kind: "statefulset", name: REPO_CACHE, namespace, ...ctx });
   if (cache === undefined) return out;
   const hold = new Set<string>();
@@ -350,6 +401,7 @@ export async function sweepInstances(opts: {
     const parts = [
       [s.workspaces.length, "Workspace object(s) past their shutdown time"],
       [s.commands.length, "Command object(s) whose Workspace no run holds"],
+      [s.functions.length, "Function object(s) whose Workspace or Assembly no run holds, each with its pod"],
       [s.converged.length, "converged ConfigMap(s) of Assemblies that nothing holds"],
       [s.repos.length, `cached Repo(s) that nothing holds and no Custodian asked for within ${opts.ttl}`],
     ] as const;
@@ -358,6 +410,7 @@ export async function sweepInstances(opts: {
     if (dryRun) {
       for (const n of s.workspaces) activity(io, `  workspace ${n}`);
       for (const n of s.commands) activity(io, `  command ${n}`);
+      for (const n of s.functions) activity(io, `  function ${n}`);
       for (const n of s.converged) activity(io, `  configmap ${n}`);
       for (const r of s.repos) activity(io, `  repo ${r.identity} (${r.url})`);
     }

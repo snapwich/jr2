@@ -8,8 +8,8 @@ package workspace
 
 import "testing"
 
-// TestTheCustodianAsksForItsMeasuredRequests: the Custodian of a Sandbox asks for 150m and 768Mi,
-// the numbers that ADR-0060 sets from its measure: `harness` 100m / 512Mi, with a memory limit equal
+// TestTheCustodianAsksForItsMeasuredRequests: the Custodian of a Sandbox asks for 150m and 1Gi,
+// the numbers that ADR-0060 sets from its measure: `harness` 100m / 768Mi, with a memory limit equal
 // to its request, and `proxy` and `effector` 25m / 128Mi each, with a memory limit of 1Gi. These two
 // are exceptions to request = limit: `proxy` because the socket buffers of a stream whose client
 // stops reading count to it, `effector` because it imports a push's bundle with `git index-pack`.
@@ -20,7 +20,7 @@ func TestTheCustodianAsksForItsMeasuredRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][3]string{
-		"harness":  {"100m", "512Mi", "512Mi"},
+		"harness":  {"100m", "768Mi", "768Mi"},
 		"proxy":    {"25m", "128Mi", "1Gi"},
 		"effector": {"25m", "128Mi", "1Gi"},
 	}
@@ -42,8 +42,8 @@ func TestTheCustodianAsksForItsMeasuredRequests(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("containers that the pod does not have: %v", want)
 	}
-	if cpu != 150 || memory != 768<<20 {
-		t.Fatalf("the Custodian asks for %dm and %d bytes, want 150m and 768Mi", cpu, memory)
+	if cpu != 150 || memory != 1<<30 {
+		t.Fatalf("the Custodian asks for %dm and %d bytes, want 150m and 1Gi", cpu, memory)
 	}
 }
 

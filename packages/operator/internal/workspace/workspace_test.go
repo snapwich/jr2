@@ -124,7 +124,7 @@ func TestTheConvergedRefusals(t *testing.T) {
 		"an isolation case":       {func(m map[string]any) { m["isolation"] = map[string]any{"case": "node"} }, `unknown field "isolation"`},
 		"a RuntimeClass":          {func(m map[string]any) { m["runtimeClass"] = "runc" }, `unknown field "runtimeClass"`},
 		"a Level of a Workspace":  {func(m map[string]any) { coder(m)["accepted"] = map[string]any{"kernel": "node"} }, `unknown field "accepted"`},
-		"the version with a case": {func(m map[string]any) { m["version"] = 2 }, "this operator reads version 3"},
+		"the version with a case": {func(m map[string]any) { m["version"] = 2 }, "this operator reads version 4"},
 		"a size below the floor":  {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
 	}
 	for name, tc := range cases {

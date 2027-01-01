@@ -46,7 +46,7 @@ test("it writes the Level with the day of today in UTC, and keeps what the recor
 
 test("a Requirement with no lower Level, one that jr2 does not know, and an unknown Level are refused, also with --yes", async () => {
   const k = new FakeKata(["a"]);
-  for (const requirement of ["fence", "limits", "privilege"]) {
+  for (const requirement of ["fence", "limits", "privilege", "query"]) {
     await assert.rejects(accept(k, [requirement, "full", "--yes"]), /has the full Level only/, requirement);
   }
   for (const [requirement, level, why] of [

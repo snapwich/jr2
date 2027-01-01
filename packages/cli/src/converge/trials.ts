@@ -11,6 +11,8 @@
 // at some times does not hold. A node whose first pod gave no result runs no other Trial on that RuntimeClass, because each
 // would wait for the same cause.
 //
+// The Trial of a query pod is of no RuntimeClass, and runs one time on each node ({@link runQueryTrials}, query-trial.ts).
+//
 // Two questions are of the cluster and not of a node, and server-side dry runs ask them one time: whether it refuses a
 // privileged pod on the node's kernel (a clause of the limits), and whether it admits one on a RuntimeClass of the record
 // (`privilege`). Their answer goes to each node.
@@ -28,12 +30,16 @@ import {
   dropProofs,
   needsOf,
   PROOF_KEYS,
+  proofsNotOf,
   proofsOf,
+  QUERY_POD,
+  QUERY_PROOF,
   writeProofs,
   type ProofChange,
   type ProofKey,
   type ProofNode,
 } from "./proofs.ts";
+import { trialFunctionPods } from "./query-trial.ts";
 import type { Fault, NodeState, TrialResult, Verdict } from "./requirements.ts";
 import { ctxOf, firstLine, makeSystemNamespace, pollOpts, saidClass, type PollOpts } from "./short-pods.ts";
 import { asInstance, NO_INSTANCE, withTrialNamespace } from "./trial-namespace.ts";
@@ -102,6 +108,12 @@ export async function withRetry<T>(
 export const isUnread = (v: Verdict | undefined): boolean => v === undefined || ("cause" in v && v.cause === "unread");
 const unread = (why: string): Fault => ({ cause: "unread", why });
 
+const NO_KERNEL_READ = unread("the node reports no kernel version or no uid, so no Proof can be of it");
+const notRead = (read: NodeRead | undefined): Fault => ({
+  cause: "untried",
+  why: `jr2 cannot read the node: ${read?.kvmWhy ?? "no read"}`,
+});
+
 const noPrivileged = (why: string): Fault => ({
   cause: "broken",
   why: `no privileged container ran there, so the reach to the node was tried with none: ${why}`,
@@ -160,9 +172,9 @@ export async function runTrials(kube: TrialKube, opts: RunOpts): Promise<TrialRe
           ? { cause: "absent", why: absent }
           : !n.status?.nodeInfo?.kernelVersion || !(n as ProofNode).metadata.uid
             ? // A node whose kernel version jr2 cannot read fails each Trial, and a Proof names the node's uid.
-              unread("the node reports no kernel version or no uid, so no Proof can be of it")
+              NO_KERNEL_READ
             : read === undefined || read.kvm === "unknown"
-              ? { cause: "untried", why: `jr2 cannot read the node: ${read?.kvmWhy ?? "no read"}` }
+              ? notRead(read)
               : undefined;
       if (fault === undefined) return true;
       const keys = absent !== undefined ? EACH_TRIAL : opts.tried;
@@ -196,6 +208,67 @@ export async function runTrials(kube: TrialKube, opts: RunOpts): Promise<TrialRe
     await run(undefined);
   }
   return results;
+}
+
+/**
+ * Run the Trial of "A query pod is closed" one time on each node (ADR-0089): a query pod names no RuntimeClass, so the
+ * cluster's record has no part in it. It runs in `jr2-system`, and after the other Trials of a command: it sees a policy
+ * that is enforced late, as the Fence's does. `reads`: the node reads of this command, when it made some. The caller
+ * writes the Proofs, with {@link recordProofs}.
+ */
+export async function runQueryTrials(
+  kube: Pick<
+    KubeAdmin,
+    "apply" | "create" | "createObject" | "getJson" | "listJson" | "deleteObject" | "logs" | "execIn"
+  >,
+  opts: {
+    nodes: readonly NodeObject[];
+    reads?: ReadonlyMap<string, NodeRead>;
+    /** The Harness image, which has the Trial's program. */
+    image: string;
+    context?: string;
+    log: (line: string) => void;
+  } & PollOpts,
+): Promise<TrialResult[]> {
+  if (opts.nodes.length === 0) return [];
+  const faults = new Map<string, Fault>();
+  for (const n of opts.nodes) {
+    const read = opts.reads?.get(n.metadata.name);
+    if (!n.status?.nodeInfo?.kernelVersion || !(n as ProofNode).metadata.uid)
+      faults.set(n.metadata.name, NO_KERNEL_READ);
+    else if (opts.reads !== undefined && (read === undefined || read.kvm === "unknown")) {
+      faults.set(n.metadata.name, notRead(read));
+    }
+  }
+  const nodes = opts.nodes.filter((n) => !faults.has(n.metadata.name));
+  if (nodes.length > 0) opts.log(`trials: of a query pod, on ${nodes.map((n) => n.metadata.name).join(", ")}`);
+  await makeSystemNamespace(kube, ctxOf(opts.context));
+  const verdicts = await withRetry<Verdict>(
+    nodes,
+    (of) =>
+      trialFunctionPods(kube, {
+        ...ctxOf(opts.context),
+        ...pollOpts(opts),
+        nodes: of,
+        kind: "query",
+        runtimeClass: NO_RUNTIME_CLASS,
+        image: opts.image,
+        namespace: OPERATOR_NAMESPACE,
+        instance: NO_INSTANCE,
+        ownPolicy: true,
+      }),
+    isUnread,
+    unread,
+  );
+  for (const [node, v] of verdicts) {
+    if ("level" in v && v.less !== undefined) opts.log(`trials: of a query pod, on ${node}: ${v.less}`);
+  }
+  return opts.nodes.map(({ metadata: { name } }) => ({
+    node: name,
+    runtimeClass: QUERY_POD,
+    requirement: QUERY_PROOF,
+    ...(faults.get(name) ?? verdicts.get(name) ?? unread("the Trial gave no result")),
+  }));
 }
 
 /** The clause of the limits that is of the cluster, in a namespace of its own at Pod Security `restricted`. */
@@ -330,7 +403,7 @@ async function tryClass(
     }
     const said = (of: ReadonlyMap<string, Verdict>) => of.get(name) ?? unread("the Trial gave no result");
     const unprivileged = reach.get(name)?.unprivileged;
-    const verdicts: Record<ProofKey, () => Verdict> = {
+    const verdicts: Record<Exclude<ProofKey, typeof QUERY_PROOF>, () => Verdict> = {
       fence: () => said(fence),
       kernel: () => guest.kernel,
       "node-reach": () =>
@@ -346,13 +419,22 @@ async function tryClass(
       work: () => said(work),
       docker: () => (!ownNames.has(name) ? noOwnKernel : (privilegeFault ?? said(docker))),
     };
-    for (const r of keys) put(n, r, verdicts[r]());
+    for (const r of keys) if (r !== QUERY_PROOF) put(n, r, verdicts[r]());
     // The reach was not tried with each right there, so no Sandbox with a privileged container may land on the node, also
     // by a Proof that an earlier Trial gave.
     if (!keys.has("privilege") && unprivileged !== undefined) put(n, "privilege", noPrivileged(unprivileged));
   }
   return results;
 }
+
+/** What the Proofs on the nodes state for a query pod, with no Trial. */
+export const provenQueryStates = (nodes: readonly NodeObject[]): NodeState[] =>
+  nodes.map((n) => ({
+    node: n.metadata.name,
+    runtimeClass: QUERY_POD,
+    proofs: proofsOf(n as ProofNode).get(QUERY_POD) ?? new Map(),
+    faults: new Map(),
+  }));
 
 /** What the Proofs on the nodes state for each RuntimeClass of the record, with no Trial: `jr2 up` with
  * `operator.manage: false` reads this alone. */
@@ -385,7 +467,7 @@ export function proofChanges(
   record: ClusterRecord,
   at: string,
 ): ProofChange[] {
-  const named = new Set(runtimeClassesOf(record));
+  const named = runtimeClassesOf(record);
   return nodes.flatMap((n) => {
     const node = n as ProofNode;
     const { uid, name } = node.metadata;
@@ -402,9 +484,7 @@ export function proofChanges(
         ),
         taken: [
           ...mine.flatMap((r) => ("level" in r ? [] : [{ runtimeClass: r.runtimeClass, requirement: r.requirement }])),
-          ...[...proofsOf(node).keys()]
-            .filter((c) => !named.has(c))
-            .flatMap((runtimeClass) => PROOF_KEYS.map((requirement) => ({ runtimeClass, requirement }))),
+          ...proofsNotOf(node, named),
         ],
       },
     ];
@@ -436,7 +516,8 @@ export async function recordProofs(
   const unnamed = (record: ClusterRecord, results: readonly TrialResult[]) => {
     const named = runtimeClassesOf(record);
     return results.map((r): TrialResult => {
-      if (named.includes(r.runtimeClass) || "cause" in r) return r;
+      // The Proof of a query pod is of no RuntimeClass, so no record names it.
+      if (r.runtimeClass === QUERY_POD || named.includes(r.runtimeClass) || "cause" in r) return r;
       const why = `the cluster's record does not name ${saidClass(r.runtimeClass)} now, so the node gets no Proof for it`;
       return { node: r.node, runtimeClass: r.runtimeClass, requirement: r.requirement, cause: "unread", why };
     });
@@ -460,7 +541,7 @@ export async function recordProofs(
     if (written.size > 0) {
       const end = await readClusterRecord(kube, ctx);
       const kept = runtimeClassesOf(end);
-      if (results.some((r) => "level" in r && !kept.includes(r.runtimeClass))) {
+      if (results.some((r) => "level" in r && r.runtimeClass !== QUERY_POD && !kept.includes(r.runtimeClass))) {
         await takeProofs(kube, { nodes: opts.nodes.filter((n) => written.has(n.metadata.name)), kept, ...ctx });
         results = unnamed(end, results);
       }
@@ -475,13 +556,15 @@ export async function recordProofs(
 }
 
 /** Take off each of the nodes each Proof of a RuntimeClass that `kept` does not name ({@link dropProofs}): a RuntimeClass
- * leaves them, and the Proofs of one that the cluster's record does not name go with it. Each node is read at its turn:
+ * leaves them, and the Proofs of one that the cluster's record does not name go with it. The Proof of a query pod goes only
+ * with `queryPod`. Each node is read at its turn:
  * another command can have written a Proof since the list of `nodes` was read. */
 export async function takeProofs(
   kube: Pick<KubeAdmin, "listJson" | "patchMeta">,
-  opts: { nodes: readonly NodeObject[]; kept: readonly string[]; context?: string },
+  opts: { nodes: readonly NodeObject[]; kept: readonly string[]; queryPod?: boolean; context?: string },
 ): Promise<void> {
+  const { kept, queryPod = false } = opts;
   for (const n of opts.nodes) {
-    await dropProofs(kube, { node: n.metadata.name, kept: opts.kept, ...ctxOf(opts.context) });
+    await dropProofs(kube, { node: n.metadata.name, kept, queryPod, ...ctxOf(opts.context) });
   }
 }

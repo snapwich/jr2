@@ -42,7 +42,7 @@ import { open } from "../turns/open.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isEffect } from "../effects/effect.ts";
 import { boundMachineFor, attachBoundMachine } from "../turns/vocabulary.ts";
-import { jsonOver, MAX_CONTEXT_SIZE, ChartSizeFault } from "./references.ts";
+import { boundFault, ChartSizeFault } from "./references.ts";
 import { ambientHandlesFor } from "../turns/ambient.ts";
 import { boundRun } from "../turns/registration.ts";
 
@@ -535,7 +535,7 @@ export function openBodyLogic(decl: OpenBodyDeclaration, options: OpenBodyOption
     `the Chart started ${turns} Agent Turns; this Open body's ceiling is ${c.turns}`;
 
   /** The counters and the ceilings a transition's result is held to: Turns started, children live,
-   * the size of the context and the output. */
+   * the size and the depth of the context and the output. */
   const held = (next: AnyMachineSnapshot, fields: BodyFields, scope: AnyActorScope): BodySnapshot => {
     const turns = turnWatches.get(scope.self)?.turns ?? fields.counters.turns;
     const counted: BodyFields = { ...fields, counters: { ...fields.counters, turns } };
@@ -543,20 +543,10 @@ export function openBodyLogic(decl: OpenBodyDeclaration, options: OpenBodyOption
     // A generic `set` or `append` can copy a structure into itself, so a context that is small in
     // memory (shared references) can double its JSON on each transition; every save, status read
     // and feed frame writes that JSON. So the data a Chart holds is bounded too.
-    const big = jsonOver(next.context, MAX_CONTEXT_SIZE)
-      ? "context"
-      : next.status === "done" && jsonOver(next.output, MAX_CONTEXT_SIZE)
-        ? "output"
-        : undefined;
-    if (big) {
-      return ceiling(
-        "size",
-        `the Chart's ${big} is more than ${MAX_CONTEXT_SIZE} bytes of JSON; an Open body holds at most that`,
-        out,
-        counted,
-        scope,
-      );
-    }
+    const over =
+      boundFault("the Chart's context", next.context) ??
+      (next.status === "done" ? boundFault("the Chart's output", next.output) : undefined);
+    if (over !== undefined) return ceiling("size", over, out, counted, scope);
     if (next.status !== "active") return out;
     if (turns > c.turns) return ceiling("turns", turnsDetail(turns), out, counted, scope);
     // A child that is done while its state is still active is no longer live (xstate removes it

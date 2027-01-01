@@ -79,14 +79,19 @@ Use `customize()` to change the Size of a Machine from a package, such as `task`
 ## How jr2 divides the Size in the pod
 
 The pod has the Size as one limit. The [Custodian](../reference/glossary.md#custodian) of the Sandbox is a pod of its
-own, and it is not part of the Size: its cost is on top of the Size. Inside the Sandbox pod, jr2 divides the Size among
-the containers:
+own, and it is not part of the Size: its cost, 150m of cpu and 1Gi of memory, is on top of the Size. The
+[script pod](../reference/glossary.md#script-pod) of a Script is on top of the Size too: on a kernel of its own, it
+takes about 1.9 GiB of a node. Its memory is 1280 MiB for each Workspace, and no Size changes it. That is room for the 4
+Scripts with no `pin` that can run there at one time. jr2 keeps one such pod ready for each selection of nodes, and
+[`functions.readyScriptPods`](../reference/config.md#functions) changes that number. See
+[Set the pods of Scripts and Queries](set-the-pods-of-scripts-and-queries.md). Inside the Sandbox pod, jr2 divides the
+Size among the containers:
 
-| Container                                                                             | Its part                                                                                                                        |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                             |
-| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it.            |
-| The `sandbox` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and each `command` with no secret run here. |
+| Container                                                                             | Its part                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                                                                                                                                  |
+| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it.                                                                                                                 |
+| The `sandbox` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes, each `command` with no secret, no `pin` and no `files`, and each program of a [Script](../reference/glossary.md#script) with no `pin` run here. |
 
 `jr2 up` refuses a Size that leaves the `sandbox` container less than `256Mi` of memory, or no cpu.
 

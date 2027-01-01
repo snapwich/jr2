@@ -1,7 +1,7 @@
 // An Effect's OPEN parts (ADR-0054, ADR-0067): a packaged Machine cannot know the host its http
 // Effect calls, the program its command runs, or the secret its composer spends, so it leaves that
 // part Open — the `open` sentinel in place of an `http` url (whatever its body) or of a command's
-// argv, or `secret(open)` in place of a secret's name in its auth, a header or a command's env — and
+// argv, or `secret(open)` in place of a secret's name in its auth, a header or a command's `secrets` — and
 // the composer binds it once, with `customize(machine, { effects: { <slot>: { url } | { argv } |
 // { secret } } })`. An Effect may leave its url or its argv Open AND name an Open secret: one
 // binding object takes both keys. Never per run: the binding is a value, not a mapper over the door,
@@ -24,7 +24,7 @@
 
 import type { ActorLogic, AnyActorRef, EventObject } from "xstate";
 import { open } from "../turns/open.ts";
-import type { Arg, EffectLogic, EffectParts, EffectSnapshot } from "./effect.ts";
+import type { Arg, EffectLogic, FileAt, EffectParts, EffectSnapshot } from "./effect.ts";
 import type { Secret, Text } from "./http-parts.ts";
 
 /** The parts of an Effect a package may leave Open: an http url, a command's argv, a secret's name,
@@ -96,9 +96,9 @@ export type EffectBinding = {
    * scheme and host must be literal. */
   readonly url?: string | Text;
   /** The argv of a `command` whose argv is Open: one entry for each argument, never shell text.
-   * An entry is a string or an `arg("<param>")` that the invoke's input fills. It must not be
-   * empty. */
-  readonly argv?: readonly (string | Arg)[];
+   * An entry is a string, an `arg("<param>")` that the invoke's input fills, or a `fileAt("<to>")`
+   * of the command's `files`. It must not be empty, and its first entry is no `fileAt()`. */
+  readonly argv?: readonly (string | Arg | FileAt)[];
   /** The name of the secret that `secret(open)` stands for: an entry of `secrets` in
    * `jr2.config.ts`. The Effector reads it from a file of that name. */
   readonly secret?: string;
@@ -146,7 +146,7 @@ export function openPartsOf(parts: EffectParts): OpenEffectPart[] {
     if (parts.server === open) out.push("server");
     if (parts.tool === open) out.push("tool");
   }
-  if (parts.kind !== "push" && parts.kind !== "mcp" && parts.openSecret) out.push("secret");
+  if ((parts.kind === "command" || parts.kind === "http") && parts.openSecret) out.push("secret");
   return out;
 }
 
@@ -193,7 +193,7 @@ export function openEffectLogic<I, O, P extends OpenEffectPart>(
   parts: EffectParts,
   open: readonly P[],
   bind: Binder,
-): EffectLogic<I, O> & OpenEffect<P> {
+): EffectLogic<I, O, OpenEffect<P>> {
   const logic: ActorLogic<EffectSnapshot<O, I>, EventObject, I> = {
     getInitialSnapshot: (_scope, input) => ({
       status: "active",
@@ -224,7 +224,7 @@ export function openEffectLogic<I, O, P extends OpenEffectPart>(
     getPersistedSnapshot: (snapshot) => snapshot,
   };
   Object.defineProperty(logic, BIND, { value: bind, enumerable: false });
-  return Object.assign(logic, { effect: parts }) as unknown as EffectLogic<I, O> & OpenEffect<P>;
+  return Object.assign(logic, { effect: parts }) as unknown as EffectLogic<I, O, OpenEffect<P>>;
 }
 
 const slotOf = (self: AnyActorRef): string => (typeof self.src === "string" ? self.src : self.id);

@@ -39,8 +39,10 @@
 //     replica gets one, the Effect settles `unknown` and is not sent again — no retry changes the
 //     key the answer is checked with, and such a process can make the call fail, never answer it.
 //   - D1. When its state exits, the Orchestrator stops polling and records the abort, "outcome
-//     unknown", on the ledger and the feed. An http Effect has no stop route: the Effector finishes the call
-//     and drops an outcome nobody reads.
+//     unknown", on the ledger and the feed. An http Effect has no stop route: the Effector finishes the call,
+//     and the Orchestrator has it drop the outcome then (ADR-0068).
+//   - THE DROP. The Effector holds each outcome in a memory that all Effects share. The Orchestrator has it
+//     drop the outcome of a state when the row of the state is on the disk, and never before (outcome-drop.ts).
 
 import { randomUUID } from "node:crypto";
 import type { ActorLogic, AnyActorRef, EventObject } from "xstate";
@@ -52,31 +54,41 @@ import type {
   EffectParts,
   EffectSnapshot,
   HttpParts,
+  SchemaValue,
   Unknown,
 } from "./effect.ts";
 import {
   EffectorForged,
+  EffectorFull,
   EffectorMalformed,
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
   effectorClientOf,
   type EffectState,
+  type EffectorPort,
+  type HttpMethod,
   type HttpOutput,
-  type Replica,
+  type HttpWireOutput,
   type StartRequest,
   type EffectorPortFactory,
 } from "./effector-wire.ts";
 import { boundRun, type AnyActorSystem } from "../turns/registration.ts";
+import { effectWaits, machineOf, type Waits } from "./effect-waits.ts";
 import { type OpenOf } from "./open-effect.ts";
+import { dropWhenSaved } from "./outcome-drop.ts";
+import type { AnswerBounds } from "./output-schema.ts";
 import { httpFileWith, sandboxEffectorPort } from "./sandbox-effect.ts";
 import {
   openHttpOf,
+  httpAnswerOf,
   httpParts,
   startRequestOf,
+  type AnyHttpDefinition,
   type HttpDefinition,
   type HttpInput,
   type HttpOpenParts,
+  type HttpReads,
   type HttpRequestParts,
   type FileBody,
   type HttpFileInput,
@@ -84,13 +96,15 @@ import {
 
 /** How long a re-asked request waits, at most, after a transport failure. */
 const RETRY_MAX_MS = 10_000;
+/** How long a start waits, at most, before it asks again an Effector that has no room for its answer. */
+const FULL_MAX_MS = 2_000;
 
 // --- The actor logic -----------------------------------------------------------------------------
 
 type Settle = { type: "jr2.effect.settle"; output: unknown };
 type Fault = { type: "jr2.effect.error"; error: unknown };
 
-type Running = { controller: AbortController };
+type Running = { controller: AbortController; port?: EffectorPort };
 const running = new WeakMap<AnyActorRef, Running>();
 
 /**
@@ -102,24 +116,25 @@ export function httpWith<
   const U extends HttpDefinition<S>["url"] = string,
   const A extends HttpDefinition<S>["auth"] = undefined,
   const H extends HttpDefinition<S>["headers"] = undefined,
+  O extends z.ZodType | undefined = undefined,
 >(
   portFactory: EffectorPortFactory,
-  def: HttpDefinition<S> & { url: U; auth?: A; headers?: H },
-): EffectLogic<HttpInput<S>, HttpOutput> & OpenOf<HttpOpenParts<U, A, H>>;
+  def: HttpDefinition<S, HttpMethod, O> & { url: U; auth?: A; headers?: H; output?: O },
+): EffectLogic<HttpInput<S>, HttpOutput<SchemaValue<O>>, OpenOf<HttpOpenParts<U, A, H>>>;
 export function httpWith<S extends z.ZodType | undefined = undefined>(
   portFactory: EffectorPortFactory,
-  def: HttpDefinition<S>,
-): EffectLogic<HttpInput<S>, HttpOutput> {
+  def: AnyHttpDefinition<S>,
+): EffectLogic<HttpInput<S>, HttpOutput<unknown>> {
   const unbound = openHttpOf(def, (bound) => httpWith(portFactory, bound));
-  if (unbound) return unbound as EffectLogic<HttpInput<S>, HttpOutput>;
+  if (unbound) return unbound as EffectLogic<HttpInput<S>, HttpOutput<unknown>>;
   const parts = httpParts(def);
-  return instanceEffectLogic<HttpInput<S>, HttpOutput>(
+  return instanceEffectLogic<HttpInput<S>, HttpOutput<unknown>>(
     parts,
     {
       kind: "http",
       idempotent: parts.idempotent,
       label: `${parts.method} ${hostText(parts)}`,
-      request: (input, slot) => {
+      request: (input, slot, maxBody) => {
         if (def.input !== undefined) {
           const parsed = def.input.safeParse(input);
           if (!parsed.success) {
@@ -131,12 +146,16 @@ export function httpWith<S extends z.ZodType | undefined = undefined>(
           input = parsed.data;
         }
         const runParts = def.request ? (def.request as (i: unknown) => HttpRequestParts)(input) : {};
-        return startRequestOf(parts, runParts ?? {});
+        return startRequestOf(parts, runParts ?? {}, maxBody);
       },
+      answer: (output, bounds) => httpAnswerOf(def.output, parts, output as HttpWireOutput, bounds),
     },
     portFactory,
   );
 }
+
+/** The output of an Effect, as its Effector gives it. */
+export type EffectorOutput = NonNullable<EffectState["output"]>;
 
 /**
  * What the Instance Effector's driver needs of one kind that runs there and has no stop: `http`
@@ -150,9 +169,24 @@ export type InstanceKind = {
   /** What the `started` marker says: `POST https://host`, `mcp slack-acme/post_message`. */
   readonly label: string;
   /** The run's start, from the invoke's input. It throws on a defect of the Machine, and then
-   * nothing is sent. */
-  readonly request: (input: unknown, slot: string) => StartRequest;
+   * nothing is sent. `maxBody`: the bound of the answer, that of a state when absent. */
+  readonly request: (input: unknown, slot: string, maxBody?: number) => StartRequest;
+  /** The Machine's output for the Effector's: what an `output` schema makes of it (ADR-0067). It
+   * runs before the settled row, so a restore delivers the same output. `bounds`: those of a state when absent. */
+  readonly answer: (output: EffectorOutput, bounds?: AnswerBounds) => NonNullable<EffectMarker["output"]>;
 };
+
+const INSTANCE_KIND: unique symbol = Symbol.for("jr2.effect.instance-kind");
+
+/**
+ * How the slot of an `http` or of an `mcp` makes its request and reads its answer, or undefined for each other logic. A
+ * Query calls the Effects of its `uses` with it (ADR-0090): the Orchestrator makes the request, and the pod of the
+ * function reads the answer.
+ */
+export function instanceKindOf(logic: unknown): InstanceKind | undefined {
+  if (typeof logic !== "object" || logic === null) return undefined;
+  return (logic as { [INSTANCE_KIND]?: InstanceKind })[INSTANCE_KIND];
+}
 
 /**
  * The slot logic of an Effect that the Instance Effector runs, over an injected port factory: the
@@ -198,6 +232,7 @@ export function instanceEffectLogic<I, O>(
     },
     getPersistedSnapshot: (snapshot) => snapshot,
   };
+  Object.defineProperty(logic, INSTANCE_KIND, { value: spec, enumerable: false });
   return Object.assign(logic, { effect: parts });
 }
 
@@ -217,16 +252,16 @@ async function drive<I, O>(
   const signal = run.controller.signal;
   const now = (): string => new Date().toISOString();
   const mark = (marker: Omit<EffectMarker, "kind" | "slot" | "effect">): void =>
-    binding?.marker?.({ kind: "effect", slot, effect: id, ...marker });
+    binding?.marker?.({ kind: "effect", slot, ...machineOf(self), effect: id, ...marker });
   const settle = (output: NonNullable<EffectMarker["output"]>): void => {
     if (signal.aborted || self.getSnapshot().status !== "active") return;
     // The settled row first, saved at the write: a restart before the transition is saved delivers
     // this output, and sends nothing.
-    binding?.recordEffect?.(id, { state: "settled", kind: spec.kind, slot, output, at: now() });
+    const saved = binding?.recordEffect?.(id, { state: "settled", kind: spec.kind, slot, output, at: now() });
+    if (run.port !== undefined) dropWhenSaved(run.port, id, saved);
     mark({ stage: "settled", output });
     self.send({ type: "jr2.effect.settle", output } satisfies Settle);
   };
-  const unknown = (reason: string): Unknown => ({ outcome: "unknown", reason });
 
   const row = binding?.effectRow?.(id);
   if (row?.state === "settled") {
@@ -237,7 +272,7 @@ async function drive<I, O>(
     return;
   }
   if (row?.state === "aborted") {
-    settle(unknown("its state exited while it ran; not sent again"));
+    settle({ outcome: "unknown", reason: "its state exited while it ran; not sent again" });
     return;
   }
 
@@ -249,43 +284,21 @@ async function drive<I, O>(
     );
   }
   const port = portFactory(target);
-  /** Ask every replica. Undefined when an answer was forged: the Effect is settled then. */
-  const findAll = async (): Promise<{ found: EffectState | undefined } | undefined> => {
-    try {
-      return { found: await retrying(() => port.find(id, signal), signal) };
-    } catch (err) {
-      if (signal.aborted || !(err instanceof EffectorForged)) throw err;
-      settle(
-        unknown(
-          `${err.message}: the Orchestrator's key for this Effector is not the Effector's, or another process ` +
-            "answered; not sent again",
-        ),
-      );
-      return undefined;
-    }
-  };
+  const waits = effectWaits(binding, { self, id, slot });
+  signal.addEventListener("abort", () => waits(undefined), { once: true });
+  const followed = { id, idempotent: spec.idempotent, signal, waits };
 
   if (row?.state === "intent") {
     // In flight at an Orchestrator restart: ask every replica, follow the one that holds it, and
     // when none does, send it again only if the author marked it idempotent.
-    const asked = await findAll();
-    if (!asked || signal.aborted) return;
-    const { found } = asked;
-    if (found) {
-      await follow(found);
-      return;
-    }
-    if (!spec.idempotent) {
-      settle(
-        unknown(
-          "it was in flight when the Orchestrator restarted, and no Effector replica holds it; not sent again " +
-            "(it is not marked idempotent)",
-        ),
-      );
-      return;
-    }
-    mark({ stage: "started", text: `${spec.label} (sent again: it is idempotent)` });
-    await send(requestFor());
+    run.port = port;
+    const output = await followEffect(port, {
+      ...followed,
+      request: requestFor,
+      held: spec.idempotent ? "or-send" : "or-unknown",
+      sends: () => mark({ stage: "started", text: `${spec.label} (sent again: it is idempotent)` }),
+    });
+    settle(spec.answer(output));
     return;
   }
 
@@ -309,95 +322,125 @@ async function drive<I, O>(
     at: now(),
   });
   mark({ stage: "started", text: spec.label });
-  await send(req);
+  run.port = port;
+  settle(spec.answer(await followEffect(port, { ...followed, request: () => req })));
 
   function requestFor(): StartRequest {
     return spec.request(snapshot.input, slot);
   }
+}
 
-  /** Send the start, and follow it. A start that never reached a replica is sent again; one whose
-   * answer did not come is looked for on every replica, never sent blind. */
-  async function send(req: StartRequest): Promise<void> {
+/** One Effect that the Instance Effector runs, for {@link followEffect}. */
+export type FollowedEffect = {
+  readonly id: string;
+  /** Makes the request, only when it is sent. */
+  readonly request: () => StartRequest;
+  /** Send it again when the replica that held it is gone, or when its start got no answer and no replica holds it. */
+  readonly idempotent: boolean;
+  readonly signal: AbortSignal;
+  /** A replica can hold it already, from before a restart: ask every replica first. When none does, send it, or settle
+   * `unknown`. */
+  readonly held?: "or-send" | "or-unknown";
+  /** No replica held it, and it is sent now (`or-send`). */
+  readonly sends?: () => void;
+  /** It waits, because the Effector has no room for its answer. */
+  readonly waits?: Waits;
+};
+
+/**
+ * Send one request to the Instance Effector and follow it to its output: the one way of a state and of a call of a Query
+ * (ADR-0068, ADR-0090). It keeps no row and tells no feed. It rejects for a defect ({@link EffectorRefused},
+ * {@link EffectorMalformed}, or a throw of `request`), and when `signal` aborts. Each other end is an output.
+ */
+export async function followEffect(port: EffectorPort, effect: FollowedEffect): Promise<EffectorOutput> {
+  const { id, idempotent, signal, held } = effect;
+  const unknown = (reason: string): Unknown => ({ outcome: "unknown", reason });
+  /** The state on the replica that holds it, or undefined when none does. */
+  const find = (): Promise<EffectState | undefined> => retrying(() => port.find(id, signal), signal);
+  let request: StartRequest | undefined;
+
+  /** Send the start. A start that never reached a replica is sent again; one whose answer did not come is looked for on
+   * every replica, never sent blind. */
+  const send = async (): Promise<EffectState | { over: EffectorOutput }> => {
+    const req = (request ??= effect.request());
     const big = tooLarge(req);
-    if (big) {
-      settle(big);
-      return;
-    }
-    for (let wait = 250; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
-      let state: EffectState;
+    if (big) return { over: big };
+    for (let wait = 250, most = RETRY_MAX_MS; ; wait = Math.min(wait * 2, most)) {
       try {
-        state = await port.start(id, req, signal);
+        const state = await port.start(id, req, signal);
+        effect.waits?.(undefined);
+        return state;
       } catch (err) {
-        if (signal.aborted) return;
-        if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
+        const full = err instanceof EffectorFull;
+        effect.waits?.(full && !signal.aborted ? err.message : undefined);
+        most = full ? FULL_MAX_MS : RETRY_MAX_MS;
+        if (signal.aborted || err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
         if (!(err instanceof EffectorNotSent)) {
           // It may have started — a lost answer, or a forged one: ask every replica first.
-          const asked = await findAll();
-          if (!asked || signal.aborted) return;
-          const { found } = asked;
-          if (found) {
-            await follow(found);
-            return;
-          }
-          if (!spec.idempotent) {
-            settle(unknown("its start may have reached the Effector, and no replica holds it now; not sent again"));
-            return;
+          const found = await find();
+          if (found) return found;
+          if (!idempotent) {
+            return {
+              over: unknown("its start may have reached the Effector, and no replica holds it now; not sent again"),
+            };
           }
         }
         await sleep(wait, signal);
-        if (signal.aborted) return;
-        continue;
+        signal.throwIfAborted();
       }
-      await follow(state);
-      return;
     }
-  }
+  };
 
-  /** Poll the replica that holds it to its outcome. A replica that stops answering for it — gone,
-   * or restarted — sends the Effect to every replica again; none holding it is the restore rule. */
-  async function follow(first: EffectState): Promise<void> {
-    let state = first;
-    let replica: Replica = first.replica;
-    for (;;) {
-      if (state.state === "settled" && state.output) {
-        settle(state.output as NonNullable<EffectMarker["output"]>);
-        return;
-      }
-      if (state.state === "unknown") {
-        const asked = await findAll();
-        if (!asked || signal.aborted) return;
-        const { found } = asked;
-        if (!found) {
-          if (spec.idempotent) {
-            await send(requestFor());
-            return;
-          }
-          settle(unknown("the Effector replica that held it no longer knows it (it restarted); not sent again"));
-          return;
-        }
-        state = found;
-        replica = found.replica;
-        continue;
-      }
-      try {
-        state = await port.poll(replica, id, signal);
-      } catch (err) {
-        if (signal.aborted) return;
-        if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
-        // The replica did not answer, or not with the Effector's signature (its address may be
-        // stale): the next pass asks every replica.
-        state = { effect: id, replica, state: "unknown" };
-      }
-      if (signal.aborted) return;
+  try {
+    let state = held === undefined ? undefined : await find();
+    if (state === undefined && held === "or-unknown") {
+      return unknown(
+        "it was in flight when the Orchestrator restarted, and no Effector replica holds it; not sent again " +
+          "(it is not marked idempotent)",
+      );
     }
+    if (state === undefined && held === "or-send") effect.sends?.();
+    for (;;) {
+      if (state === undefined) {
+        const sent = await send();
+        if ("over" in sent) return sent.over;
+        state = sent;
+      }
+      // Poll the replica that holds it to its outcome.
+      const { replica } = state;
+      while (state.state !== "unknown") {
+        if (state.state === "settled" && state.output) return state.output;
+        try {
+          state = await port.poll(replica, id, signal);
+        } catch (err) {
+          if (signal.aborted || err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
+          // The replica did not answer, or not with the Effector's signature (its address may be
+          // stale): every replica is asked.
+          state = { effect: id, replica, state: "unknown" };
+        }
+        signal.throwIfAborted();
+      }
+      // It is gone, or it restarted. None holding it is the restore rule.
+      state = await find();
+      if (state === undefined && !idempotent) {
+        return unknown("the Effector replica that held it no longer knows it (it restarted); not sent again");
+      }
+    }
+  } catch (err) {
+    if (signal.aborted || !(err instanceof EffectorForged)) throw err;
+    return unknown(
+      `${err.message}: the Orchestrator's key for this Effector is not the Effector's, or another process ` +
+        "answered; not sent again",
+    );
   }
 }
 
 /**
  * The state that invoked this Effect exited (D1) — or the host is parking the run. Parking keeps
  * the call for the restore to find. An exit stops the polling and records the abort, "outcome
- * unknown": an http Effect has no stop route, so the Effector finishes the call and drops an
- * outcome nobody reads. The Machine never hears it.
+ * unknown": an http Effect has no stop route, so the Effector finishes the call. The Orchestrator has
+ * it drop the outcome after that, when the row of the abort is on the disk (ADR-0068). The Machine never
+ * hears it.
  */
 function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string, kind: "http" | "mcp"): void {
   const run = running.get(self);
@@ -408,10 +451,12 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string, ki
   const row = binding?.effectRow?.(effectId);
   if (row?.state !== "intent" || row.kind !== kind) return;
   const aborted: EffectRow = { state: "aborted", kind, slot: row.slot, at: new Date().toISOString() };
-  binding?.recordEffect?.(effectId, aborted, "with-transition");
+  const saved = binding?.recordEffect?.(effectId, aborted, "with-transition");
+  if (run?.port !== undefined) dropWhenSaved(run.port, effectId, saved);
   binding?.marker?.({
     kind: "effect",
     slot: row.slot,
+    ...machineOf(self),
     effect: effectId,
     stage: "aborted",
     text: "its state exited while it ran: no longer followed; the Effector may still send it; outcome unknown",
@@ -420,7 +465,7 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string, ki
 
 /** A start over the bytes the Effector reads is output `refused` (ADR-0068): the Effector could not
  * verify it, and a body built from context or a pick's param can reach the bound. */
-function tooLarge(req: StartRequest): { outcome: "refused"; reason: string } | undefined {
+export function tooLarge(req: StartRequest): { outcome: "refused"; reason: string } | undefined {
   const bytes = Buffer.byteLength(JSON.stringify(req), "utf8");
   if (bytes <= MAX_START_BYTES) return undefined;
   return {
@@ -457,11 +502,13 @@ async function retrying<T>(call: () => Promise<T>, signal: AbortSignal): Promise
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms / 2 + Math.random() * (ms / 2));
-    signal.addEventListener("abort", () => {
+    const done = (): void => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", done);
       resolve();
-    });
+    };
+    const timer = setTimeout(done, ms / 2 + Math.random() * (ms / 2));
+    signal.addEventListener("abort", done);
   });
 }
 
@@ -476,9 +523,10 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * Orchestrator holds no secret.
  *
  * Every outcome is output (`HttpOutput`): `response`, `unreachable`, `refused` or `unknown`. A 4xx
- * or 5xx status is output too. jr2 sends the call at most one time, unless you mark it
- * `idempotent`. When its state exits while the call runs, jr2 stops waiting for it. The Effector
- * can still send it.
+ * or 5xx status is output too. With an `output` schema, a good answer has a typed `value`, and one
+ * that the schema refuses is `invalid`. Guard with `passed(event.output)`. jr2 sends the call at
+ * most one time, unless you mark it `idempotent`. When its state exits while the call runs, jr2
+ * stops waiting for it. The Effector can still send it.
  *
  * Each field of {@link HttpDefinition} tells what it refuses. `createMachine` also refuses an
  * Effect written directly in an `invoke`: `machine "<id>": state "<state>" invokes an Effect
@@ -528,24 +576,35 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
  */
 export function http<
+  const M extends HttpMethod,
   S extends z.ZodType | undefined = undefined,
   const U extends HttpDefinition<S>["url"] = string,
   const A extends HttpDefinition<S>["auth"] = undefined,
   const H extends HttpDefinition<S>["headers"] = undefined,
+  O extends z.ZodType | undefined = undefined,
+  B extends FileBody<S> | undefined = undefined,
+  const I extends boolean | undefined = undefined,
+  const R extends boolean | undefined = undefined,
 >(
-  def: HttpDefinition<S> & { url: U; auth?: A; headers?: H; body: FileBody<S> },
-): EffectLogic<HttpFileInput<S>, HttpOutput> & OpenOf<HttpOpenParts<U, A, H>>;
-export function http<
-  S extends z.ZodType | undefined = undefined,
-  const U extends HttpDefinition<S>["url"] = string,
-  const A extends HttpDefinition<S>["auth"] = undefined,
-  const H extends HttpDefinition<S>["headers"] = undefined,
->(
-  def: HttpDefinition<S> & { url: U; auth?: A; headers?: H },
-): EffectLogic<HttpInput<S>, HttpOutput> & OpenOf<HttpOpenParts<U, A, H>>;
+  def: HttpDefinition<S, M, O> & {
+    method: M;
+    url: U;
+    auth?: A;
+    headers?: H;
+    output?: O;
+    body?: B;
+    idempotent?: I;
+    reads?: R;
+  },
+): EffectLogic<
+  B extends object ? HttpFileInput<S> : HttpInput<S>,
+  HttpOutput<SchemaValue<O>>,
+  OpenOf<HttpOpenParts<U, A, H>> &
+    ([HttpOpenParts<U, A, H>] extends [never] ? HttpReads<{ method: M; idempotent: I; reads: R; body: B }> : unknown)
+>;
 export function http<S extends z.ZodType | undefined = undefined>(
-  def: HttpDefinition<S>,
-): EffectLogic<HttpInput<S>, HttpOutput> {
+  def: AnyHttpDefinition<S>,
+): EffectLogic<HttpInput<S>, HttpOutput<unknown>> {
   // The Orchestrator sends the start, and the Effector builds the request: the definition's parts,
   // and `request`'s from the input (ADR-0068).
   if (def.body !== undefined) return httpFileWith(sandboxEffectorPort, def);

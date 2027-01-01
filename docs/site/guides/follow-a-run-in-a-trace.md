@@ -64,6 +64,9 @@ A run is one trace, and each span comes when it ends:
 | `effect <kind>`   | An Effect, from its first intent to its end.                                                                    |
 | `workspace start` | The start of a Workspace, until its body started.                                                               |
 | `placing`         | The wait of the Sandbox for a node or for quota, under its `workspace start`.                                   |
+| `function wait`   | The wait of a Script or of a Query until its function started in a pod, under its `effect <kind>`.              |
+| `program`         | A program that a Script started, with its outcome and its exit code. It never has the arguments.                |
+| `call <kind>`     | A call of a Query, `http` or `mcp`, with its name in `uses`, its outcome and its status. It never has the url.  |
 
 [Spans](../reference/spans.md) gives each span with its attributes, its events and its status.
 
@@ -153,6 +156,22 @@ Under the Turn are its tool calls and its picks:
 
 The other spans under the root tell where the time of the run went outside the Turns. A long `gate <gate>` is a person
 who did not answer. A long `placing` is a Sandbox that waited for a node or for quota.
+
+## Read a Script or a Query
+
+The span `effect script` or `effect query` holds the whole time of a [Script](../reference/glossary.md#script) or of a
+[Query](../reference/glossary.md#query). The spans under it tell where that time went:
+
+- `function wait` is the time before the function started. A long one is a wait for a pod or for a bound of the
+  Instance. The panels of [See an Instance in Grafana](see-an-instance-in-grafana.md#find-why-a-script-or-a-query-waits)
+  tell which one.
+- `program` starts when the Script asked for the program. So it holds the wait for room too, and not only the time that
+  the program ran.
+- `call http` and `call mcp` start when the function made the call. Each one also holds its wait for room.
+
+The time that no span under the Effect has is the time of the function itself, of its file calls such as `$.read`, and
+of each program or call after the first 128. jr2 writes no arguments, no url and no output into a span. To read what a
+program wrote, use the feed: [Watch the output of an Effect](watch-a-run.md#watch-the-output-of-an-effect).
 
 ## When spans are lost
 

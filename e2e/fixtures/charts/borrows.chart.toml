@@ -1,0 +1,39 @@
+# A Chart that runs the Script and the Query of its Open body (the kind tier's `borrowed` workflow).
+
+initial = "measuring"
+
+[states.measuring.invoke]
+src = "measure"
+
+[states.measuring.invoke.input]
+text = "the Chart gave {{input.marker}}"
+
+[[states.measuring.invoke.onDone]]
+guard = "jr2.returned"
+target = "listing"
+actions = [{ type = "set", path = "measured", from = "{{event.output}}" }]
+
+[[states.measuring.invoke.onDone]]
+target = "over"
+
+[states.listing.invoke]
+src = "list"
+
+[states.listing.invoke.input]
+marker = "{{input.marker}}"
+most = 2
+
+[[states.listing.invoke.onDone]]
+guard = "jr2.returned"
+target = "over"
+actions = [{ type = "set", path = "listed", from = "{{event.output}}" }]
+
+[[states.listing.invoke.onDone]]
+target = "over"
+
+[states.over]
+type = "final"
+
+[output]
+measured = "{{context.measured}}"
+listed = "{{context.listed}}"

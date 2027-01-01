@@ -24,6 +24,13 @@
 //	                                 each port (`udp/53,tcp/443`) until it is stopped (standin.go).
 //	jr2-probe fence-stand-in-ready <ports>
 //	                                 the probe of that container: 0 when each port answers.
+//	jr2-probe function-trial <targets> <port>
+//	                                 the program of the Trial of a query pod (ADR-0089), not a probe: it dials
+//	                                 each target as `fence` does, makes each call that the filter of
+//	                                 jr2-launch must refuse, writes one line of what it got to stdout, and serves the
+//	                                 port until it is stopped (function_trial.go).
+//	jr2-probe function-trial-call <call>
+//	                                 the process of one such call, which function-trial starts.
 //
 // Exit codes: 0 ready, 1 not ready (one line on stderr says why), 2 a wrong call.
 package main
@@ -40,6 +47,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/packages/custodian/internal/guestprobe"
+	"github.com/snapwich/jr2/packages/custodian/internal/syscallfilter"
 )
 
 // timeout bounds each probe. The kubelet's exec probe has a timeout of its own (1 s by default),
@@ -47,7 +55,7 @@ import (
 const timeout = time.Second
 
 const usage = "usage: jr2-probe http <url> | unix <socket> <path> | tcp <host:port> | guest | fence <targets> | " +
-	"fence-stand-in <ports> | fence-stand-in-ready <ports>"
+	"fence-stand-in <ports> | fence-stand-in-ready <ports> | function-trial <targets> <port> | function-trial-call <call>"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))
@@ -63,6 +71,12 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if args[0] == "fence-stand-in" && len(args) == 2 {
 		return runStandIn(args[1], os.Stdout, stderr)
+	}
+	if args[0] == "function-trial" && len(args) == 3 {
+		return runFunctionTrial(args[1], args[2], os.Stdout, stderr)
+	}
+	if args[0] == childWord && len(args) == 2 {
+		return syscallfilter.RunChild(args[1], os.Stdout)
 	}
 	var err error
 	switch {

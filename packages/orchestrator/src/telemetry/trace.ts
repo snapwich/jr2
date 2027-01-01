@@ -23,6 +23,8 @@ import { CLAUDE_CODE_TOOL_NAMES } from "../turns/guest-harness.ts";
 export const MAX_ATTRIBUTE_CHARS = 256;
 /** The most events that a span keeps. The span counts the others in `droppedEvents`. */
 export const MAX_SPAN_EVENTS = 128;
+/** The most spans of programs of one Script, or of calls of one Query. The span of the Effect counts each one. */
+export const MAX_PART_SPANS = 128;
 
 /** `text`, cut to at most `max` code points. */
 export function boundText(text: string, max: number = MAX_ATTRIBUTE_CHARS): string {
@@ -128,6 +130,7 @@ export const TURN_ERROR_CAUSE = "fault";
 /** The outcomes of an Effect whose span has the status ERROR. `aborted` is not one: the Machine left
  * the Effect's state. */
 export const EFFECT_ERROR_OUTCOMES = [
+  "invalid",
   "timeout",
   "killed",
   "refused",
@@ -135,6 +138,7 @@ export const EFFECT_ERROR_OUTCOMES = [
   "diverged",
   "unreachable",
   "input-required",
+  "threw",
   "unknown",
 ] as const satisfies ReadonlyArray<(typeof EFFECT_OUTCOMES)[number]>;
 
@@ -155,7 +159,10 @@ export type SpanKind =
   | "gate"
   | "effect"
   | "workspace-start"
-  | "placing";
+  | "placing"
+  | "function-wait"
+  | "program"
+  | "call";
 
 /** The type of an attribute's value. */
 export type SpanValueType = "string" | "int" | "double" | "boolean";
@@ -264,6 +271,7 @@ const AGENT_NAME = attr(
   "string",
   "The Agent's label: its name in its Machine, `chart` for an Agent that a Chart made, or `other`.",
 );
+const EFFECT_ID = attr("jr2.effect.id", "string", "The Effect's id.");
 const WORKSPACE_NAME = attr("jr2.workspace.name", "string", "The Workspace's name.");
 
 /** The Usage attributes of a run's span and a Turn's span. */
@@ -584,11 +592,23 @@ export const SPANS: readonly SpanDef[] = [
         "The `outcome` word of the Effect's output, or `aborted` when its state exited while it ran.",
       ),
       attr("jr2.effect.id", "string", "The Effect's id: the key that a run it dispatched names as its starter."),
+      attr(
+        "jr2.script.programs",
+        "int",
+        "How many programs the Script started, in all its runs. One that the restart of the Orchestrator lost is not in it.",
+        "when the Effect is a Script",
+      ),
+      attr(
+        "jr2.query.calls",
+        "int",
+        "How many calls the Query made, in all its runs. A call that `retry()` sent again counts. After a restart of the Orchestrator, some calls that were made before it can be absent from it.",
+        "when the Effect is a Query",
+      ),
       errorType("The Effect's outcome word."),
     ],
     events: [],
     status:
-      "ERROR when the outcome is `timeout`, `killed`, `refused`, `rejected`, `diverged`, `unreachable`, `input-required` or `unknown`. An aborted Effect is not an error.",
+      "ERROR when the outcome is `invalid`, `timeout`, `killed`, `refused`, `rejected`, `diverged`, `unreachable`, `input-required`, `threw` or `unknown`. An aborted Effect is not an error.",
     from: ["effect-ended"],
   },
   {
@@ -629,6 +649,76 @@ export const SPANS: readonly SpanDef[] = [
     events: [],
     status: "Never ERROR: the span `workspace start` has the status.",
     from: ["workspace-placed"],
+  },
+  {
+    kind: "function-wait",
+    name: "function wait",
+    help: "The wait of a Script or of a Query for its pod: for a bound of the Instance, for a place in the script pod of the Workspace, for the start of a pod, and for the code. The timeout of the function does not hold it.",
+    parent: "The span `effect script` or `effect query` of the same Effect.",
+    start: "The time of the Effect's intent.",
+    end: "The first start of the function in a pod.",
+    key: "The Effect's id.",
+    attributes: [attr("jr2.effect.kind", "string", "`script` or `query`."), EFFECT_ID],
+    events: [],
+    status: "Never ERROR: the span of the Effect has the status.",
+    notes: [
+      "A function that never started has no such span. The wait for the pod of a later run of the function has none.",
+    ],
+    from: ["function-started"],
+  },
+  {
+    kind: "program",
+    name: "program",
+    help: "A program that a Script started in the Sandbox or in its Command pod.",
+    parent: "The span `effect script` of the Script.",
+    start:
+      "When the Script asked for the program. A wait for room in the Harness, for the Command pod or for room in the Effector is in the span. After a restart of the Orchestrator it is still that time.",
+    end: "When jr2 had the end of the program, or ended it.",
+    key: "The id of the run of the function and the number of the program in it.",
+    attributes: [
+      attr(
+        "jr2.program.outcome",
+        "string",
+        "How the program ended: `exited`, `timeout`, `killed`, `not-started`, `unknown`, or `aborted` when jr2 ended it with its Script.",
+      ),
+      attr("jr2.program.code", "int", "The exit code.", "when the outcome is `exited`"),
+      EFFECT_ID,
+    ],
+    events: [],
+    status: "Never ERROR: a program that fails can be what the Script reads.",
+    notes: [
+      "The span never holds the arguments of the program, its output or its variables. The feed of the run has its line.",
+      `One Script gives at most ${MAX_PART_SPANS} such spans. A later program is only in \`jr2.script.programs\` of the Effect's span.`,
+      "A file call of `$` has no span.",
+    ],
+    from: ["program-ended"],
+  },
+  {
+    kind: "call",
+    name: "call <kind>",
+    help: "A call of a Query, which the Instance Effector makes. The kind is `http` or `mcp`.",
+    parent: "The span `effect query` of the Query.",
+    start: "When the Query asked for the call. A wait for room in the Instance Effector is in the span.",
+    end: "When jr2 had the answer, or when the function ended before it.",
+    key: "The id of the run of the function, the number of the call in it, and the start of the span.",
+    attributes: [
+      attr("jr2.call.name", "string", "The name of the call in the `uses` of the Query."),
+      attr(
+        "jr2.call.outcome",
+        "string",
+        "How the call ended: `response`, `returned`, `input-required`, `refused`, `unreachable`, `unknown`, or `aborted` when the function ended before the answer.",
+      ),
+      attr("jr2.call.status", "int", "The HTTP status.", "when an `http` has the outcome `response`"),
+      EFFECT_ID,
+    ],
+    events: [],
+    status: "Never ERROR: a call that fails can be what the Query reads.",
+    notes: [
+      "The span never holds the url, the input, a header or a body.",
+      `One Query gives at most ${MAX_PART_SPANS} such spans. A later call is only in \`jr2.query.calls\` of the Effect's span.`,
+      "A call that jr2 refused before it made a request, because of its name or its input, has no span.",
+    ],
+    from: ["call-ended"],
   },
 ];
 

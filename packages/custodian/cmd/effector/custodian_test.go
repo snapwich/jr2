@@ -21,6 +21,7 @@ import (
 	"github.com/snapwich/jr2/packages/custodian/internal/guest"
 	"github.com/snapwich/jr2/packages/custodian/internal/identity"
 	"github.com/snapwich/jr2/packages/custodian/internal/spawner"
+	"github.com/snapwich/jr2/packages/custodian/internal/wire"
 )
 
 // custodianEffector is the binary run as the `effector` container of a Sandbox's Custodian.
@@ -247,9 +248,9 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, EffectorValue: commandValue},
 		spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, SecretsDir: secrets}, io.Discard)
 
-	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work"},` +
-		`"url":"https://github.com/ourorg/app.git",` +
-		`"branch":"work","argv":["sh","-c","echo \"$TOKEN\"; git rev-parse HEAD"],"env":{"TOKEN":{"secret":"token"}},` +
+	body := `{"kind":"command","command":{"clone":{"repo":{"gitDir":"app/default/.git","worktree":"app/work"},` +
+		`"url":"https://github.com/ourorg/app.git","branch":"work"},` +
+		`"argv":["sh","-c","echo \"$TOKEN\"; git rev-parse HEAD"],"secrets":{"TOKEN":{"secret":"token"}},` +
 		`"tail":4096,"value":"` + commandValue + `"},"timeoutMs":30000}`
 	orch := e.client(t, e.orchPriv)
 	status, raw, err := e.do(t, orch, "POST", "/effects/cmd-1", body)
@@ -266,7 +267,7 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 			break
 		}
 	}
-	if !strings.Contains(raw, `"outcome":"exited"`) || !strings.Contains(raw, `"code":0`) ||
+	if !strings.Contains(raw, `"outcome":"exited"`) || !strings.Contains(raw, `"ok":true,"code":0`) ||
 		!strings.Contains(raw, `[secret:token]\n`+sha) || strings.Contains(raw, commandToken) {
 		t.Fatalf("got %d %s\n%s", status, raw, e.out.String())
 	}
@@ -275,6 +276,67 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	noValue := strings.Replace(body, `,"value":"`+commandValue+`"`, "", 1)
 	if status, raw, err := e.do(t, orch, "POST", "/effects/cmd-2", noValue); err != nil || status != 400 {
 		t.Fatalf("got %d %s %v", status, raw, err)
+	}
+}
+
+// ADR-0068, ADR-0090: the built Effector of a Sandbox's Custodian serves the routes of a pinned Script on its mutual TLS:
+// a program and a file call run in the Command pod, on the clone of the pinned commit, and the end closes it.
+func TestTheEffectorOfACustodianRunsAPinnedScriptInItsCommandPod(t *testing.T) {
+	p := gittest.NewPod(t, "work")
+	sha := p.Commit("one", map[string]string{"a.txt": "a\n"})
+	e := startCustodianEffector(t, p)
+	const scriptValue = "script-value-0123456789"
+	addr := "127.0.0.1:" + e.guest
+	for _, value := range []string{guestValue, scriptValue} {
+		go guest.RunEffector(t.Context(), guest.Config{Effector: addr, EffectorKey: e.pub, EffectorValue: value},
+			spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}}, io.Discard)
+	}
+	orch := e.client(t, e.orchPriv)
+	poll := func(path, running string) string {
+		t.Helper()
+		for range 5 {
+			status, raw, err := e.do(t, orch, "GET", path, "")
+			if err != nil || status != 200 {
+				t.Fatalf("%s: %d %q %v\n%s", path, status, raw, err, e.out.String())
+			}
+			if !strings.Contains(raw, running) {
+				return raw
+			}
+		}
+		t.Fatalf("%s did not end\n%s", path, e.out.String())
+		return ""
+	}
+	open := `{"repo":{"gitDir":"app/default/.git","worktree":"app/work"},"url":"https://github.com/ourorg/app.git",` +
+		`"pin":"` + sha + `","value":"` + scriptValue + `","timeoutMs":30000}`
+	if status, raw, err := e.do(t, orch, "POST", "/scripts/s-1", open); err != nil || status != 202 {
+		t.Fatalf("got %d %s %v", status, raw, err)
+	}
+	if raw := poll("/scripts/s-1", `"opening"`); !strings.Contains(raw, `"ready"`) {
+		t.Fatalf("got %s\n%s", raw, e.out.String())
+	}
+	for path, c := range map[string][2]string{
+		"/scripts/s-1/calls/1": {`{"call":"program","argv":["git","rev-parse","HEAD"],"timeoutMs":30000,"maxOutput":100}`, sha + "\n"},
+		"/scripts/s-1/calls/2": {`{"call":"read","path":"a.txt","maxOutput":100}`, "a\n"},
+	} {
+		if status, raw, err := e.do(t, orch, "POST", path, string(wire.Head([]byte(c[0])))); err != nil || status != 202 {
+			t.Fatalf("got %d %q %v", status, raw, err)
+		}
+		if raw := poll(path, `"running"`); !strings.Contains(raw, `"settled"`) || !strings.HasSuffix(raw, "}"+c[1]) {
+			t.Fatalf("%s: got %q", path, raw)
+		}
+	}
+	if status, raw, err := e.do(t, orch, "DELETE", "/scripts/s-1", ""); err != nil || status != 200 || !strings.Contains(raw, `"ended"`) {
+		t.Fatalf("got %d %s %v", status, raw, err)
+	}
+	// The line comes through a pipe, so it can be later than the answer.
+	for range 200 {
+		if strings.Contains(e.out.String(), "action=script-ended effect=s-1") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if log := e.out.String(); !strings.Contains(log, "action=script-ended effect=s-1") || strings.Contains(log, scriptValue) {
+		t.Fatalf("log: %s", log)
 	}
 }
 

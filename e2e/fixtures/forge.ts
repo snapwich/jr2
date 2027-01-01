@@ -45,8 +45,10 @@ const review = gate({
         payload.actions[0]?.value === meta.pr ? { type: "approve", by: payload.user.id } : undefined,
     },
   },
-  reply: (o, { meta }) =>
-    o.state === "delivered" ? `${meta.pr} is approved by ${o.event.by}.` : `${meta.pr}: not taken (${o.reason}).`,
+  reply: (o, { meta }) => {
+    if (o.state === "delivered") return `${meta.pr} is approved by ${o.event.by}.`;
+    return o.state === "refused" ? `${meta.pr}: not taken (${o.reason}).` : undefined;
+  },
   // A review verdict is a fact that a look could read; this tier reads none, so the Gate waits for
   // a delivery or a person.
   look: "none",

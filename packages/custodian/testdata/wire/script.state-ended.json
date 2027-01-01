@@ -1,0 +1,5 @@
+{
+  "script": "7f0c",
+  "state": "ended",
+  "reason": "its Command pod did not connect: ErrImagePull"
+}

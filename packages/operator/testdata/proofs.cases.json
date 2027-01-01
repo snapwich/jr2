@@ -1,5 +1,5 @@
 {
-  "about": "The cases of the Proofs on a node (ADR-0089). The operator reads them and counts none that it does not know, so it owns the format (packages/operator/internal/workspace/proofs.go); packages/cli/src/converge/proofs.ts writes and reads it, and a test of each package reads this file. `keys` holds the label key of each Proof. `requirement` is a Requirement, or `work` or `docker`: a function that a Sandbox needs and that is no Requirement. In `nodes`, `annotation` is the value of the annotation `jr2.dev/proofs` as an object (`annotationText`: as text; neither: no annotation), and `proofs` the Proofs that count: one counts only when its label and the annotation agree, and the annotation has the node's own uid and kernel version. The Proof of `work` holds one of two values: `full`, and `group` where a default ACL does not work on /work. Neither is a Level, but the annotation calls each value `level`. In `needs`, `accepted` is the lower Levels of the cluster's record, `docker`, `repoSlot` and `userContainer` say what the Workspace has, and `needs` is the Proofs that a Sandbox needs, each with the values that meet it.",
+  "about": "The cases of the Proofs on a node (ADR-0089). The operator reads them and counts none that it does not know, so it owns the format (packages/operator/internal/workspace/proofs.go); packages/cli/src/converge/proofs.ts writes and reads it, and a test of each package reads this file. `keys` holds the label key of each Proof. `requirement` is a Requirement, or `work` or `docker`: a function that a Sandbox needs and that is no Requirement. `query` is the Requirement of a query pod, and its Proof has `query_pod` in the place of a RuntimeClass: neither goes with another one. In `nodes`, `annotation` is the value of the annotation `jr2.dev/proofs` as an object (`annotationText`: as text; neither: no annotation), and `proofs` the Proofs that count: one counts only when its label and the annotation agree, and the annotation has the node's own uid and kernel version. The Proof of `work` holds one of two values: `full`, and `group` where a default ACL does not work on /work. Neither is a Level, but the annotation calls each value `level`. In `needs`, `accepted` is the lower Levels of the cluster's record, `docker`, `repoSlot` and `userContainer` say what the Workspace has, and `needs` is the Proofs that a Sandbox needs, each with the values that meet it.",
   "annotation": "jr2.dev/proofs",
   "keys": [
     {
@@ -41,6 +41,11 @@
       "requirement": "docker",
       "runtimeClass": "kata-jr2",
       "key": "docker.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2"
+    },
+    {
+      "requirement": "query",
+      "runtimeClass": "query_pod",
+      "key": "query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod"
     }
   ],
   "nodes": [
@@ -212,6 +217,112 @@
           "limits": "full"
         }
       }
+    },
+    {
+      "name": "the Proof of a query pod, beside one of a RuntimeClass",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full",
+        "query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          },
+          "query_pod": {
+            "query": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {
+        "kata-jr2": {
+          "fence": "full"
+        },
+        "query_pod": {
+          "query": "full"
+        }
+      }
+    },
+    {
+      "name": "the Proof of a query pod, for a RuntimeClass",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "query.proof.jr2.dev.node-restriction.kubernetes.io/kata-jr2": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "kata-jr2": {
+            "query": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "the Proof of a query pod, for the default runtime",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "query.proof.jr2.dev.node-restriction.kubernetes.io/no_runtime_class": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "no_runtime_class": {
+            "query": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
+    },
+    {
+      "name": "another Proof, for a query pod",
+      "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+      "kernelVersion": "6.12.0-jr2",
+      "labels": {
+        "kubernetes.io/arch": "amd64",
+        "fence.proof.jr2.dev.node-restriction.kubernetes.io/query_pod": "full"
+      },
+      "annotation": {
+        "version": 1,
+        "uid": "0b5c2f6e-7d0e-4c55-9d0a-6f6f0e6a1c11",
+        "kernel": "6.12.0-jr2",
+        "proofs": {
+          "query_pod": {
+            "fence": {
+              "level": "full",
+              "at": "2026-12-26T10:15:30.123Z"
+            }
+          }
+        }
+      },
+      "proofs": {}
     },
     {
       "name": "labels with no annotation",

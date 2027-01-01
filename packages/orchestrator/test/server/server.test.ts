@@ -238,10 +238,16 @@ test("a published Machine composing a Sandbox + JR2_NAMESPACE → the data plane
     await new Promise((r) => setTimeout(r, 100));
     // The Orchestrator reads no pod, no Sandbox CR and no EndpointSlice, and writes no Repo
     // resource: its Role holds no verb on them (ADR-0001, ADR-0021, ADR-0051).
+    const own = ["workspaces", "commands", "functions"];
     assert.deepEqual(
-      [...new Set(api.calls.map((c) => c.target.split("/")[0]))].filter((t) => t !== "workspaces" && t !== "commands"),
+      [...new Set(api.calls.map((c) => c.target.split("/")[0]!))].filter((t) => !own.includes(t)),
       [],
-      "the calls are on the Workspace and Command kinds alone",
+      "the calls are on the Workspace, Command and Function kinds alone",
+    );
+    // No Workflow has a Script, so jr2 holds no ready script pod, and it does not watch the kind: the sweep lists it.
+    assert.deepEqual(
+      api.calls.filter((c) => c.target === "functions" && (c.method !== "GET" || c.query.watch === "true")),
+      [],
     );
   } finally {
     await inst.close();
@@ -629,5 +635,117 @@ test("deployed, the listener for Harnesses serves with the keys of the Workspace
   } finally {
     await inst.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+/** An Assembly whose Workspace has a Script and names a Node class. */
+async function mkScriptAssembly(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-server-script-"));
+  await writeFile(join(dir, "jr2.config.ts"), `export default { name: "ws", functions: { readyScriptPods: 2 } };\n`);
+  await mkdir(join(dir, "workflows"), { recursive: true });
+  const src = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "index.ts")).href;
+  await writeFile(
+    join(dir, "workflows", "ws.ts"),
+    `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
+      `import { jr2Setup, script, workspace } from ${JSON.stringify(src)};\n` +
+      `const verify = script(async () => 1, { output: z.number() });\n` +
+      `const body = jr2Setup({ actors: { verify } }).createMachine({\n` +
+      `  id: "body", initial: "a", on: { "workspace.lost": ".b" },\n` +
+      `  states: { a: { invoke: { src: "verify", onDone: "b", onError: "b" } }, b: { type: "final" } },\n` +
+      `});\n` +
+      `export const machine = workspace(body, {});\n`,
+  );
+  return dir;
+}
+
+test("a published Assembly with a Script: the server holds its ready script pods, the sweep of the next boot deletes the objects of ended runs, and a publish with no Script ends the pool (ADR-0001, ADR-0090)", async () => {
+  const src = await mkScriptAssembly();
+  const plain = await mkWorkspaceAssembly();
+  const { api, kube } = fakeCluster();
+  const names = () => api.calls.filter((c) => c.target === "functions" && c.method === "POST");
+  const objects = () =>
+    names()
+      .map((c) => (c.body as { metadata: { name: string } }).metadata.name)
+      .filter((name) => api.object("functions", name) !== undefined);
+  const holds = async (count: number): Promise<void> => {
+    for (let i = 0; i < 1_000 && new Set(objects()).size !== count; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(new Set(objects()).size, count);
+  };
+  const dir = await mkdtemp(join(tmpdir(), "jr2-server-inst-"));
+  const inst = await boot(dir, { JR2_NAMESPACE: "ws" }, { kube });
+  let next: Awaited<ReturnType<typeof boot>> | undefined;
+  try {
+    const hash = await publishTree(inst, dir, src);
+    await holds(2);
+    for (const name of objects()) {
+      const { spec } = api.object("functions", name)!;
+      assert.deepEqual([spec.kind, spec.selection, spec.take], ["script", { assembly: hash }, undefined]);
+    }
+    await inst.close();
+    assert.equal(objects().length, 2, "a stop deletes nothing");
+
+    // A Query of a run that is over: nobody deleted its object, because the process ended.
+    const old = "query-00000000000000000000000000000001";
+    api.seed("functions", {
+      metadata: { name: old, labels: { "jr2.dev/run": "run-gone" } },
+      spec: { kind: "query", orchestratorKey: "k", value: "v", timeoutSeconds: 60 },
+    });
+    next = await boot(dir, { JR2_NAMESPACE: "ws" }, { kube });
+    for (let i = 0; i < 1_000 && api.object("functions", old) !== undefined; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(api.object("functions", old), undefined);
+    await holds(2);
+    assert.equal(names().length, 2, "the next process uses the ready pods of the one before");
+
+    await publishTree(next, dir, plain);
+    await holds(0);
+  } finally {
+    await inst.close().catch(() => undefined);
+    await next?.close();
+    for (const d of [dir, src, plain]) await rm(d, { recursive: true, force: true });
+  }
+});
+
+test("the sweep of the next boot deletes the object of a Query that ended, also when its run is live (ADR-0001)", async () => {
+  const src = await mkdtemp(join(tmpdir(), "jr2-server-query-"));
+  await writeFile(join(src, "jr2.config.ts"), `export default { name: "ws" };\n`);
+  await mkdir(join(src, "workflows"), { recursive: true });
+  const kit = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "index.ts")).href;
+  await writeFile(
+    join(src, "workflows", "ws.ts"),
+    `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
+      `import { http, jr2Setup, query } from ${JSON.stringify(kit)};\n` +
+      `const runs = http({ method: "GET", url: "https://api.example.com/runs", idempotent: true });\n` +
+      `const count = query(async () => 1, { output: z.number(), uses: { runs } });\n` +
+      `export const machine = jr2Setup({ actors: { count } }).createMachine({\n` +
+      `  id: "ws", initial: "a",\n` +
+      `  states: { a: { invoke: { src: "count" }, after: { 500: "b" } }, b: {} },\n` +
+      `});\n`,
+  );
+  const { api, kube } = fakeCluster();
+  const until = async (what: () => boolean): Promise<void> => {
+    for (let i = 0; i < 1_000 && !what(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(what(), `${what}`);
+  };
+  const { dir, inst } = await bootPublished(src, kube);
+  let next: Awaited<ReturnType<typeof boot>> | undefined;
+  try {
+    const { runId } = await inst.host.start("ws");
+    const made = () => api.calls.find((c) => c.target === "functions" && c.method === "POST")?.body as any;
+    await until(() => made() !== undefined);
+    const { name } = made().metadata;
+    const object = structuredClone(api.object("functions", name));
+    await until(() => inst.host.status(runId)?.value === "b" && api.object("functions", name) === undefined);
+    await inst.close();
+    // As when the process ended between the row and the delete.
+    api.seed("functions", object);
+    next = await boot(dir, { JR2_NAMESPACE: "ws" }, { kube });
+    assert.equal(next.host.status(runId)?.value, "b", "the run is live");
+    assert.equal(api.object("functions", name), undefined);
+  } finally {
+    await inst.close().catch(() => undefined);
+    await next?.close();
+    for (const d of [dir, src]) await rm(d, { recursive: true, force: true });
   }
 });

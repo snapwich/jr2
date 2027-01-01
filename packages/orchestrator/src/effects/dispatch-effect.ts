@@ -50,6 +50,7 @@ import {
   DispatchOutputShape,
   EffectorForged,
   EffectorMalformed,
+  EffectorFull,
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
@@ -65,6 +66,8 @@ import {
 import { OPEN_SECRET, secret, type NamedSecret } from "./http-parts.ts";
 import { boundRun, type AnyActorSystem, type DispatchedBy } from "../turns/registration.ts";
 import { open } from "../turns/open.ts";
+import { effectWaits, machineOf } from "./effect-waits.ts";
+import { dropWhenSaved } from "./outcome-drop.ts";
 import { effectBindingShape, openEffectLogic, type OpenOf } from "./open-effect.ts";
 
 export { DISPATCHED_BY_HEADER, type DispatchedBy, type DispatchStart } from "../turns/registration.ts";
@@ -359,7 +362,7 @@ export function dispatchWith<
   portFactory: EffectorPortFactory,
   workflow: string,
   def?: DispatchDefinition<S> & { target?: T },
-): EffectLogic<DispatchInput<S>, DispatchOutput> & OpenOf<DispatchOpenParts<T>>;
+): EffectLogic<DispatchInput<S>, DispatchOutput, OpenOf<DispatchOpenParts<T>>>;
 export function dispatchWith<S extends z.ZodObject | undefined = undefined>(
   portFactory: EffectorPortFactory,
   workflow: string,
@@ -426,14 +429,17 @@ async function drive<I, O>(
   const signal = run.controller.signal;
   const now = (): string => new Date().toISOString();
   const mark = (marker: Omit<EffectMarker, "kind" | "slot" | "effect">): void =>
-    binding?.marker?.({ kind: "effect", slot, effect: id, ...marker });
+    binding?.marker?.({ kind: "effect", slot, ...machineOf(self), effect: id, ...marker });
   let settledOnce = false;
+  /** The Effector that can hold the outcome. */
+  let sentTo: EffectorPort | undefined;
   const settle = (output: DispatchOutput): void => {
     if (settledOnce || signal.aborted || self.getSnapshot().status !== "active") return;
     settledOnce = true;
     // The settled row first, saved at the write: a restart before the transition is saved delivers
     // this output, and starts nothing.
-    binding?.recordEffect?.(id, { state: "settled", kind: "dispatch", slot, output, at: now() });
+    const saved = binding?.recordEffect?.(id, { state: "settled", kind: "dispatch", slot, output, at: now() });
+    if (sentTo !== undefined) dropWhenSaved(sentTo, id, saved);
     mark({ stage: "settled", output });
     self.send({ type: "jr2.effect.settle", output } satisfies Settle);
   };
@@ -474,7 +480,11 @@ async function drive<I, O>(
     if (signal.aborted || started === runId) return;
     started = runId;
     binding?.recordEffect?.(id, intent());
-    mark({ stage: "output", text: `${named}: run ${runId}${existing ? " (the key found it: started before)" : ""}` });
+    mark({
+      stage: "output",
+      by: "jr2",
+      text: `${named}: run ${runId}${existing ? " (the key found it: started before)" : ""}\n`,
+    });
   };
   const deadline = Date.parse(at) + parts.timeoutMs;
   // A Pool's worker carries the item's id as its key, and the delivery that carried the item
@@ -586,7 +596,9 @@ async function drive<I, O>(
   }
   const port = portFactory(target);
   // The wait's stop goes through this port when its state exits (ADR-0071).
-  run.port = port;
+  run.port = sentTo = port;
+  const waits = effectWaits(binding, { self, id, slot });
+  signal.addEventListener("abort", () => waits(undefined), { once: true });
   // The party the start acts for: the first Caller of this run's chain, read once (ADR-0071).
   const onBehalfOf = onBehalfOfFor(await binding?.firstCaller?.());
   if (signal.aborted) return;
@@ -757,8 +769,10 @@ async function drive<I, O>(
       let state: EffectState;
       try {
         state = await port.start(id, req, cut);
+        waits(undefined);
         reached = true;
       } catch (err) {
+        waits(err instanceof EffectorFull && !cut.aborted ? err.message : undefined);
         if (cut.aborted) return;
         if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
         if (!(err instanceof EffectorNotSent)) {
@@ -844,6 +858,7 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
     binding?.marker?.({
       kind: "effect",
       slot: row.slot,
+      ...machineOf(self),
       effect: effectId,
       stage: "aborted",
       text: `the stop did not reach the Instance Effector (${err instanceof Error ? err.message : String(err)}); it may poll the run until its timeout`,
@@ -861,6 +876,7 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
   binding?.marker?.({
     kind: "effect",
     slot: row.slot,
+    ...machineOf(self),
     effect: effectId,
     stage: "aborted",
     text:
@@ -1053,6 +1069,6 @@ export function dispatch<
 >(
   workflow: string,
   def?: DispatchDefinition<S> & { target?: T },
-): EffectLogic<DispatchInput<S>, DispatchOutput> & OpenOf<DispatchOpenParts<T>> {
+): EffectLogic<DispatchInput<S>, DispatchOutput, OpenOf<DispatchOpenParts<T>>> {
   return dispatchWith(effectorClientOf, workflow, def);
 }

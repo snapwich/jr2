@@ -9,6 +9,9 @@ import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { arg } from "../../src/effects/effect.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { script } from "../../src/effects/script-effect.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
 import { answer, fromPick, paramsOf } from "../../src/turns/pick.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
@@ -139,6 +142,29 @@ test("a fromPick param that is no key of the Effect's input is refused: it reach
       return true;
     },
   );
+});
+
+test("a Script and a Query with no `input` schema take no param of a pick, and one whose schema has no named keys takes each (ADR-0090)", () => {
+  const output = z.string();
+  const uses = { runs: http({ method: "GET", url: "https://example.com", idempotent: true }) };
+  const of = (slot: unknown) =>
+    jr2Setup({ events: [send, finish], actors: { coder: coder(), slot: slot as typeof audit } }).createMachine({
+      on: { "agent.fault": {} },
+      id: "wf",
+      initial: "w",
+      states: {
+        w: {
+          invoke: { src: "coder", input: { prompt: "p", endpoint: EP } },
+          initial: "rest",
+          states: { rest: {}, sending: { invoke: { src: "slot", input: fromPick(send) as never, onDone: "rest" } } },
+          on: { send_email: ".sending", finish: "done" },
+        },
+        done: { type: "final" },
+      },
+    });
+  assert.throws(() => of(script(async () => "", { output })), /"to", "subject" is no key of the Effect's input/);
+  assert.throws(() => of(query(async () => "", { output, uses })), /is no key of the Effect's input \(none\)/);
+  assert.doesNotThrow(() => of(query(async () => "", { output, uses, input: z.record(z.string(), z.string()) })));
 });
 
 /** `send_email` enters `sending`, which invokes every one of `invokes` (the state's work, and a

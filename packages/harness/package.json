@@ -6,7 +6,10 @@
   "type": "module",
   "exports": {
     "./exec": "./src/guest/exec.ts",
+    "./exec-calls": "./src/guest/exec-calls.ts",
+    "./cut-step": "./src/repo/cut-step.ts",
     "./app": "./src/server/app.ts",
+    "./custodian-wire": "./src/server/custodian-wire.ts",
     "./children": "./src/guest/children.ts",
     "./test-children": "./test/support/children.ts"
   },

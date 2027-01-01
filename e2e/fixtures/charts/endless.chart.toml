@@ -1,5 +1,6 @@
 # Two states that time out into each other, each a Turn of the coder: the run goes until the
-# Open body's Turns ceiling stops it.
+# Open body's Turns ceiling stops it. The door refuses a Chart with no way to a final state, and it
+# reads no guard: `underLimit` is always true here, because nothing writes `context.round`.
 
 initial = "draft"
 
@@ -18,5 +19,12 @@ src = "coder"
 [states.review.invoke.input]
 prompt = "Review {{input.task}}"
 
-[states.review.after]
-50 = "draft"
+[[states.review.after.50]]
+guard = "underLimit"
+target = "draft"
+
+[[states.review.after.50]]
+target = "over"
+
+[states.over]
+type = "final"

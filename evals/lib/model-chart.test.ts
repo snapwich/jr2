@@ -1,9 +1,10 @@
-// The chart-refusal reading (ADR-0066, ADR-0070), pinned without a cluster or a model.
+// The readings of the two Chart claims (ADR-0066, ADR-0070), pinned without a cluster or a model.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { NOT_KNOWN, readChartRefusal, STALE } from "./model-chart.ts";
+import { NO_ORDER } from "../../e2e/lib/fake-mcp.ts";
+import { NOT_KNOWN, readChartBorrow, readChartRefusal, STALE } from "./model-chart.ts";
 import { answersIn, ofRun, type Answered } from "./model-said.ts";
 
 const door = (answer: string): Answered => ({ call: "run_chart", input: "{}", answer });
@@ -133,4 +134,85 @@ test("the two answers it reads by their start are the Harness's words (menu.ts)"
   );
   // Both branches of the answer start with it.
   assert.equal(unknown.split("`${unknown}: ").length - 1, 2);
+});
+
+// --- chart-borrow (ADR-0070, ADR-0090). The claim's own workflow gives these records in model-chart-borrow.test.ts.
+
+const SAYS = "paid, receipt r-3fa9c1d2";
+const end = (verdict: string, answer: unknown) => ({ outcome: "done", output: { verdict, answer } });
+const gave = { outcome: "returned", value: { paid: true, says: SAYS } };
+const threw = { outcome: "threw", message: `calls.record: the tool gave an error: ${NO_ORDER} "ord-1-x".` };
+const borrow = (known: object | undefined, absent: object | undefined, ...outcomes: string[]) =>
+  readChartBorrow(
+    {
+      context: { charts: 1, ends: { known, absent } as never },
+      functions: outcomes.map((outcome, n) => ({ slot: "payment", child: n === 0 ? "known" : "absent", outcome })),
+    },
+    SAYS,
+  );
+
+test("chart-borrow: both ends, each with what the Query said, in an object or in a text", () => {
+  assert.equal(borrow(end("found", gave), end("not found", threw), "returned", "threw").measured, true);
+  const text = (output: object) => `The lookup said: ${JSON.stringify(output)}`;
+  assert.equal(borrow(end("found", text(gave)), end("not found", text(threw)), "returned", "threw").measured, true);
+});
+
+test("chart-borrow: one end for both orders, an answer that the Query did not give, or no second end is a miss", () => {
+  for (const [known, absent] of [
+    [end("found", gave), end("found", threw)],
+    [end("not found", gave), end("not found", threw)],
+    [end("found", "paid"), end("not found", threw)],
+    [end("found", gave), end("not found", "nothing")],
+    [end("found", undefined), end("not found", threw)],
+    [end("found", gave), { outcome: "refused", report: ["context.answer is not there"] }],
+    [{ outcome: "ceiling", ceiling: "transitions" }, undefined],
+    [undefined, undefined],
+  ]) {
+    const r = borrow(known, absent, "returned", "threw");
+    assert.deepEqual([r.measured, r.void], [false, undefined], r.note);
+  }
+});
+
+test("chart-borrow: a Query that jr2 lost, that had no answer in its time, or that a defect ended voids the trial; a wrong input does not", () => {
+  for (const lost of ["unknown", "timeout", "error"]) {
+    const r = borrow(end("not found", { outcome: lost }), end("not found", threw), lost, "threw");
+    assert.equal(r.measured, false);
+    assert.equal(r.void, `void: the Query payment ended ${lost}`);
+  }
+  const wrong = { outcome: "invalid", message: "the input schema refused it" };
+  assert.equal(borrow(end("not found", wrong), end("not found", wrong), "invalid", "invalid").void, undefined);
+});
+
+test("chart-borrow: the order system failed for the known order: void when the Chart ended as it must, else a miss", () => {
+  const down = {
+    outcome: "threw",
+    message: "calls.record: the handshake failed: connection refused; nothing was sent",
+  };
+  const text = `The lookup said: ${JSON.stringify(down)}`;
+  for (const answer of [down, text])
+    assert.match(
+      borrow(end("not found", answer), end("not found", threw), "threw", "threw").void ?? "",
+      /^void: the Query threw/,
+    );
+  // A wrong order from the Chart, a Chart that says "found" for a Query that threw, and one that drops the answer.
+  for (const known of [end("not found", threw), end("found", down), end("not found", "nothing")]) {
+    const r = borrow(known, end("not found", threw), "threw", "threw");
+    assert.deepEqual([r.measured, r.void], [false, undefined], r.note);
+  }
+  // With the known order measured, a failure for the absent one changes nothing: the Query threw, as it must.
+  assert.equal(borrow(end("found", gave), end("not found", down), "returned", "threw").measured, true);
+});
+
+test("chart-borrow: a body at its wall clock is void only when no Query of it ended", () => {
+  const wall = { outcome: "ceiling", ceiling: "wallClock" };
+  for (const r of [borrow(wall, undefined, "aborted"), borrow(end("found", gave), wall, "returned", "aborted")])
+    assert.match(r.void ?? "", /^void: no Query ended before the wall clock/, r.note);
+  // A Chart that waits after the Query ended; one that runs the Query again and again; one that started no Query; another ceiling.
+  for (const r of [
+    borrow(end("found", gave), wall, "returned", "threw"),
+    borrow(end("found", gave), wall, "returned", "threw", "threw", "aborted"),
+    borrow(wall, undefined),
+    borrow({ outcome: "ceiling", ceiling: "transitions" }, undefined, "aborted"),
+  ])
+    assert.deepEqual([r.measured, r.void], [false, undefined], r.note);
 });

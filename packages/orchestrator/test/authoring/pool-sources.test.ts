@@ -3,7 +3,7 @@
 // read Source's merged read, its latch and the store's key check, a restore with live runs and held
 // items, the key of each run and the load refusals.
 
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { fromPromise } from "xstate";
@@ -13,12 +13,30 @@ import { gitlab } from "../../src/hook-kinds/gitlab.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { hookDoor } from "../../src/server/hooks.ts";
 import { secret } from "../../src/effects/http-parts.ts";
-import { carry, isStandingPool, pool, reread, skip, source, type PoolNextInput } from "../../src/authoring/pool.ts";
+import { http, httpWith } from "../../src/effects/http-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { script } from "../../src/effects/script-effect.ts";
+import { createEffectorClient, type HttpOutput } from "../../src/effects/effector-wire.ts";
+import {
+  carry,
+  isStandingPool,
+  pool,
+  reread,
+  skip,
+  source,
+  type PoolNextInput,
+  type ReadSourceSpec,
+} from "../../src/authoring/pool.ts";
+import { fail } from "../../src/turns/fail.ts";
+import type { Tap } from "../../src/turns/tap.ts";
 import { observe, RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";
 import type { SourceVerdictLine } from "../../src/turns/registration.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
+import { partsOf } from "../../src/authoring/parts.ts";
+import { FakeEffector } from "../_effector.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";
+import { telemetry } from "../_telemetry.ts";
 
 // --- The callees: a door, a Gate that ends the run, an output -----------------------------------------
 
@@ -93,8 +111,8 @@ after(async () => {
   for (const host of hosts) for (const s of host.list()) await host.stop(s.runId);
 });
 
-function hostWith(store: SnapshotStore, defs: WorkflowDef[]): RunHost {
-  const host = new RunHost({ store });
+function hostWith(store: SnapshotStore, defs: WorkflowDef[], tap?: Tap): RunHost {
+  const host = new RunHost({ store, ...(tap ? { tap } : {}) });
   hosts.push(host);
   for (const d of defs) host.register(d);
   return host;
@@ -307,7 +325,8 @@ test("read: one read claims every free slot, a reread during a read reads once m
   const store = await mkStore();
   let release!: () => void;
   const api = { issues: [] as number[], reads: 0, gate: undefined as Promise<void> | undefined };
-  const host = hostWith(store, [def("issues", issuesPool(api, 2)), def("ticket", ticket)]);
+  const seen = telemetry();
+  const host = hostWith(store, [def("issues", issuesPool(api, 2)), def("ticket", ticket)], seen.tap);
   const { runId: pool } = await host.start("issues");
   await until(() => api.reads === 1 && host.status(pool)?.value === "parked", "the first read, empty");
 
@@ -337,6 +356,13 @@ test("read: one read claims every free slot, a reread during a read reads once m
       .sort(),
     ["issue-11", "issue-12", "issue-13"],
   );
+  // Of the five reads: the first, the two of the note and of the latch, the one of the settle, and the last note (ADR-0087).
+  assert.deepEqual(seen.series("jr2_reads_ended"), {
+    "workflow=issues,kind=source,cause=start,outcome=passed": 1,
+    "workflow=issues,kind=source,cause=relook,outcome=passed": 3,
+    "workflow=issues,kind=source,cause=settled,outcome=passed": 1,
+  });
+  assert.deepEqual(seen.series("jr2_pools_ended"), {}, "a standing Pool did not end");
 });
 
 test("read: an item whose start the callee's door refuses settles once and is not claimed again by the read its settle starts", async () => {
@@ -427,7 +453,301 @@ test("a Pool of child Machines reads too: a read Source drains, and a Hook's rer
   await until(() => (host.status(p)?.context as Ctx).active.length === 2, "the reread claims p-2");
 });
 
-// --- 3. The feed and the refusals -----------------------------------------------------------------------
+// --- 3. A read that failed (ADR-0017): it says nothing of the set --------------------------------------
+
+/** A child worker that ends at once: `done`, or `failed` for the item 13. */
+const oneItem = jr2Setup({
+  types: {} as { context: { n: number }; input: { n: number } },
+  actors: { fail: fail() },
+}).createMachine({
+  id: "one",
+  context: ({ input }) => ({ n: input.n }),
+  initial: "go",
+  states: {
+    go: { after: { 1: [{ guard: ({ context }) => context.n === 13, target: "failing" }, { target: "end" }] } },
+    failing: { invoke: { src: "fail", input: { reason: "bad luck" } } },
+    end: { type: "final" },
+  },
+  output: ({ context }) => context.n,
+});
+
+type Num = { n: number };
+type Read = ReadSourceSpec<Num>["read"];
+
+/** Run a Pool of children over `read` to its end. */
+async function endOf(
+  read: Read,
+  opts: { failures?: "report"; items?: (out: never) => Num[]; fake?: FakeEffector; tap?: Tap } = {},
+) {
+  const machine = pool(oneItem, {
+    id: "reader",
+    source: source<Num>({ read, ...(opts.items ? { items: opts.items as never } : {}) }),
+    itemId: (i: Num) => `n-${i.n}`,
+    cap: 2,
+    ...(opts.failures ? { failures: opts.failures } : {}),
+  });
+  const store = await mkStore();
+  const effector = () => ({ placement: "instance" as const, service: "svc:8082" });
+  const host = new RunHost({ store, effector, ...(opts.tap ? { tap: opts.tap } : {}) });
+  hosts.push(host);
+  host.register(def("reader", machine));
+  const { runId } = await host.start("reader");
+  await until(() => host.status(runId) === undefined, "the read Pool ends");
+  return (await host.read(runId))!;
+}
+
+/** A promise read that gives each answer in turn: a list, or a throw of the text. */
+const reads = (...answers: Array<number[] | string>) =>
+  fromPromise(async () => {
+    const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
+    if (typeof answer === "string") throw new Error(answer);
+    return answer.map((n) => ({ n }));
+  });
+
+test("read: a Pool whose read rejects ends `unread`, never drained, and fails the run in either mode with no item failed", async () => {
+  for (const failures of [undefined, "report"] as const) {
+    const final = await endOf(reads("the tracker is down"), failures ? { failures } : {});
+    assert.equal(final.status, "failed", String(failures));
+    assert.equal(final.fault, undefined, "a Failure is not a fault");
+    assert.deepEqual(final.output, {
+      reason: "the last read of the Source failed: the tracker is down",
+      detail: { status: "unread", items: {}, failures: {} },
+    });
+  }
+});
+
+test("read: the LAST read decides: a failed read after the workers settle is `unread`, with their outputs and their Failures", async () => {
+  for (const failures of [undefined, "report"] as const) {
+    const seen = telemetry();
+    const final = await endOf(reads([1, 13], "the tracker is down"), {
+      tap: seen.tap,
+      ...(failures ? { failures } : {}),
+    });
+    const counts = seen.series("jr2_reads_ended");
+    assert.equal(counts["workflow=reader,kind=source,cause=start,outcome=passed"], 1);
+    assert.ok(counts["workflow=reader,kind=source,cause=settled,outcome=failed"]! >= 1, JSON.stringify(counts));
+    assert.deepEqual(seen.series("jr2_pools_ended"), { "workflow=reader,status=unread": 1 });
+    assert.equal(final.status, "failed");
+    assert.deepEqual(final.output, {
+      reason: "the last read of the Source failed: the tracker is down",
+      detail: { status: "unread", items: { "n-1": 1 }, failures: { "n-13": { reason: "bad luck" } } },
+    });
+  }
+});
+
+test("read: a failed read while a worker is live does not end the Pool, and the read after that worker settles clears it", async () => {
+  let n = 0;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const slow = jr2Setup({
+    types: {} as { context: Num; input: Num },
+    actors: { hold: fromPromise(async ({ input }: { input: number }) => (input === 2 ? released : undefined)) },
+  }).createMachine({
+    id: "slow",
+    context: ({ input }) => input,
+    initial: "go",
+    states: {
+      go: { invoke: { src: "hold", input: ({ context }) => context.n, onDone: "end" } },
+      end: { type: "final" },
+    },
+    output: ({ context }) => context.n,
+  });
+  const machine = pool(slow, {
+    id: "reader",
+    source: source<Num>({
+      read: fromPromise(async () => {
+        n++;
+        if (n === 2) throw new Error("one bad read");
+        return [{ n: 1 }, { n: 2 }];
+      }),
+    }),
+    itemId: (i: Num) => `n-${i.n}`,
+    cap: 2,
+  });
+  const host = hostWith(await mkStore(), [def("reader", machine)]);
+  const { runId } = await host.start("reader");
+  await until(() => n === 2 && host.status(runId)?.value === "parked", "the failed read parks beside the live worker");
+  release();
+  await until(() => host.status(runId) === undefined, "the Pool drains");
+  const final = (await host.read(runId))!;
+  assert.equal(final.status, "done");
+  assert.equal((final.context as { status: string }).status, "drained");
+});
+
+test("read: an answer with no list of items is a failed read too: `items` throws, or gives no array", async () => {
+  const text = async (items: () => Num[]) =>
+    ((await endOf(reads([1]), { items })).output as { reason: string; detail: { status: string } }) ?? {};
+  const threw = await text(() => {
+    throw new Error("no field `issues`");
+  });
+  assert.equal(threw.reason, "the last read of the Source failed: its items threw: no field `issues`");
+  assert.equal(threw.detail.status, "unread");
+  const none = await text(() => "x" as never);
+  assert.equal(none.reason, "the last read of the Source failed: its items are not an array");
+});
+
+test("read: an http read failed when it got no status of 200 to 299, and `items` does not see that output", async () => {
+  const answer = (status: number, body: string): HttpOutput => ({
+    outcome: "response",
+    status,
+    headers: {},
+    contentType: "application/json",
+    size: body.length,
+    body,
+  });
+  const run = async (output: HttpOutput) => {
+    const fake = new FakeEffector();
+    const read = httpWith(() => createEffectorClient({ transport: fake.transport }), {
+      method: "GET",
+      url: "https://tracker.example.com/issues",
+      idempotent: true,
+    });
+    let seen = 0;
+    const ending = endOf(read as unknown as Read, {
+      failures: "report",
+      items: () => {
+        seen++;
+        return [];
+      },
+    });
+    await waitFor(() => fake.starts.length === 1);
+    fake.settle(output);
+    return { final: await ending, seen };
+  };
+
+  const good = await run(answer(200, "[]"));
+  assert.equal(good.final.status, "done");
+  assert.equal((good.final.context as { status: string }).status, "drained");
+  assert.equal(good.seen, 1);
+
+  for (const [output, why] of [
+    [answer(503, "busy"), "status 503: busy"],
+    [answer(304, ""), "status 304"],
+    [{ outcome: "unreachable", reason: "no route to the host" }, "no route to the host"],
+    [{ outcome: "refused", reason: "the host is not on the list" }, "the host is not on the list"],
+  ] as Array<[HttpOutput, string]>) {
+    const { final, seen } = await run(output);
+    assert.equal(final.status, "failed", why);
+    assert.deepEqual(final.output, {
+      reason: `the last read of the Source failed: ${why}`,
+      detail: { status: "unread", items: {}, failures: {} },
+    });
+    assert.equal(seen, 0, "`items` reads only the answer of a read that did not fail");
+  }
+});
+
+test("read: with no `items`, the items are the `value` of an Effect with an `output` schema", async () => {
+  const fake = new FakeEffector();
+  const read = httpWith(() => createEffectorClient({ transport: fake.transport }), {
+    method: "GET",
+    url: "https://tracker.example.com/issues",
+    idempotent: true,
+    output: z.array(z.object({ n: z.number() })),
+  });
+  const ending = endOf(read as unknown as Read);
+  // The Pool reads again when its worker settles.
+  for (const reads of [1, 2]) {
+    await waitFor(() => fake.starts.length === reads);
+    const body = '[{"n":1}]';
+    const response = { outcome: "response", status: 200, headers: {}, contentType: "application/json" };
+    fake.settle({ ...response, size: body.length, body });
+  }
+  const final = await ending;
+  assert.equal(final.status, "done", JSON.stringify(final.output));
+  assert.deepEqual((final.context as { items: object }).items, { "n-1": 1 });
+});
+
+test("read: a Source takes a Query, and while the Orchestrator can run none each read of it is a failed read", async () => {
+  const uses = {
+    issues: http({ method: "GET", url: "https://tracker.example.com/issues", idempotent: true }),
+  };
+  const Items = z.array(z.object({ n: z.number() }));
+  let seen = 0;
+  const read = query(async () => [{ n: 1 }], { output: Items, uses });
+  const final = await endOf(read as unknown as Read, { items: () => (seen++, []) });
+  assert.equal(final.status, "failed");
+  assert.match(
+    (final.output as { reason: string }).reason,
+    /^the last read of the Source failed: query "read": this Orchestrator has no cluster/,
+  );
+  assert.equal(seen, 0);
+
+  const verify = script(async () => [{ n: 1 }], { output: Items, idempotent: true });
+  assert.throws(
+    () => pool(oneItem, { id: "p", source: source<Num>({ read: verify as unknown as Read }), itemId: () => "n" }),
+    /its source's read is a Script, .* a Script needs a Workspace/,
+  );
+});
+
+test("read: an answer of a promise read is the author's data, also with a field `outcome`", async () => {
+  const read = fromPromise(async () => ({ outcome: "refused", list: [{ n: 1 }] }));
+  const final = await endOf(read as unknown as Read, { items: ((out: { list: Num[] }) => out.list) as never });
+  assert.equal(final.status, "done");
+  assert.deepEqual((final.context as { items: object }).items, { "n-1": 1 });
+});
+
+test("read: a standing Pool with no pollEvery reads again 10 minutes after a failed read, and not after a good one", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const turns = async (pred: () => boolean, what: string) => {
+    for (let i = 0; i < 5_000; i++) {
+      if (pred()) return;
+      await new Promise((r) => setImmediate(r));
+    }
+    throw new Error(`never: ${what}`);
+  };
+  let n = 0;
+  const machine = pool(dispatch("ticket", { input: z.object({ number: z.number() }), wait: true }), {
+    id: "issues",
+    standing: true,
+    source: source<{ number: number }>({
+      read: fromPromise(async () => {
+        n++;
+        if (n === 1) throw new Error("the tracker is down");
+        return [];
+      }),
+      hooks: { gitlab: { "note.MergeRequest": () => reread() } },
+    }),
+    itemId: (i: { number: number }) => `issue-${i.number}`,
+    cap: 1,
+  });
+  const seen = telemetry();
+  const host = hostWith(await mkStore(), [def("ticket", ticket), def("issues", machine)], seen.tap);
+  try {
+    const { runId } = await host.start("issues");
+    const parked = () => host.status(runId)?.value === "parked";
+    await turns(() => n === 1 && parked(), "the failed read parks");
+    mock.timers.tick(599_000);
+    assert.equal(n, 1);
+    mock.timers.tick(1_000);
+    await turns(() => n === 2 && parked(), "the Pool reads again");
+    mock.timers.tick(1_200_000);
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(n, 2, "the set is read: the Pool waits for a delivery");
+    assert.deepEqual(seen.series("jr2_reads_ended"), {
+      "workflow=issues,kind=source,cause=start,outcome=failed": 1,
+      "workflow=issues,kind=source,cause=timer,outcome=passed": 1,
+    });
+    await host.stop(runId);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the walk lists the `unread` state of a Pool that reads, in either mode, and none of a standing Pool or a pull Source", () => {
+  const failing = (machine: unknown) =>
+    partsOf([machine as never])
+      .failures.map((f) => f.state)
+      .filter((s) => !s.startsWith("one."));
+  const spec = { id: "run", itemId: (i: Num) => `n-${i.n}` };
+  const read = source<Num>({ read: reads([]) });
+  const next = source<Num>({ next: fromPromise(async () => null) });
+  assert.deepEqual(failing(pool(oneItem, { ...spec, source: read })).sort(), ["run.failing", "run.unread"]);
+  assert.deepEqual(failing(pool(oneItem, { ...spec, source: read, failures: "report" })), ["run.unread"]);
+  assert.deepEqual(failing(pool(oneItem, { ...spec, source: next, failures: "report" })), []);
+  assert.deepEqual(failing(issuesPool({ issues: [], reads: 0 })), []);
+});
+
+// --- 4. The feed and the refusals -----------------------------------------------------------------------
 
 test("a Pool of runs marks each start and each end on its feed, and a refused start is one item's end", async () => {
   const store = await mkStore();

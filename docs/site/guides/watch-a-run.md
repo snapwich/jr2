@@ -99,24 +99,25 @@ started by: token/instance on behalf of kubernetes-admin
 
 The status is a [`RunStatus`](../reference/http-api.md#type-runstatus), with the open Gates of the run:
 
-| Field              | What it holds                                                                                                                                                                                                                                                                                        |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`           | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `lost` or `drifted` when jr2 did not continue it.                                                                                                                                                          |
-| `value`            | The state of the root Machine.                                                                                                                                                                                                                                                                       |
-| `context`          | The context of the root Machine.                                                                                                                                                                                                                                                                     |
-| `children`         | The Machines that the run invokes now, such as its Workspaces, each with its state.                                                                                                                                                                                                                  |
-| `waiting`          | Each Workspace that waits for capacity: what it waits for, since when, and the words of the scheduler or the quota, or of the operator while no node has the Proofs. With `on: "replacement"`, the Workspace waits for a Sandbox that the operator [makes again](../concepts/workspaces.md#placing). |
-| `held`             | Each [outstanding](../reference/glossary.md#outstanding) pick of an Agent: the Agent, the pick, and since when.                                                                                                                                                                                      |
-| `fault`            | The error, when the status is `error`.                                                                                                                                                                                                                                                               |
-| `output`           | The output of the Machine, when the run ended. For `failed`, the Failure: `{ reason, detail? }`.                                                                                                                                                                                                     |
-| `reason`           | Why jr2 set the status, when the Machine did not set it, such as `drifted`.                                                                                                                                                                                                                          |
-| `assembly`         | The hash of the Assembly that the run started under, and holds.                                                                                                                                                                                                                                      |
-| `gates`            | Each open Gate. [Answer a Gate](answer-a-gate.md) explains its fields.                                                                                                                                                                                                                               |
-| `worktrees`        | Each [Worktree](../reference/glossary.md#worktree) that the run cut: its `slot`, its `path`, and its `branch`, which is `null` when the Worktree is detached.                                                                                                                                        |
-| `incidents`        | Each [Incident](../reference/glossary.md#incident) of the run, in the order that jr2 recorded them: its `kind`, when it happened (`at`), its Workspace and Agent when jr2 knows them, and the facts of its kind. jr2 keeps the last 50 that it recorded.                                             |
-| `incidentsDropped` | How many Incidents of each kind jr2 did not keep, when the run had more than 50.                                                                                                                                                                                                                     |
-| `workspaces`       | The figures of each Sandbox of the run: its peak memory against the limit of its `sandbox` container, and the refusals of its `proxy`. `final` when jr2 read them before it deleted the Sandbox.                                                                                                     |
-| `usage`            | The [Usage](../reference/glossary.md#usage) of the run: the tokens and the cost of its model calls, `complete`, and `by`, the Usage of each Agent on each model. [Read what a run cost](#read-what-a-run-cost) tells its fields.                                                                     |
+| Field              | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`           | `active` while the run continues. `done`, `failed`, `error` or `cancelled` when it ended. `lost` or `drifted` when jr2 did not continue it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `value`            | The state of the root Machine.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `context`          | The context of the root Machine.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `children`         | The Machines that the run invokes now, such as its Workspaces, each with its state.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `waiting`          | Each Workspace that waits for capacity: what it waits for, since when, and the words of the scheduler or the quota, or of the operator while no node has the Proofs. With `on: "function"`, a [Script](../reference/glossary.md#script) or a [Query](../reference/glossary.md#query) waits for its pod or for a bound, or one of its programs, files, calls or answers waits: `slot` names it. With `on: "effect"`, each other Effect waits before it runs: `slot` names it, and `message` says for what. With `on: "replacement"`, the Workspace waits for a Sandbox that the operator [makes again](../concepts/workspaces.md#placing). |
+| `held`             | Each [outstanding](../reference/glossary.md#outstanding) pick of an Agent: the Agent, the pick, and since when.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `fault`            | The error, when the status is `error`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `output`           | The output of the Machine, when the run ended. For `failed`, the Failure: `{ reason, detail? }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `reason`           | Why jr2 set the status, when the Machine did not set it, such as `drifted`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `assembly`         | The hash of the Assembly that the run started under, and holds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `gates`            | Each open Gate. [Answer a Gate](answer-a-gate.md) explains its fields.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `worktrees`        | Each [Worktree](../reference/glossary.md#worktree) that the run cut: its `slot`, its `path`, and its `branch`, which is `null` when the Worktree is detached.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `functions`        | Each Script and each Query that runs, and the newest 50 that ended, the oldest first: its `kind`, its `slot`, its `outcome`, and its `runs`, how many times jr2 ran it. For a Script, `programs` holds the newest 20 programs of its newest run, each with how it ended.                                                                                                                                                                                                                                                                                                                                                                  |
+| `incidents`        | Each [Incident](../reference/glossary.md#incident) of the run, in the order that jr2 recorded them: its `kind`, when it happened (`at`), its Workspace and Agent when jr2 knows them, and the facts of its kind. jr2 keeps the last 50 that it recorded.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `incidentsDropped` | How many Incidents of each kind jr2 did not keep, when the run had more than 50.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `workspaces`       | The figures of each Sandbox of the run: its peak memory against the limit of its `sandbox` container, and the refusals of its `proxy`. `final` when jr2 read them before it deleted the Sandbox.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `usage`            | The [Usage](../reference/glossary.md#usage) of the run: the tokens and the cost of its model calls, `complete`, and `by`, the Usage of each Agent on each model. [Read what a run cost](#read-what-a-run-cost) tells its fields.                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 `jr2 status` also prints on stderr who started the run, from `startedBy`: `started by: <via>/<name>`, then the name that
 jr2 shows and `on behalf of <party>` when the [Caller](../reference/glossary.md#caller) gave them. For a run that a
@@ -128,7 +129,28 @@ For a run that cut a Worktree, `jr2 status` also prints one line on stderr for e
 `worktree: <path> (<slot>), branch <branch>`, or `worktree: <path> (<slot>), detached`. jr2 reads each line from the
 record of the cut, so these lines do not change when an Agent changes the branch in the Worktree.
 
-For a run with Incidents or figures, `jr2 status` also prints these lines on stderr, after the lines of the cuts:
+For a wait and for each Script and Query, `jr2 status` also prints a line on stderr. The first lines are the waits, and
+then the lines of the Scripts and the Queries follow, the newest last:
+
+| Line                                                            | What it tells                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waiting: <slot>[ in <child>]: <message> (since <time>)`        | An Effect waits: for its pod, for a bound, or for room in the Harness or in the Effector. `<child>` is the Machine that invokes it, when that is not the root of the run. `<message>` is the words of the scheduler, or the bound of the config that holds it, such as `16 query pods of the Instance exist, and its bound is 16 (functions.maxQueryPods)`. A pod whose node has no [Proof](../reference/glossary.md#proof) now waits too, until `jr2 cluster prove` writes the Proof again. A Script with `pin: true` also waits while 8 pinned Scripts of its Workspace have a pod, and one with no `pin` while 4 such Scripts of its Workspace run. No key of the config changes these two bounds. These waits do not count in the timeout. When the function runs, one of its programs, files, calls or answers can wait, for example `the Harness has no room: …` or `an answer waits for its place in …`. This wait counts in the timeout. Each other Effect waits in the same way before it runs, for room in the Harness or in the Effector, or for its Command pod. For a Workspace, the line starts with `waiting: Workspace`. |
+| `script: <slot>[ in <child>] <outcome>, <n> runs[: <programs>]` | One Script. `<outcome>` is `running` while its state holds it. When it ended, it is the outcome of its output, `aborted` when its state exited, or `error` for a defect. `<programs>` gives each program and how it ended, such as `git exit 0, npm exit 1, sleep timeout`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `query: <slot>[ in <child>] <outcome>, <n> runs`                | One Query, with the same outcomes. The slot is `look` for the read of a Gate's look, with the Gate as `<child>`, and `read` for the read of a Source, with the Pool as `<child>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+`<n>` above 1 tells that jr2 lost a pod and ran the function again. `0 runs` tells that it has no pod yet. The CLI
+prints each one that runs, the last 20 that ended, and the last 20 programs of each Script. It counts the older ones:
+`functions: <n> older Scripts and Queries; the result lists them all`. For one, the line says `1 older Script or Query`.
+When the JSON does not have them all, the line ends with `the result lists the newest ones`. The JSON has each one that
+runs and the newest 50 that ended, and `functionsDropped` counts the older ones. Of the reads of one look, jr2 keeps the
+newest 20. The JSON keeps the programs of the newest 20 Scripts that ended and of each one that runs, 20 for each. The
+name of a program comes from your Workflow, and its arguments and its output are not in the status.
+
+The lines that a function writes with `$.log` or `console.log` go to the feed of the run
+([`GET /runs/:runId/events`](../reference/http-api.md#get-runs-runid-events)), and not to the status. A line of a Query
+can hold what a token read, so do not write a value that a reader of the run must not see.
+
+For a run with Incidents or figures, `jr2 status` also prints these lines on stderr, after these lines:
 
 ```text
 incident: memory-kill in ws-f9350930-x-6-58b9e88098ff (coder): peak 1.8Gi of 2Gi; top node:MainThread 1.8Gi, bash 0Mi, bash 0Mi, bash 0Mi, timeout 0Mi
@@ -252,6 +274,51 @@ stdout, and the other activity of the run on stderr, one line for each item of a
 A line about the root Workspace of the run has no `<child>`. `jr2 run` prints the same lines, with two spaces before
 each line. It prints each change of status as `→ <status> <state>`.
 
+### Print what the Effects write
+
+`--output` also prints what the [Effects](../reference/glossary.md#effect) of the run write, while they run. Give it to
+`jr2 watch` or to `jr2 run`. For a run with a Workspace that runs a `command` with the slot `tests`:
+
+```sh
+jr2 watch <run id> --output
+```
+
+<!-- output: not run -->
+
+```text
+→ context <context> / namespace <namespace>
+run <run id> (<workflow>) — attached
+  → active "running"
+  tests │ ok 1 - greets
+  tests │ ok 2 - parses
+  → done "done"
+```
+
+Each line starts with the name of its writer, then `│`:
+
+| Name                | Who wrote the line                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `<slot>`            | The program of a `command`, or the function of a [Script](../reference/glossary.md#script) or a [Query](../reference/glossary.md#query).                                                                     |
+| `<slot>[<number>]`  | A program of a Script. The number is that of its call of `$`. A file call, such as `$.write`, has a number too, so the first program is not always `1`.                                                      |
+| `<slot> in <child>` | An Effect of a child Machine, such as a worker of a Pool. `<child>` is the path of that Machine, as [`jr2 status`](../reference/cli.md#status) shows it. The `body` of the Workspace of the run has no `in`. |
+
+- A line comes when the program writes its end. A last line with no end comes when the Effect ends. For a program of a
+  Script, that is the end of the Script.
+- A line with `:` in the place of `│` is from jr2 and not from a program. For a `dispatch`, it is
+  `<name>: <workflow>: run <run id>`, with the run that the Effect started.
+- `jr2` cuts a line at 4096 characters and writes `…` at the end. It removes colors, control characters and invisible
+  format characters, so a program cannot change your terminal.
+- `<name>: at least <n> bytes of output are lost here: the program wrote faster than jr2 reads` tells that text is
+  missing at that place. The output that the Machine gets does not change.
+- `output can be lost here: jr2 attached to the feed again` tells that the connection to the feed ended, for example
+  because your terminal reads too slowly. What the Effects write while `jr2` is not attached does not come.
+- You see only what comes after `jr2` attaches. An Effect that started a run prints nothing of that run: watch that run
+  with its own run id.
+- A `command` with [`tail: 0`](run-a-command-or-call-a-url.md#run-a-command) gives no line of its program: what it
+  writes does not go to the feed.
+- A [`worktree()`](../concepts/effects.md#worktree) gives no line: the program that cuts the Worktree is jr2's own.
+- The flag does not change the exit code. With `--json`, these lines go to stderr with the other activity.
+
 ## Watch in the Console
 
 [Open the Console](open-the-console.md) tells how to open it. With no token, the Console shows each run and its state:
@@ -328,6 +395,51 @@ data: {"runId":"0e4a6a62-587e-4550-aee8-58642dde0637","workflow":"release","stat
 
 The first event is the status when you attach. The feed of one run closes when the run ends. While the run waits, the
 feed also sends a comment line, `:`, at intervals, to keep the connection open.
+
+## Watch the output of an Effect
+
+The feed of one run with its full status, `GET /runs/:runId/events`, also has an `effect` event for each stage of an
+[Effect](../reference/glossary.md#effect). It shows what a program writes while the program runs. It needs the `read`
+scope. Put the Instance token in a variable, and use the full run id of a live run:
+
+```sh
+TOKEN=$(kubectl -n <namespace> get secret jr2-instance -o jsonpath='{.data.JR2_INSTANCE_TOKEN}' | base64 -d)
+curl -s -N -H "Authorization: Bearer $TOKEN" http://localhost:4000/runs/<run id>/events
+```
+
+For a `command` with the slot `tests`, the feed has these events, among others:
+
+<!-- output: not run -->
+
+```text
+event: effect
+data: {"kind":"effect","slot":"tests","child":"body","effect":"<effect id>","stage":"output","text":"ok 1 - greets\n"}
+
+event: effect
+data: {"kind":"effect","slot":"tests","child":"body","effect":"<effect id>","stage":"settled","output":{"outcome":"exited",…}}
+```
+
+- `slot` is the key of the Effect in `actors`. `child` is the path of the Machine that invokes the Effect, when that is
+  not the root Machine. `stage` is `started`, `output`, `settled` or `aborted`.
+- `text` holds `stdout` and `stderr` together, in the order in which they come. Each program of yours is there, but not
+  that of a `command` with `tail: 0`: one in the Sandbox, one in a [Command pod](../reference/glossary.md#command-pod),
+  and each program of a [Script](../reference/glossary.md#script). `program` is the number of the call of `$` that
+  started it. A file call of the Script has a number too.
+- `by` is `function` for a line that the function of a Script or of a [Query](../reference/glossary.md#query) wrote. It
+  is `jr2` for a sentence of jr2 about the Effect.
+- `dropped` tells how much text is lost before `text`, because the program wrote faster than jr2 reads. It counts bytes
+  for a Command pod, and characters for the Sandbox. The output that the Machine gets does not change.
+
+A program in the Sandbox holds no [Effect secret](../reference/glossary.md#effect-secret). For a program in a Command
+pod, jr2 writes `[secret:<name>]` in the place of each Effect secret, before the text leaves the pod. It finds the
+secret as it is and in common encodings. It does not find a changed form, such as a hash or a part of the secret
+([Secrets and trust](../concepts/secrets-and-trust.md#effect-secrets)). The feed has no text that a `command` with
+`tail: 0` wrote, in the Sandbox or in a Command pod: it has the start and the end of that `command`, and the sentences
+of jr2 about it. With an `output` schema, that end still has the value, or a reason that can quote a part of `stdout`.
+
+The feed sends only what comes after you attach. `jr2 run`, `jr2 watch` and `jr2 logs` do not print these events, but
+`jr2 watch --output` and `jr2 run --output` print the text of each `output` event
+([Print what the Effects write](#print-what-the-effects-write)).
 
 ## Read an Agent's conversation
 
@@ -410,8 +522,8 @@ conversations after that.
 ::: warning
 
 A person who can read the pod logs of the namespace can read each conversation, and the answers that jr2 gives to the
-picks. An answer can hold the output of a [`command`](../reference/authoring-surface/command.md) Effect. On a shared
-cluster, decide who can read the pod logs.
+picks. An answer can hold the output of a [`command`](../reference/authoring-surface/command.md) Effect or what a Script
+returned. On a shared cluster, decide who can read the pod logs.
 
 :::
 
@@ -434,6 +546,8 @@ cluster, decide who can read the pod logs.
 ## Read next
 
 - [Durable runs](../concepts/durable-runs.md)
+- [Run a Script](run-a-script.md#what-jr2-prints) and [Read with a Query](read-with-a-query.md#what-jr2-prints): the
+  lines of a Script and of a Query.
 - [ADR-0009](../reference/decisions/0009-cli-and-instance-interface.md): `jr2 runs`, `jr2 status`, `jr2 watch`,
   `jr2 logs`, and run id prefixes.
 - [ADR-0014](../reference/decisions/0014-observation-is-open-run-state-is-not.md): what the Console and the feeds show
@@ -443,6 +557,8 @@ cluster, decide who can read the pod logs.
   the copy that the Orchestrator keeps.
 - [ADR-0087](../reference/decisions/0087-jr2-tells-what-it-does.md): the Incidents of a run, the figures of its
   Sandboxes, and the form of the log lines of jr2.
+- [ADR-0090](../reference/decisions/0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md): the
+  Scripts and the Queries of a run.
 - [Architecture](../concepts/architecture.md): the Harness and the Instance Harness.
 - [Read a conversation](read-a-conversation.md)
 - [Look inside a Sandbox](look-inside-a-sandbox.md)

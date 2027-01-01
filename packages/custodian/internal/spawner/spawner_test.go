@@ -246,7 +246,7 @@ func TestASpawnRunsArgvWithItsEnvAndCwdAndAnswersItsOutputAndExit(t *testing.T) 
 	h := start(t)
 	dir := t.TempDir()
 	s := frametest.Spawn("sh", "-c", "env | sort; pwd; echo err >&2; exit 3")
-	s.Env["A_NAME"], s.Cwd = "a value", &dir
+	s.Env["A_NAME"], s.Folder = "a value", in(dir)
 	r := h.Run(s)
 	want := "A_NAME=a value\nPATH=" + frametest.Path + "\n"
 	if !strings.HasPrefix(r.Stdout, want) || !strings.Contains(r.Stdout, dir+"\n") || r.Stderr != "err\n" {
@@ -343,12 +343,59 @@ func TestExitComesWhileABackgroundProcessHoldsThePipes(t *testing.T) {
 	}
 }
 
+// in is the folder of a Spawn, whose links are followed.
+func in(dir string) *guestpb.Spawn_Cwd { return &guestpb.Spawn_Cwd{Cwd: dir} }
+
+// guest.proto, Spawn: with `cwd_no_link` the process starts in the folder that the guest agent opened. What a program
+// puts at the path between the open and the start has no effect, and a program that is named by a path is that of the
+// opened folder too. A link at any part of the path is refused.
+func TestASpawnStartsInTheFolderThatWasOpened(t *testing.T) {
+	dir := realTemp(t)
+	d, outside := filepath.Join(dir, "d"), filepath.Join(dir, "outside")
+	for _, folder := range []string{d, outside} {
+		if err := os.Mkdir(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		text := "#!/bin/sh\necho the tool of " + filepath.Base(folder) + "; cat name\n"
+		for name, text := range map[string]string{"tool": text, "name": filepath.Base(folder)} {
+			if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	noLink := func(folder string) *guestpb.Spawn {
+		s := frametest.Spawn("./tool")
+		s.Folder = &guestpb.Spawn_CwdNoLink{CwdNoLink: folder}
+		return s
+	}
+	swap := func() {}
+	h := serve(t, Options{Start: func(cmd *exec.Cmd) error { swap(); return cmd.Start() }})
+	if r := h.Run(noLink(d)); r.Stdout != "the tool of d\nd" {
+		t.Fatalf("%+v", r)
+	}
+	swap = func() {
+		if err := os.Rename(d, d+".old"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outside, d); err != nil {
+			t.Error(err)
+		}
+	}
+	if r := h.Run(noLink(d)); r.Stdout != "the tool of d\nd" {
+		t.Fatalf("a link that came after the open: %+v", r)
+	}
+	swap = func() { t.Error("a process started") }
+	frametest.WantError(t, "a link", h.Ask(noLink(d)), "ELOOP", "follows no link")
+	frametest.WantError(t, "a file", h.Ask(noLink(filepath.Join(outside, "name"))), "ENOTDIR", "")
+	frametest.WantError(t, "nothing", h.Ask(noLink(filepath.Join(dir, "gone"))), "ENOENT", "")
+}
+
 // What cannot start answers Error with its errno, and the spawner goes on.
 func TestASpawnThatCannotStartAnswersItsErrno(t *testing.T) {
 	h := start(t)
 	frametest.WantError(t, "a missing program", h.Ask(frametest.Spawn("no-such-program-jr2")), "ENOENT", "")
 	s := frametest.Spawn("true")
-	s.Cwd = new("/no/such/folder")
+	s.Folder = in("/no/such/folder")
 	frametest.WantError(t, "a missing cwd", h.Ask(s), "ENOENT", "")
 	if r := h.Run(frametest.Spawn("true")); !r.Good() {
 		t.Fatalf("%+v", r)
@@ -507,9 +554,9 @@ func TestARequestWithAWrongValue(t *testing.T) {
 	oom := frametest.Spawn("true")
 	oom.Oom = &guestpb.Spawn_OomScoreAdj{OomScoreAdj: 1001}
 	cwd := frametest.Spawn("true")
-	cwd.Cwd = new("")
+	cwd.Folder = in("")
 	for words, body := range map[string]proto.Message{
-		"argv is empty":           &guestpb.Spawn{Cwd: new("/"), Stdin: new(false), AtEnd: noName.AtEnd, Oom: noName.Oom, GuestHarness: new(false)},
+		"argv is empty":           &guestpb.Spawn{Folder: in("/"), Stdin: new(false), AtEnd: noName.AtEnd, Oom: noName.Oom, GuestHarness: new(false)},
 		"spawn: argv is empty":    noName,
 		"spawn.oom_score_adj":     oom,
 		"spawn.cwd":               cwd,
@@ -865,12 +912,12 @@ func TestAProgramIsFoundOnPathNeverByARelativeEntry(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	slash := frametest.Spawn("./tool")
-	slash.Cwd = &dir
+	slash.Folder = in(dir)
 	if r := h.Run(slash); r.Stdout != "found\n" {
 		t.Fatalf("%+v", r)
 	}
 	relative := frametest.Spawn("tool")
-	relative.Env["PATH"], relative.Cwd = ":.", &dir
+	relative.Env["PATH"], relative.Folder = ":.", in(dir)
 	frametest.WantError(t, "a relative entry", h.Ask(relative), "ENOENT", "")
 }
 

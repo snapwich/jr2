@@ -9,10 +9,10 @@ import { posix } from "node:path";
 import { isAgent, type AgentDefinition } from "../turns/agent.ts";
 import { assign, not, and, or, type UnknownActorLogic, type AnyActorRef, type AnyStateMachine } from "xstate";
 import {
+  boundFault,
   ChartSizeFault,
   resolveReferences,
-  jsonSize,
-  MAX_CONTEXT_SIZE,
+  MAX_CONTEXT_DEPTH,
   pathSegments,
   resolveSource,
 } from "./references.ts";
@@ -27,7 +27,16 @@ import type {
   AdmittedChart,
 } from "./chart.ts";
 import { SENT_BY } from "../turns/party.ts";
-import { oneOfHolds, isEffect, inputShapeOf, type InputShape } from "../effects/effect.ts";
+import {
+  COMMIT_ID_FORM,
+  echoedValue,
+  isCommitId,
+  oneOfHolds,
+  isEffect,
+  inputShapeOf,
+  type InputShape,
+} from "../effects/effect.ts";
+import { functionOf } from "../effects/function-effect.ts";
 import { handoffShapeFault } from "../effects/handoff.ts";
 import { ambientHandlesFor } from "../turns/ambient.ts";
 import { actorPath } from "../turns/registration.ts";
@@ -41,6 +50,10 @@ import { COMPILED_CHART, jr2Setup } from "../authoring/setup.ts";
 /** The kit's test for a cut that settled `ready`, in every Chart beside `jr2.failure`: a cut's own
  * outcomes are output, so a Chart routes on them, and a Chart has no other way to read one. */
 export const READY_GUARD = "jr2.ready";
+
+/** The kit's test for a lent Script or Query whose function returned a value (ADR-0090), in every Chart. Each other
+ * outcome of a function gives no value. */
+export const RETURNED_GUARD = "jr2.returned";
 
 /**
  * Why a Chart's `cwd` is not a place to work, or undefined when it can be: a Repo Slot's folder is no
@@ -156,7 +169,12 @@ function faultOf(err: unknown): ChartRunFault | ChartSizeFault {
 
 function resolveAt(template: ChartValue, args: Args): unknown {
   try {
-    return resolveReferences(template, scopeOf(args));
+    const value = resolveReferences(template, scopeOf(args));
+    // The value goes to a child or to a lent part, and the save of the run holds the input of a child. A small
+    // text can name one large value of the context many times.
+    const over = boundFault("a value that the Chart gives", value, measured, depths);
+    if (over !== undefined) throw new ChartSizeFault(over);
+    return value;
   } catch (err) {
     runFault = faultOf(err);
     throw runFault;
@@ -204,20 +222,30 @@ function withPath(
  * past this check only to the end of its step.
  */
 const measured = new WeakMap<object, number>();
+/** Their depths, as {@link measured} holds their sizes. */
+const depths = new WeakMap<object, number>();
 
 /**
- * A context that a generic `set` or `append` made, held to {@link MAX_CONTEXT_SIZE} at once. The
- * check after the whole transition comes too late: an `entry` of many writes grew the context past
+ * A context that a generic `set` or `append` made, held to the bounds of the run data at once
+ * (`boundFault`): its size and its depth. The check after the whole transition comes too late: an `entry` of many writes grew the context past
  * the heap inside one transition.
  */
 function sized(context: Record<string, unknown>): Record<string, unknown> {
-  if (jsonSize(context, MAX_CONTEXT_SIZE, measured) > MAX_CONTEXT_SIZE) {
-    runFault = new ChartSizeFault(
-      `the Chart's context is more than ${MAX_CONTEXT_SIZE} bytes of JSON; an Open body holds at most that`,
-    );
-    throw runFault;
-  }
-  return context;
+  const over = boundFault("the Chart's context", context, measured, depths);
+  if (over === undefined) return context;
+  runFault = new ChartSizeFault(over);
+  throw runFault;
+}
+
+/** The segments of the path that a generic action writes. Each segment is one level of the context, and
+ * {@link withPath} makes the levels with a recursion, so a path past the bound stops here. */
+function writePath(path: string): Array<string | number> {
+  const segments = pathSegments(path);
+  if (segments.length <= MAX_CONTEXT_DEPTH) return segments;
+  runFault = new ChartSizeFault(
+    `the Chart's context nests more than ${MAX_CONTEXT_DEPTH} deep; an Open body holds at most that`,
+  );
+  throw runFault;
 }
 
 /** The copy of `value` without `path`. */
@@ -244,9 +272,7 @@ type PathParams = { path: string; value?: unknown; by?: number; absent?: boolean
 /** The four generic actions (ADR-0070), implemented once, as `assign`s driven by their params. */
 const GENERIC = {
   set: assign(({ context }: { context: Record<string, unknown> }, p: PathParams) =>
-    p.absent
-      ? context
-      : sized(withPath(context, pathSegments(p.path), () => p.value, "set") as Record<string, unknown>),
+    p.absent ? context : sized(withPath(context, writePath(p.path), () => p.value, "set") as Record<string, unknown>),
   ),
   append: assign(({ context }: { context: Record<string, unknown> }, p: PathParams) =>
     p.absent
@@ -254,7 +280,7 @@ const GENERIC = {
       : sized(
           withPath(
             context,
-            pathSegments(p.path),
+            writePath(p.path),
             (old) => [...(Array.isArray(old) ? old : old === undefined ? [] : [old]), p.value],
             "append",
           ) as Record<string, unknown>,
@@ -264,7 +290,7 @@ const GENERIC = {
     ({ context }: { context: Record<string, unknown> }, p: PathParams) =>
       withPath(
         context,
-        pathSegments(p.path),
+        writePath(p.path),
         (old) => (typeof old === "number" ? old : 0) + (p.by ?? 1),
         "increment",
       ) as Record<string, unknown>,
@@ -334,25 +360,30 @@ function transitionsOf(ts: ChartTransitions): unknown {
   return Array.isArray(ts) ? ts.map(transitionOf) : transitionOf(ts);
 }
 
-/** `jr2.ready`: is this cut's output `ready`? On an `onDone`. */
-const readyGuard = ({ event }: { event: unknown }): boolean =>
-  (event as { output?: { outcome?: unknown } } | undefined)?.output?.outcome === "ready";
+/** `jr2.ready` and `jr2.returned`: does the output of the invoke have this outcome? On an `onDone`. */
+const outcomeIs =
+  (outcome: string) =>
+  ({ event }: { event: unknown }): boolean =>
+    (event as { output?: { outcome?: unknown } } | undefined)?.output?.outcome === outcome;
 
 const mapValues = <T, U>(o: Record<string, T>, fn: (v: T) => U): Record<string, U> =>
   Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fn(v)]));
 
 /**
- * Why a resolved Effect input is not exactly the Effect's input keys, each a string (ADR-0070: "the
- * resolved object again at invoke time"), or undefined when it is. The door checked the literal
- * parts; a reference may still resolve to a value that is no string.
+ * Why a resolved Effect input is not exactly the Effect's input keys, each a string, or any value for a key
+ * that an `input` schema reads (ADR-0070: "the resolved object again at invoke time"), or undefined
+ * when it is. The door checked the literal parts; a reference may still resolve to a value that is no string.
+ * Of a Script or a Query (`isFunction`), its start reads each value: a wrong `worktree` or `sha` is
+ * its outcome `invalid`, as an input that the schema refuses is (ADR-0090).
  */
-function effectInputFault(shape: InputShape, value: unknown): string | undefined {
+function effectInputFault(shape: InputShape, value: unknown, isFunction: boolean): string | undefined {
   const given = typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value) : undefined;
   const known = [...shape.required, ...shape.optional, ...(shape.oneOf ?? [])];
   // A Handoff's key takes a Handoff, whose shape is checked here; the cut checks it against the
   // run's ledger (ADR-0080).
   const fits = (k: string): boolean => {
     const v = (value as Record<string, unknown>)[k];
+    if (isFunction || shape.values?.includes(k)) return v !== undefined;
     return shape.handoffs?.includes(k) ? handoffShapeFault(v) === undefined : typeof v === "string";
   };
   const ok =
@@ -360,12 +391,23 @@ function effectInputFault(shape: InputShape, value: unknown): string | undefined
     shape.required.every((k) => given.includes(k)) &&
     given.every((k) => known.includes(k) && fits(k)) &&
     oneOfHolds(shape, given);
-  const each = shape.handoffs?.length
-    ? `${shape.handoffs.join(", ")} a Handoff, and each other a string`
-    : "each a string";
+  const commits = isFunction ? undefined : shape.commits;
+  const sha = commits?.find((k) => given?.includes(k) && !isCommitId((value as Record<string, unknown>)[k]));
+  if (sha !== undefined) {
+    const got = echoedValue((value as Record<string, unknown>)[sha]);
+    return `its ${sha} resolved to ${got}, which is no full commit id: ${COMMIT_ID_FORM}`;
+  }
+  const strings = known.filter((k) => !shape.values?.includes(k));
+  const each = shape.values
+    ? strings.length
+      ? `${strings.join(", ")} a string`
+      : "each with a value"
+    : shape.handoffs?.length
+      ? `${shape.handoffs.join(", ")} a Handoff, and each other a string`
+      : "each a string";
   return ok
     ? undefined
-    : `its input resolved to ${JSON.stringify(value)}; it takes ${known.join(", ") || "nothing"}, ${each} (ADR-0070)`;
+    : `its input resolved to ${echoedValue(value)}; it takes ${known.join(", ") || "nothing"}, ${each} (ADR-0070)`;
 }
 
 const checkedEffects = new WeakMap<object, UnknownActorLogic>();
@@ -385,7 +427,9 @@ function checkedEffect(slot: string, logic: UnknownActorLogic): UnknownActorLogi
   checked.getInitialSnapshot = (scope, input) => {
     // An Effect that takes nothing, invoked with no input, is a whole input: the door let it through.
     const fault =
-      input === undefined && shape.required.length === 0 && !shape.oneOf ? undefined : effectInputFault(shape, input);
+      input === undefined && shape.required.length === 0 && !shape.oneOf
+        ? undefined
+        : effectInputFault(shape, input, functionOf(logic) !== undefined);
     if (fault === undefined) return logic.getInitialSnapshot(scope, input);
     return {
       status: "error",
@@ -506,7 +550,7 @@ export type CompileOptions = OpenBodyOptions & {
 /**
  * Build the Machine a Chart describes (ADR-0070), with `jr2Setup` over: the lent actors by their
  * slot names, `agent(def)` for each Agent the Chart mints, the kit's `gate`, and `fail()` where the
- * body lends it; the lent guards, `jr2.sentBy`, `jr2.failure` and `jr2.ready`; the lent actions and the four
+ * body lends it; the lent guards, `jr2.sentBy`, `jr2.failure`, `jr2.ready` and `jr2.returned`; the lent actions and the four
  * generic ones; the lent delays. Every reference resolves at invoke time, so the Machine holds the
  * text's shape and no run's data. The Chart's
  * input is the context key {@link CHART_INPUT_KEY}; a done Chart outputs `{ outcome: "done",
@@ -564,7 +608,8 @@ export function compileChart(
     guards: {
       ...(lent.guards as Record<string, unknown>),
       [FAILURE_GUARD]: failureGuard,
-      [READY_GUARD]: readyGuard,
+      [READY_GUARD]: outcomeIs("ready"),
+      [RETURNED_GUARD]: outcomeIs("returned"),
     } as never,
     actions: { ...(lent.actions as Record<string, unknown>), ...GENERIC } as never,
     delays: lent.delays as never,

@@ -13,6 +13,7 @@ import { createEffectorClient, MAX_START_BYTES, type HttpOutput } from "../../sr
 import { httpWith } from "../../src/effects/http-effect.ts";
 import { bearer, httpParts, secret, text, type HttpDefinition } from "../../src/effects/http-parts.ts";
 import { partsOf } from "../../src/authoring/parts.ts";
+import { passed, returnedOf } from "../../src/effects/outcome.ts";
 import { RunHost, type RunFeedEvent } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
@@ -172,6 +173,100 @@ test("a start over the bytes an Effector reads is output `refused`: nothing is s
   );
 });
 
+test("an output schema: the Machine, and the feed have the value and no body; an invalid answer keeps its status", async () => {
+  const fake = new FakeEffector();
+  const Issue = z.object({ id: z.string() });
+  const send = httpWith((target) => createEffectorClient({ transport: fake.transport }), {
+    ...commentDef(),
+    output: Issue,
+  });
+  const machine = jr2Setup({
+    types: {} as { context: { id?: string; status?: number } },
+    actors: { send },
+  }).createMachine({
+    id: "wf",
+    context: {},
+    initial: "calling",
+    states: {
+      calling: {
+        invoke: {
+          src: "send",
+          input: { key: "K", body: "b" },
+          onDone: [
+            {
+              guard: ({ event }) => passed(event.output),
+              target: "done",
+              actions: assign({ id: ({ event }) => returnedOf(event.output)?.id }),
+            },
+            {
+              guard: ({ event }) => event.output.outcome === "invalid",
+              target: "invalid",
+              actions: assign({
+                status: ({ event }) => (event.output.outcome === "invalid" ? event.output.status : undefined),
+              }),
+            },
+            { target: "other" },
+          ],
+        },
+      },
+      done: {},
+      invalid: {},
+      other: {},
+    },
+  });
+  const store = await mkStore();
+  const host = new RunHost({ store, ...effector });
+  host.register({ name: "fx", machine, provide: () => ({}) });
+  const run = async (body: string) => {
+    const count = fake.starts.length;
+    const { runId } = await host.start("fx");
+    await waitFor(() => fake.starts.length === count + 1);
+    const settled: unknown[] = [];
+    host.subscribe(runId, (ev) => ev.kind === "effect" && ev.stage === "settled" && settled.push(ev.output));
+    fake.settle({ ...response, body });
+    await waitFor(() => host.status(runId)?.value !== "calling");
+    return { runId, status: host.status(runId)!, settled };
+  };
+  const good = await run('{"id":"PROJ-7","self":"x"}');
+  const { body: _body, ...answer } = response as { body: string } & HttpOutput;
+  assert.equal(fake.starts[0]!.req.kind === "http" && fake.starts[0]!.req.maxBody, 1_048_576);
+  assert.equal(good.status.value, "done");
+  assert.deepEqual(good.status.context, { id: "PROJ-7" });
+  assert.deepEqual(good.settled, [{ ...answer, value: { id: "PROJ-7" } }]);
+
+  const bad = await run("{}");
+  assert.equal(bad.status.value, "invalid");
+  assert.deepEqual(bad.status.context, { status: 201 }, "the Machine knows that the write went out");
+});
+
+test("a saved row drops its value by the rule of a tail, for each kind (ADR-0007, ADR-0067)", () => {
+  const settled = (kind: EffectRow["kind"], output: unknown): EffectRow => ({
+    state: "settled",
+    kind,
+    slot: "s",
+    output,
+    at: "t",
+  });
+  const { body: _body, ...answer } = response as { body: string } & HttpOutput;
+  const effects = {
+    http: settled("http", { ...answer, value: { a: 1 } }),
+    invalid: settled("http", { ...answer, outcome: "invalid", reason: "r" }),
+    mcp: settled("mcp", { outcome: "returned", isError: false, value: { a: 1 } }),
+    command: settled("command", { outcome: "exited", code: 0, value: 1 }),
+    running: settled("http", { ...answer, value: { a: 1 } }),
+  };
+  dropSavedTails(effects, { children: { c: { snapshot: { effectId: "running", status: "active" } } } });
+  const kept = Object.fromEntries(Object.entries(effects).map(([k, row]) => [k, (row as { output: unknown }).output]));
+  const { headers: _headers, ...short } = answer as { headers: object } & HttpOutput;
+  assert.deepEqual(kept, {
+    http: short,
+    invalid: { ...short, outcome: "invalid", reason: "r" },
+    mcp: { outcome: "returned", isError: false },
+    command: { outcome: "exited", code: 0 },
+    running: { ...answer, value: { a: 1 } },
+  });
+});
+
 test("D1: its state exits while it runs — polling stops, the ledger and the feed say `outcome unknown`, no cancel is sent", async () => {
   const fake = new FakeEffector();
   const rig = await started(fake);
@@ -190,9 +285,67 @@ test("D1: its state exits while it runs — polling stops, the ledger and the fe
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(fake.calls.length, calls, "nobody polls it any more");
   assert.ok(
-    fake.calls.every((c) => c.method === "POST" || c.method === "GET"),
+    fake.calls.every((c) => c.method !== "DELETE" || c.path.endsWith("/outcome")),
     "no cancel route exists",
   );
+});
+
+test("the Effector drops the outcome of a state when the settled row is on the disk, and never before", async () => {
+  const fake = new FakeEffector();
+  const store = await mkStore();
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let fails = false;
+  const slow = Object.assign(Object.create(store) as SnapshotStore, {
+    save: async (...args: Parameters<SnapshotStore["save"]>) => {
+      if (!/"settled"/.test(JSON.stringify(args[1]))) return store.save(...args);
+      await gate;
+      if (fails) throw new Error("the disk is full");
+      return store.save(...args);
+    },
+  });
+  for (const failed of [false, true]) {
+    fails = failed;
+    const before = fake.starts.length;
+    const rig = await started(fake, {}, slow);
+    await waitFor(() => fake.starts.length === before + 1);
+    fake.settle(response);
+    await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fake.dropped.length, before, "the row is not on the disk");
+    if (failed) continue;
+    release();
+    await waitFor(() => fake.dropped.length === 1);
+    assert.equal(fake.dropped[0], fake.starts[0]!.id);
+  }
+});
+
+test("a state that exits drops the outcome after its call ended", async () => {
+  const fake = new FakeEffector();
+  const rig = await started(fake);
+  await waitFor(() => fake.starts.length === 1);
+  rig.host.sendToGate(rig.runId, "ctl", { type: "leave" });
+  await waitFor(() => fake.calls.some((c) => c.path.endsWith("/outcome")));
+  assert.deepEqual(fake.dropped, [], "the call is in flight, and nothing stops it");
+  fake.settle(response);
+  await waitFor(() => fake.dropped.length === 1);
+});
+
+test("an Effector with no room for the answer: the start goes out again, and the status tells the wait with its reason", async () => {
+  const fake = new FakeEffector();
+  fake.full = true;
+  const rig = await started(fake);
+  await waitFor(() => rig.host.status(rig.runId)!.waiting.some((w) => w.on === "effect"));
+  const wait = rig.host.status(rig.runId)!.waiting.find((w) => w.on === "effect")!;
+  assert.ok(wait.on === "effect");
+  assert.deepEqual([wait.child, wait.slot], ["", "comment"]);
+  assert.match(wait.message, /at their bound/);
+  assert.equal(fake.starts.length, 0);
+  fake.full = false;
+  await waitFor(() => fake.starts.length === 1);
+  await waitFor(() => !rig.host.status(rig.runId)!.waiting.some((w) => w.on === "effect"));
+  fake.settle(response);
+  await waitFor(() => rig.host.status(rig.runId)?.value === "done");
 });
 
 test("restore: the replica that holds it is found by asking every replica, and followed — one send", async () => {

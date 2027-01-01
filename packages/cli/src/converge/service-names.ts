@@ -9,7 +9,7 @@ import { isIP } from "node:net";
 
 import type { AnyStateMachine } from "xstate";
 
-import { isStdioServer, partsOf, type JR2Config } from "@jr2/orchestrator/internal";
+import { isStdioServer, partsOf, withCallsOf, type JR2Config } from "@jr2/orchestrator/internal";
 
 /** One host that an Effector dials, with the entry that names it and the ADR of that entry. */
 export type DialedName = { entry: string; host: string; adr: string };
@@ -56,7 +56,7 @@ export function dialedNamesOf(
 ): DialedName[] {
   const names: DialedName[] = [];
   for (const w of workflows) {
-    for (const e of partsOf([w.machine]).effects) {
+    for (const e of withCallsOf(partsOf([w.machine]).effects)) {
       if ((e.kind !== "http" && e.kind !== "dispatch") || e.target === undefined) continue;
       const where = e.path?.length ? ` (on ${e.path.map((k) => `"${k}"`).join(" → ")})` : "";
       const what = e.kind === "http" ? "http Effect" : "dispatch";

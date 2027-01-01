@@ -1,0 +1,7 @@
+{
+  "outcome": "killed",
+  "ok": false,
+  "signal": "SIGKILL",
+  "stdout": "ok\n",
+  "stderr": ""
+}

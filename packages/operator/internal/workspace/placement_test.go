@@ -107,7 +107,7 @@ func TestThePodsOnEachRuntimeClass(t *testing.T) { //nolint:gocyclo // one asser
 			if err != nil {
 				t.Fatal(err)
 			}
-			cf := in.F.Commands["deploy"]
+			cf := in.F.Commands[deployID]
 			cp, err := CommandPod(in, command("cmd-deploy", "value-cmd-0123456789abcdef"), &cf, testKeys())
 			if err != nil {
 				t.Fatal(err)
@@ -171,7 +171,7 @@ func TestNoPodWithNoNodeSelection(t *testing.T) {
 	} {
 		in := inputIn(t, "ticket/coder", onKata)
 		in.Nodes = on
-		if s, c := both(in, "deploy"); s == nil || c == nil {
+		if s, c := both(in, deployID); s == nil || c == nil {
 			t.Fatalf("%s: composed: %v, %v", name, s, c)
 		}
 	}
@@ -183,12 +183,12 @@ func TestNoPodWithNoNodeSelection(t *testing.T) {
 		"nodes that prove no privilege": {RuntimeClass: onKata, Needs: (&ClusterRecord{}).Needs(false, true)},
 	} {
 		in.F.Docker, in.Nodes = docker, on
-		if s, c := both(in, "lint"); s == nil || c == nil || !strings.Contains(s.Error(), "Docker access") {
+		if s, c := both(in, lintID); s == nil || c == nil || !strings.Contains(s.Error(), "Docker access") {
 			t.Fatalf("%s: composed with Docker access: %v, %v", name, s, c)
 		}
 		// The same Workspace with no Docker access is composed there.
 		in.F.Docker = nil
-		if s, c := both(in, "lint"); s != nil || c != nil {
+		if s, c := both(in, lintID); s != nil || c != nil {
 			t.Fatalf("%s: %v, %v", name, s, c)
 		}
 	}
@@ -305,7 +305,7 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 	}
 
 	// A Command pod of the same Workspace has no Docker access: no ADR gives one.
-	lint := in.F.Commands["lint"]
+	lint := in.F.Commands[lintID]
 	cp, err := CommandPod(in, command("cmd-lint", "value-cmd-fedcba9876543210"), &lint, testKeys())
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +452,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 			map[string]any{"name": "securityContext", "value": `{"privileged":true}`},
 			map[string]any{"name": "hostPID", "value": "true"},
 		}
-		coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] = []any{map[string]any{"name": "privileged", "value": "true"}}
+		coder(m)["commands"].(map[string]any)[deployID].(map[string]any)["env"] = []any{map[string]any{"name": "privileged", "value": "true"}}
 		coder(m)["placement"] = map[string]any{
 			"nodeSelector": map[string]any{"privileged": "true"},
 			"tolerations":  []any{map[string]any{"key": "privileged", "operator": "Exists"}, map[string]any{"operator": "Exists"}},
@@ -477,7 +477,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 				t.Fatalf("%s: a dockerd container for a Workspace with no Docker access", iso)
 			}
 		}
-		cf := f.Commands["deploy"]
+		cf := f.Commands[deployID]
 		cp, err := CommandPod(in, command("cmd-deploy", "value-cmd-0123456789abcdef"), &cf, testKeys())
 		if err != nil {
 			t.Fatal(err)

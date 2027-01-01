@@ -1,0 +1,298 @@
+{
+  "about": "The examples of the calls of an exec (ADR-0067, ADR-0090): the heads of the routes `/exec/<id>/calls/<n>` of the Harness. packages/agent-protocol/src/wire.ts is their definition. The Harness reads a request and refuses each one of `reject.requests`. The Orchestrator reads an answer and refuses each one of `reject.answers`, because an answer holds the word of the Sandbox.",
+  "requests": {
+    "a program in a Worktree, with a stdin": {
+      "worktree": "/work/app/release",
+      "call": "program",
+      "argv": ["npm", "test", "--", "--reporter=dot"],
+      "env": {
+        "CI": "1"
+      },
+      "cwd": "packages/app",
+      "stdin": true,
+      "timeoutMs": 3600000,
+      "maxOutput": 1048576
+    },
+    "a program in a Workspace with no Repo Slot": {
+      "call": "program",
+      "argv": ["true"],
+      "timeoutMs": 60000,
+      "maxOutput": 16777216
+    },
+    "a read": {
+      "worktree": "/work/app/release",
+      "call": "read",
+      "path": "package.json",
+      "maxOutput": 1048576
+    },
+    "a write of an absolute path": {
+      "worktree": "/work/app/release",
+      "call": "write",
+      "path": "/tmp/notes.md"
+    },
+    "an exists": {
+      "worktree": "/work/app/release",
+      "call": "exists",
+      "path": "pnpm-lock.yaml"
+    }
+  },
+  "answers": {
+    "a program runs": {
+      "state": "running"
+    },
+    "a program exited": {
+      "state": "settled",
+      "answer": {
+        "call": "program",
+        "outcome": "exited",
+        "code": 1,
+        "stdout": 120,
+        "stderr": 0,
+        "cut": false
+      }
+    },
+    "a program passed its timeout, and its output was cut": {
+      "state": "settled",
+      "answer": {
+        "call": "program",
+        "outcome": "timeout",
+        "stdout": 1048576,
+        "stderr": 0,
+        "cut": true
+      }
+    },
+    "a signal ended a program": {
+      "state": "settled",
+      "answer": {
+        "call": "program",
+        "outcome": "killed",
+        "signal": "SIGKILL",
+        "stdout": 0,
+        "stderr": 0,
+        "cut": false
+      }
+    },
+    "a program is not found": {
+      "state": "settled",
+      "answer": {
+        "call": "program",
+        "outcome": "not-started",
+        "reason": "could not start npm: ENOENT"
+      }
+    },
+    "a file was read": {
+      "state": "settled",
+      "answer": {
+        "call": "read",
+        "size": 812
+      }
+    },
+    "a file was written": {
+      "state": "settled",
+      "answer": {
+        "call": "write"
+      }
+    },
+    "a file is not there": {
+      "state": "settled",
+      "answer": {
+        "call": "exists",
+        "exists": false
+      }
+    },
+    "a file could not be read": {
+      "state": "settled",
+      "answer": {
+        "call": "failed",
+        "error": "ETOOLARGE",
+        "reason": "package.json is longer than 1048576 bytes"
+      }
+    },
+    "the guest agent went away": {
+      "state": "unknown",
+      "reason": "the connection to the guest agent ended while the program ran"
+    }
+  },
+  "streams": {
+    "a part of a running program": {
+      "stream": "12 of 30\n",
+      "next": 9,
+      "ended": false
+    },
+    "the end, for a reader that was too far behind": {
+      "stream": "done\n",
+      "next": 2097152,
+      "dropped": 4096,
+      "ended": true
+    }
+  },
+  "reject": {
+    "requests": {
+      "a worktree that is relative": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "worktree": "app/release"
+      },
+      "a worktree outside /work": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "worktree": "/tmp/release"
+      },
+      "a worktree with ..": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "worktree": "/work/../etc"
+      },
+      "another call": {
+        "worktree": "/work/app/release",
+        "call": "unlink",
+        "path": "a"
+      },
+      "the exec's own fields": {
+        "argv": ["true"],
+        "cwd": "/work",
+        "root": true,
+        "timeoutMs": 60000,
+        "tail": 4096
+      },
+      "a step of the Harness": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "step": "cut"
+      },
+      "an empty argv": {
+        "call": "program",
+        "argv": [],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216
+      },
+      "an empty program": {
+        "call": "program",
+        "argv": ["", "a"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216
+      },
+      "an argument with a NUL": {
+        "call": "program",
+        "argv": ["a", "b\u0000c"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216
+      },
+      "a secret in the env": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "env": {
+          "TOKEN": {
+            "secret": "npm-token"
+          }
+        }
+      },
+      "a wrong name of a variable": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777216,
+        "env": {
+          "A-B": "1"
+        }
+      },
+      "no bound of the output": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000
+      },
+      "a bound above 16 MiB": {
+        "call": "program",
+        "argv": ["true"],
+        "timeoutMs": 60000,
+        "maxOutput": 16777217
+      },
+      "no timeout": {
+        "call": "program",
+        "argv": ["true"],
+        "maxOutput": 1048576
+      },
+      "a file call with an argv": {
+        "call": "write",
+        "path": "a",
+        "argv": ["sh"]
+      },
+      "an empty path": {
+        "call": "exists",
+        "path": ""
+      },
+      "a path above 4096 bytes": {
+        "call": "exists",
+        "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "answers": {
+      "an exit with no code": {
+        "state": "settled",
+        "answer": {
+          "call": "program",
+          "outcome": "exited",
+          "stdout": 0,
+          "stderr": 0,
+          "cut": false
+        }
+      },
+      "a start that failed, with bytes": {
+        "state": "settled",
+        "answer": {
+          "call": "program",
+          "outcome": "not-started",
+          "reason": "ENOENT",
+          "stdout": 0,
+          "stderr": 0,
+          "cut": false
+        }
+      },
+      "a count below 0": {
+        "state": "settled",
+        "answer": {
+          "call": "program",
+          "outcome": "exited",
+          "code": 0,
+          "stdout": -1,
+          "stderr": 0,
+          "cut": false
+        }
+      },
+      "a count above 16 MiB": {
+        "state": "settled",
+        "answer": {
+          "call": "program",
+          "outcome": "exited",
+          "code": 0,
+          "stdout": 0,
+          "stderr": 16777217,
+          "cut": false
+        }
+      },
+      "a settled call with no answer": {
+        "state": "settled"
+      },
+      "the exec's own answer": {
+        "state": "settled",
+        "stream": "",
+        "next": 0,
+        "output": {
+          "outcome": "exited",
+          "code": 0,
+          "tail": ""
+        }
+      }
+    }
+  }
+}

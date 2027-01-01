@@ -50,7 +50,7 @@ const body = jr2Setup({
       `printf 'gpg work\\n' > work.txt && git add work.txt && git ${AUTHOR} commit -q -m 'the gpg work'`,
     ]),
     // In a Command pod: a credentialed command that takes a moment, so the two overlap in time.
-    deploy: command(["sh", "-c", 'sleep 3; echo "deployed with $TOKEN"'], { env: { TOKEN: secret("echo-token") } }),
+    deploy: command(["sh", "-c", 'sleep 3; echo "deployed with $TOKEN"'], { secrets: { TOKEN: secret("echo-token") } }),
     // In the Workspace's Effector: signed with the entry's GPG key.
     publish: push({ sign: true }),
   },

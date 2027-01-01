@@ -64,7 +64,20 @@ test("a span id comes from the run id, the kind and the key, and the same parts 
 });
 
 test("SPANS has one row for each kind, and each row names its feeds", () => {
-  const kinds: SpanKind[] = ["run", "turn", "tool", "pick", "incident", "gate", "effect", "workspace-start", "placing"];
+  const kinds: SpanKind[] = [
+    "run",
+    "turn",
+    "tool",
+    "pick",
+    "incident",
+    "gate",
+    "effect",
+    "workspace-start",
+    "placing",
+    "function-wait",
+    "program",
+    "call",
+  ];
   assert.deepEqual(
     SPANS.map((d) => d.kind),
     kinds,

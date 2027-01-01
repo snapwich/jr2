@@ -74,8 +74,8 @@ func inputOf(c *Converged, id string) Input {
 
 // TestEachConvergedFileComposes: each testdata/converged*.json parses with unknown fields refused,
 // and the operator composes each object of each of its Workspaces with no refusal: the policies,
-// the Service, the pair's ConfigMap, the Custodian pod, the Sandbox CR and a Command pod of each
-// slot (ADR-0001, ADR-0068). So a converged ConfigMap that `jr2 up` writes is one that the operator
+// the Service, the pair's ConfigMap, the Custodian pod, the Sandbox CR a Command pod of each
+// command, and with `functions` a query pod and a ready script pod of each selection (ADR-0001, ADR-0068, ADR-0090). So a converged ConfigMap that `jr2 up` writes is one that the operator
 // can use.
 func TestEachConvergedFileComposes(t *testing.T) {
 	for _, file := range convergedFiles(t) {
@@ -103,12 +103,25 @@ func TestEachConvergedFileComposes(t *testing.T) {
 				if _, err := SandboxCR(in, testKeys()); err != nil {
 					t.Fatalf("%s: the Sandbox CR: %v", id, err)
 				}
-				for slot, cf := range in.F.Commands {
-					cmd := command("cmd-"+WorkspaceLabel(slot), "value-cmd-0123456789abcdef")
-					cmd.Spec.Slot = slot
+				for cid, cf := range in.F.Commands {
+					cmd := command("jr2-"+cid, "value-cmd-0123456789abcdef")
+					cmd.Spec.Command = cid
 					if _, err := CommandPod(in, cmd, &cf, testKeys()); err != nil {
-						t.Fatalf("%s: the Command pod of %s: %v", id, slot, err)
+						t.Fatalf("%s: the Command pod of %s: %v", id, cid, err)
 					}
+				}
+			}
+			if c.Functions == nil {
+				return
+			}
+			if _, err := FunctionPod(FunctionInput{Function: queryFunction(), C: c, Nodes: queryNodes()}); err != nil {
+				t.Fatalf("the query pod: %v", err)
+			}
+			for i := range c.Functions.ReadyScriptPods {
+				sel := &c.Functions.ReadyScriptPods[i]
+				in := FunctionInput{Function: readyFunction(sel.NodeClass), C: c, Placement: &sel.Placement, Nodes: scriptNodes()}
+				if _, err := FunctionPod(in); err != nil {
+					t.Fatalf("the ready script pod of %q: %v", sel.NodeClass, err)
 				}
 			}
 		})

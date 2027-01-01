@@ -1,0 +1,16 @@
+# A Chart that names a Script of the wrapper that its Open body does not lend: the door refuses it.
+
+initial = "running"
+
+[states.running.invoke]
+src = "hidden"
+
+[[states.running.invoke.onDone]]
+guard = "jr2.returned"
+target = "over"
+
+[[states.running.invoke.onDone]]
+target = "over"
+
+[states.over]
+type = "final"

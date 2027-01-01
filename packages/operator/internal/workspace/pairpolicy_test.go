@@ -29,6 +29,10 @@ type pairPolicyFile struct {
 		Sandbox   string `json:"sandbox"`
 		Command   string `json:"command"`
 		Custodian string `json:"custodian"`
+		// Script and Query are the pods of a function: of no pair, and behind one policy of the namespace that `jr2 up`
+		// writes (ADR-0084).
+		Script string `json:"script"`
+		Query  string `json:"query"`
 	} `json:"roles"`
 	// Pair is the pair's id in the policies below.
 	Pair string `json:"pair"`
@@ -50,7 +54,8 @@ const pairPolicyAbout = "The label keys of a pair and the form of its NetworkPol
 	"a test of packages/operator writes this file from the policies that it makes for a Workspace with an empty Egress list, no Held secret and no " +
 	"Repo, whose pair has the id `pair` (go test ./internal/workspace -run PairPolicy -args -update). A Workspace with more of these adds " +
 	"TCP ports to each rule that has port 443, and changes nothing else. `labels.trial` marks each object of the Trial, which the operator then " +
-	"does not read as a pair's; no object of a live pair has it. A test of packages/cli reads this file."
+	"does not read as a pair's; no object of a live pair has it. `roles.script` and `roles.query` are the pods of a function, which are of no pair: the one policy of the namespace that closes " +
+	"them selects these two (ADR-0084). A test of packages/cli reads this file."
 
 // The form of a pair's policies is testdata/pair-policy.json. `-args -update` writes the file again: it
 // is a contract, so a change of it is a decision (ADR-0089).
@@ -64,6 +69,7 @@ func TestThePairPolicyFile(t *testing.T) {
 	want := pairPolicyFile{About: pairPolicyAbout, Pair: in.Pair, Orchestrator: in.C.Orchestrator.PodLabels}
 	want.Labels.Pair, want.Labels.Role, want.Labels.Trial = LabelPair, LabelRole, LabelTrial
 	want.Roles.Sandbox, want.Roles.Command, want.Roles.Custodian = RoleSandbox, RoleCommand, RoleCustodian
+	want.Roles.Script, want.Roles.Query = RoleScript, RoleQuery
 	want.Operator.Namespace, want.Operator.Labels = in.Operator.Namespace, in.Operator.Labels
 	want.Policies.Sandbox, want.Policies.Command, want.Policies.Custodian =
 		SandboxPolicy(in).Spec, CommandPolicy(in).Spec, CustodianPolicy(in).Spec

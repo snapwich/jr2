@@ -177,6 +177,8 @@ title to read what it shows and what to do when it is bad.
   runs that ended `done`.
 - The runs that started and ended over time, by Workflow and by Run status.
 - For each Workflow: the runs that ended, the time of a run, and what is live now.
+- How many [Scripts](../reference/glossary.md#script) and [Queries](../reference/glossary.md#query) wait, and the pods
+  that they have.
 - How fast people answer the Gates, the deliveries of each [Hook](../reference/glossary.md#hook), and the standing
   Workflows.
 - The runs that ended, from the trace store, with a link to each trace.
@@ -202,10 +204,51 @@ title to read what it shows and what to do when it is bad.
 - The refusals of the [Custodian](../reference/glossary.md#custodian), and the
   [Runaway](../reference/glossary.md#runaway) rerolls.
 - The [Effects](../reference/glossary.md#effect) that ended by outcome, and their time.
+- The time until a Script or a Query starts in its pod, the script pods that the pool had ready, the programs and the
+  calls by outcome, and what jr2 refused of those pods.
+- The reads of the looks and of the [Sources](../reference/glossary.md#source), and how each
+  [Pool](../reference/glossary.md#pool) ended.
 
 The panel "Incident lines" reads the labels that [Send the logs to a log store](send-the-logs-to-a-log-store.md) gives
 the lines. A point on a heatmap opens a trace: [Follow a run in a trace](follow-a-run-in-a-trace.md) tells how to read
 it.
+
+### Find why a Script or a Query waits
+
+Open jr2 Overview, and read the row "Scripts and Queries":
+
+| Panel             | The question that it answers                                               | What to do                                                                                                                |
+| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Functions waiting | How many Scripts and Queries wait now, for a pod, for a bound or for room? | When it stays above 0, find a run that waits, and read the `waiting:` line of `jr2 status <run id>`. It gives the reason. |
+| Pods of functions | How many script pods and query pods are there, ready for work or serving?  | With 0 ready script pods, the next Workspace with a Script waits for a new pod. Raise `functions.readyScriptPods`.        |
+
+Then open jr2 Reliability, and read the row with the same name:
+
+| Panel                    | The question that it answers                                      | What to do                                                                                                                                                                                                                                                                  |
+| ------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Time to start a function | How long is it from the state to the first start of the function? | Click a point to open the trace. A long time tells of a pool with no ready pod, of a bound, or of a cluster with no room.                                                                                                                                                   |
+| Script pods taken        | Did a Script get a `ready` pod, or did it wait for a `new` one?   | Many `new` pods: raise the number of ready pods. If ready pods are there too, they are for other nodes: set `functions.readyScriptPods.nodeClasses` ([Set the pods of Scripts and Queries](set-the-pods-of-scripts-and-queries.md#choose-the-number-of-ready-script-pods)). |
+| Programs of Scripts      | How did the programs end?                                         | `exited` has each exit code, also one that is not 0. For `timeout`, `killed` and `unknown`, read `jr2 status <run id>`.                                                                                                                                                     |
+| Calls of Queries         | How did the calls end?                                            | `response` has each HTTP status, also a 500. For `refused`, `unreachable` and `unknown`, check the host and the Effect secret.                                                                                                                                              |
+| Refusals of functions    | What did jr2 refuse of a pod?                                     | `value` and `request` are faults of your function, such as a call above `maxCalls`. For `frame` and `late`, look for a package that changes how the process works.                                                                                                          |
+
+For each refusal, the log of the Orchestrator has a line `jr2.orchestrator action=function-refused`, with the run and
+the Effect. [Set the pods of Scripts and Queries](set-the-pods-of-scripts-and-queries.md) tells how to change each
+bound.
+
+### See how the reads of Gates and Pools go
+
+A look and a Source read again and again, and a read that fails does not stop a run at once. The row "Reads and Pools"
+of jr2 Reliability shows it:
+
+| Panel          | The question that it answers                                         | What to do                                                                                                                                  |
+| -------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reads          | How many reads of looks and Sources `passed`, and how many `failed`? | For a look, read `look.last.reason` in `jr2 gates`, or the lines `action=look-failed` of the log. For a Source, read `jr2 status <run id>`. |
+| Reads by cause | What started the reads?                                              | `timer` is the interval, and `relook` is a Hook or a `wake`. Many `timer` reads beside a Hook: make `every` or `pollEvery` longer.          |
+| Pools ended    | How did the Pools end?                                               | For `unread`, the last read of the Source failed and the run ended `failed`. For `deadlocked`, items are left that cannot start.            |
+
+A look that read `not yet` counts as `passed`: the read worked. A standing Pool never ends by itself, so it is not in
+"Pools ended". A standing run sends no span, so no point opens its trace. Its metrics count.
 
 ## Add the alerts
 

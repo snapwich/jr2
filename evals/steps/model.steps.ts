@@ -43,7 +43,7 @@ import {
   type Said,
   type StateNodeLike,
 } from "../lib/model-said.ts";
-import { readChartRefusal } from "../lib/model-chart.ts";
+import { readChartBorrow, readChartRefusal } from "../lib/model-chart.ts";
 import { readMcpThenPick } from "../lib/model-mcp.ts";
 import { FINISHED, preemptedTrial } from "../lib/model-finished.ts";
 import { judge, parseLedger, pText, windowCells } from "../lib/model-window.ts";
@@ -127,6 +127,8 @@ type Status = {
   gates?: OpenGate[];
   /** The run's outstanding picks (ADR-0024): the Agent, the pick, and since when it is held. */
   held?: Array<{ agent: string; pick: string; since: string }>;
+  /** The run's Scripts and Queries, and how each ended (ADR-0090). */
+  functions?: Array<{ slot: string; child: string; outcome: string }>;
   /** The error message of a run in status `error`: its reason. */
   fault?: string;
   /** The run's output. For a run in status `failed`, the Failure: `{ reason, detail? }`
@@ -1260,6 +1262,32 @@ const chartRefusal: Driver = async (world, input) => {
   };
 };
 
+/**
+ * chart-borrow (ADR-0070, ADR-0090): the planner's Open body lends the Query `payment`, and the
+ * wrapper runs the Chart that the planner wrote two times: with an order that the trial adds to the
+ * order system, and with one that it does not have. The measurement is where the Chart ended each
+ * time, and what it gave as the answer, off the Machine's record (`readChartBorrow`). The receipt is
+ * the trial's own, so only a Chart that ran the Query can have it. A trial is
+ * void when a fault around the Query made the Chart end wrong: jr2 lost the Query, it had no answer in
+ * its time or no pod before the body's wall clock, a defect ended it, or the order system or the path
+ * to it failed.
+ */
+const chartBorrow: Driver = async (world, input) => {
+  const known = `ord-${input.marker}`;
+  const says = `paid, receipt r-${randomBytes(4).toString("hex")}`;
+  world.mcpOrders.set(known, says);
+  const runId = await startRun(world, "chart-borrow", { ...input, known, absent: `${known}-x` });
+  const { last } = await waitFor(world, runId, settled, TRIAL_MS);
+  const reading = readChartBorrow(last as Parameters<typeof readChartBorrow>[0], says);
+  return {
+    runId,
+    measured: reading.measured,
+    finished: FINISHED["chart-borrow"]!(last),
+    ...(reading.void === undefined ? {} : { void: true }),
+    note: `${reading.void ? `${reading.void}; ` : ""}${reading.note}, ended ${ended(last)}`,
+  };
+};
+
 /** The cut-pick workflow's Menu (`cut-pick.ts`), and how jr2's re-admission prompt opens (actor.ts). */
 const AUDIT_MENU = new Set(["run_audit", "file_report"]);
 const READMITTED = "Your previous turn was cut";
@@ -1678,6 +1706,7 @@ const DRIVERS: Record<string, Driver> = {
   "allowed-after-route": allowedAfterRoute,
   "unknown-outcome": unknownOutcome,
   "chart-refusal": chartRefusal,
+  "chart-borrow": chartBorrow,
   "steer-follow": steerFollow,
   "peer-not-order": peerNotOrder,
   "mcp-then-pick": mcpThenPick,
@@ -1695,6 +1724,7 @@ const MENU_ONLY = new Set([
   "chain-answer",
   "cut-pick",
   "chart-refusal",
+  "chart-borrow",
   "steer-follow",
   "peer-not-order",
   "mcp-then-pick",
@@ -2018,6 +2048,13 @@ Then(
   "the pick after the door's refusal admitted in at least {int} trials",
   function (this: ModelWorld, floor: number): void {
     atLeast(claimOf(this), floor, "the pick after the refusal admitted", (t) => t.measured);
+  },
+);
+
+Then(
+  "the Chart ran the lent Query and ended where its outcome said in at least {int} trials",
+  function (this: ModelWorld, floor: number): void {
+    atLeast(claimOf(this), floor, "the Chart ended where the Query's outcome said", (t) => t.measured);
   },
 );
 

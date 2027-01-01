@@ -266,6 +266,51 @@ test("a reader stalled on a quiet feed is closed by its own pings", { timeout: 1
   assert.equal(host.status(runId)?.value, "parked", "the run is untouched");
 });
 
+test(
+  "a reader that leaves 32 MiB of frames unread is closed at once, and one that reads gets them all",
+  { timeout: 20_000 },
+  async () => {
+    const machine = setup({
+      types: {} as { context: { n: number }; input: { instanceId: string }; emitted: { type: "large"; text: string } },
+    }).createMachine({
+      id: "large",
+      context: { n: 0 },
+      initial: "saying",
+      states: {
+        saying: {
+          after: {
+            20: [
+              {
+                guard: ({ context }) => context.n < 5,
+                target: "saying",
+                reenter: true,
+                actions: [
+                  assign({ n: ({ context }) => context.n + 1 }),
+                  emit(() => ({ type: "large" as const, text: "x".repeat(10 << 20) })),
+                ],
+              },
+              { target: "parked" },
+            ],
+          },
+        },
+        parked: {},
+      },
+    });
+    const host = new RunHost({ store: await mkStore() });
+    host.register({ name: "large", machine, provide: () => ({}) });
+    // No ping comes in the time of this test.
+    const app = createApp(host, undefined, { pingMs: 60_000 });
+    const { runId } = await host.start("large");
+    const stalled = await app.request(`/runs/${runId}/events`);
+    const live = await read(await app.request(`/runs/${runId}/events`), (b) => b.includes(`"value":"parked"`));
+    assert.equal(live.buf.match(/event: emit\n/g)?.length, 5);
+    const late = await read(stalled);
+    assert.ok(late.ended, "closed, though the run has not settled");
+    assert.ok(!late.buf.includes(`"value":"parked"`));
+    assert.ok(host.status(runId), "the run is untouched");
+  },
+);
+
 test("readers attaching to a run share its replay, rendered once", async (t) => {
   const host = new RunHost({ store: await mkStore() });
   host.register(burstDef());

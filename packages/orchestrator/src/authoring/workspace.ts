@@ -52,7 +52,7 @@ import {
 import type { z } from "zod";
 import { registerAmbientHandles, type AmbientHandles } from "../turns/ambient.ts";
 import { isAgent } from "../turns/agent.ts";
-import { isEffect } from "../effects/effect.ts";
+import { isEffect, programsGoneWith } from "../effects/effect.ts";
 import { failLogic, failurePayload, isFailure, type Failure, type FailureInput } from "../turns/fail.ts";
 import { refuseUnroutedLost } from "./mechanism-routes.ts";
 import {
@@ -907,13 +907,13 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * `.env` is absent: write each entry as a literal.
    */
   egress?: readonly EgressEntry[];
-  // The Command pod's image (ADR-0068). The Effector of the Workspace's Custodian makes a Command pod
-  // for each run of a credentialed command.
+  // The image of the Command pods (ADR-0068). The operator makes one Command pod for each run of such a command.
   /**
-   * The image of the Command pod, where each `command` with an Effect secret in its `env` runs for
-   * this Workspace. The pod gets the Effect secrets that the command names, and the Sandbox does
-   * not. Give an image when such a command needs tools that you keep out of the Sandbox Image, such
-   * as `terraform`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image.
+   * The image of each Command pod of this Workspace. A `command` with an Effect secret, a `pin` or
+   * `files` runs in a Command pod, and no `command` states an image of its own. The pod gets the
+   * Effect secrets that the command names, and the Sandbox does not. Give an image when such a
+   * command needs tools that you keep out of the Sandbox Image, such as `terraform`. The image needs
+   * `git` on its `PATH`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image.
    */
   effector?: { image: string };
   // ADR-0062: the bound of the project context's walk. The Harness enforces it on what the child
@@ -1039,10 +1039,11 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * clone.
  *
  * Leave out `repos` for a Workspace with no Repo Slot: its Agents and `command` Effects share
- * `/work`, as the steps of one job share a folder. The body's input is then `Workspaced<RunInput, never>`. An `http` Effect sends a
- * file of `/work` with `file(path)`. A `worktree()`, a `push`, and a `command` with an Effect secret in its
- * `env`, need a Repo Slot, so jr2 refuses them there. jr2 deletes `/work` with the Sandbox: send what
- * must stay before the body ends.
+ * `/work`, as the steps of one job share a folder. The body's input is then `Workspaced<RunInput,
+ * never>`. An `http` Effect sends a file of `/work` with `file(path)`. A `worktree()`, a `push`, and a
+ * `command` that runs on a commit need a Repo Slot, so jr2 refuses them there. A `command` runs on a
+ * commit with a `pin`, or with an Effect secret and neither `files` nor `worktree: false`. jr2 deletes
+ * `/work` with the Sandbox: send what must stay before the body ends.
  *
  * Give each run a different branch, so that two runs do not push to one branch. Make it from a
  * field of the run input, or from `instanceId` when the run input has no field that is different
@@ -1129,9 +1130,9 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   fail,
  *   isReady,
  *   jr2Setup,
+ *   passed,
  *   workspace,
  *   worktree,
- *   type CommandOutput,
  *   type Workspaced,
  * } from "@jr2/orchestrator";
  *
@@ -1140,9 +1141,6 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *
  * // The Worktree of this run. An Agent or a command that only reads `docs` uses `/work/docs/default`.
  * const buildTree = (context: BodyInput) => `${context.workspace.repos.app}/build` as const;
- *
- * const passed = (output: CommandOutput): boolean =>
- *   output.outcome === "exited" && output.code === 0;
  *
  * const body = jr2Setup({
  *   types: {} as { input: BodyInput; context: BodyInput },
@@ -1200,15 +1198,12 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   fail,
  *   isReady,
  *   jr2Setup,
+ *   passed,
  *   workspace,
  *   worktree,
- *   type CommandOutput,
  *   type HostInjectedInput,
  *   type Workspaced,
  * } from "@jr2/orchestrator";
- *
- * const passed = (output: CommandOutput): boolean =>
- *   output.outcome === "exited" && output.code === 0;
  *
  * // The run input has no field that is different for each run, so the branch comes from
  * // `instanceId`.
@@ -1496,7 +1491,8 @@ function keyOf(logic: unknown): "cwd" | "worktree" | undefined {
   if (isAgent(logic)) return (logic.definition as { workspace?: unknown }).workspace === "none" ? undefined : "cwd";
   if (!isEffect(logic)) return undefined;
   const parts = logic.effect;
-  if (parts.kind === "command") return parts.cut ? undefined : "worktree";
+  if (parts.kind === "command") return parts.cut || parts.worktree === false ? undefined : "worktree";
+  if (parts.kind === "script") return "worktree";
   return parts.kind === "http" && parts.file ? "worktree" : undefined;
 }
 
@@ -1859,7 +1855,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     if (!wrapperRef) return;
     // The Workspace is ready: its body starts now (ADR-0087).
     tellReady(wrapperRef, system as AnyActorSystem);
-    const disposeHandles = registerAmbientHandles(wrapperRef, input.handles);
+    const { nodeClass, docker } = sandboxPartsOf(invokingMachine(self));
+    const nodes = { ...(nodeClass !== undefined ? { nodeClass } : {}), docker: dockerSeatOf(docker) !== undefined };
+    const disposeHandles = registerAmbientHandles(wrapperRef, { ...input.handles, nodes });
     const detachEcho = runBindingOf(system as AnyActorSystem).echo?.(input.handles.endpoint, input.handles.sandbox);
     return () => {
       detachEcho?.();
@@ -1973,7 +1971,8 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     const binding = runBindingOf(system);
     await sweptReadsDone(binding, input.sandbox);
     await binding.final?.(input.sandbox).catch(() => {});
-    return sandboxOf(system).destroy(input.sandbox);
+    await sandboxOf(system).destroy(input.sandbox);
+    programsGoneWith(binding, input.sandbox);
   });
 
   /** The lease beside a state's own work — renewing everywhere, judging in `running` alone. */

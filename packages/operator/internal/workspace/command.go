@@ -25,13 +25,13 @@ const (
 	CommandSecretsDir = "/run/jr2/secrets"
 )
 
-// CommandPod is the pod of one Command object (ADR-0068): one container of the command's image,
-// whose first process is the guest agent, which an init container copies in as in a Sandbox. It
-// has its Workspace's Size, the Sandbox's Fence (the labels of the pair's Command policy and the
+// CommandPod is the pod of one Command object (ADR-0068): one container of the image of its
+// Workspace's Command pods, whose first process is the guest agent, which an init container copies
+// in as in a Sandbox. It has its Workspace's Size, the Sandbox's Fence (the labels of the pair's Command policy and the
 // Custodian as its only DNS server), the Sandbox's trust files, placement, Proofs and RuntimeClass, and
 // no Docker access, no User Container and no restart. It holds the secrets that its command names,
-// and no other: no key of jr2's and no push credential. Its guest agent dials only the Effector,
-// with the Command object's value.
+// none for a command with only a `pin` or `files` and none for a pinned Script (ADR-0090), and no other: no key of jr2's and no push
+// credential. Its guest agent dials only the Effector, with the Command object's value.
 //
 // in is the Input of the Command's Workspace object; k holds the Custodian's address, the
 // Effector's key and the Sandbox's CA, which the operator read from the Custodian pod.

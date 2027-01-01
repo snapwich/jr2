@@ -329,6 +329,29 @@ test("in-process: input that misses the slot's schema is the invoke's error, and
   assert.deepEqual(await ledger(r.store, r.runId), {}, "no intent row: nothing was started");
 });
 
+test("each line of the feed names the Machine that invokes the Effect, when that is not the root of the run", async () => {
+  const caller = callerOf(dispatch("intake", { input: intakeDoor, wait: true }));
+  const outer = jr2Setup({ actors: { worker: caller as never } }).createMachine({
+    id: "outer",
+    invoke: { src: "worker", id: "ISSUE-1", input: {} as never },
+  });
+  const r = await rig(dispatch("intake", { input: intakeDoor }), { extra: [def("outer", outer)] });
+  const { runId } = await r.host.start("outer");
+  const lines: Array<[string, string, string?, string?, string?]> = [];
+  r.host.subscribe(runId, (e) => e.kind === "effect" && lines.push([e.stage, e.slot, e.child, e.text, e.by]));
+  const callee = await startedRun(r.store, runId);
+  r.host.sendToGate(runId, "ISSUE-1.ctl", { type: "leave" });
+  await waitFor(() => lines.some(([stage]) => stage === "aborted"));
+  assert.ok(lines.every(([, slot, child]) => slot === "start" && child === "ISSUE-1"));
+  const [said] = lines.filter(([stage]) => stage === "output");
+  assert.equal(said?.[3], `intake: run ${callee}\n`, "the text is a whole line");
+  assert.equal(said?.[4], "jr2", "no program wrote it");
+  assert.ok(
+    r.feed.filter((e) => e.kind === "effect").every((e) => !("child" in e)),
+    "the root has no path",
+  );
+});
+
 test("in-process D1: leaving the state stops the wait, records the abort, and the callee runs on to `done`", async () => {
   const r = await rig(dispatch("intake", { input: intakeDoor, wait: true }));
   const callee = await startedRun(r.store, r.runId);

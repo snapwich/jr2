@@ -25,6 +25,13 @@ and that holds when Workspace code is root in the Sandbox.
   first packet, a Sandbox's first packet meets a policy, and a Sandbox with no pair policy reaches nothing. Nothing in
   the pod is part of the Fence. A CNI that permits a new pod's traffic for a time does not hold the Fence: a User
   Container starts with its pod, before the guest agent starts a program, and jr2 puts nothing in it.
+- **One policy of the namespace closes the pods of a function.** A script pod and a query pod
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)) have no Custodian, so they
+  are behind no Fence. `jr2 up` writes one more NetworkPolicy in the Instance's namespace, before the first such pod. It
+  selects each pod with the role of a script pod or of a query pod. It permits no egress, and it permits ingress from
+  this Instance's Orchestrator alone, to the one port where the pod takes the Orchestrator's dial
+  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). So the policy is there before each of these pods, and
+  the operator writes none for them.
 - **jr2 writes the Fence as a NetworkPolicy, and the cluster enforces it.** What enforces it is the choice of the
   cluster's admin: a CNI, or another enforcer of NetworkPolicy. jr2 writes no object that only one platform has. Where a
   platform needs one, the admin supplies it, and the Fence's Trial (below) judges the result
@@ -158,7 +165,12 @@ and that holds when Workspace code is root in the Sandbox.
   converge, also with `operator.manage: false`, `jr2 up` runs the Trial in the Instance's namespace too, on one proven
   node of each selection. One node is enough: a policy is a fact of the namespace, and the Proof says that the node's
   network enforces what the policies state. So the likely cause of a failure there is such a policy. It refuses that
-  converge only, and changes no Proof (ADR-0089).
+  converge only, and changes no Proof (ADR-0089). For an Instance with a Query, also one with no Workspace, `jr2 up`
+  runs the network part of the Trial of a query pod there too, for the same reason and with the same result: at each
+  converge, on one node that has the Proof of that Requirement, and with no Proof of its own. For an Instance with a
+  Script, the run in that namespace also has one pod with the role and the RuntimeClass of a script pod, on one proven
+  node of each selection, and it tests the egress clauses with it: the key of the wire guards the ingress of a script
+  pod, and only the policy guards its egress.
 - **The Trial tests each clause of the Fence, because jr2 does not choose what enforces it.** Its pods are in one
   namespace, `jr2-system` for a Proof, where the Trial brings a policy of its own that denies all traffic, as the
   Instance's namespace has one. One has the role, the RuntimeClass and the DNS setting of a Sandbox, and no privilege.

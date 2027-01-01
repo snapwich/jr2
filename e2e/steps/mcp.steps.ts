@@ -190,6 +190,14 @@ Then("the check passes", function (this: E2EWorld): void {
   assert.match(r.stdout + r.stderr, /check: passed/);
 });
 
+Then("the check prints the lines:", function (this: E2EWorld, table: { raw(): string[][] }): void {
+  const r = this.last;
+  assert.ok(r, "the check ran");
+  const lines = `${r.stdout}\n${r.stderr}`.split("\n").map((line) => line.trim());
+  for (const [want] of table.raw())
+    assert.ok(lines.includes(want!), `no line ${JSON.stringify(want)}:\n${lines.join("\n")}`);
+});
+
 When("I publish the Assembly and the door refuses it", async function (this: E2EWorld): Promise<void> {
   const current = this.published?.body.hash;
   assert.ok(current, "the fixture published first");

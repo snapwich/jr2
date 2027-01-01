@@ -42,6 +42,11 @@ const (
 // RuntimeClass. It is a legal name of a label and no legal name of a RuntimeClass.
 const NoRuntimeClass = "no_runtime_class"
 
+// QueryPodClass stands in the place of a RuntimeClass in the Proof of RequirementQuery: a query pod runs on the node's
+// own runtime, whatever the record names (ADR-0089). It is no RuntimeClass, no legal name of one, and no entry of a
+// record, so a change of the record takes no such Proof away.
+const QueryPodClass = "query_pod"
+
 // ProofKey is what one Proof of a node is of (ADR-0089): a Requirement, or a function that a Sandbox
 // needs and that is no Requirement.
 type ProofKey string
@@ -54,6 +59,8 @@ const (
 	RequirementNodeReach ProofKey = "node-reach"
 	RequirementLimits    ProofKey = "limits"
 	RequirementPrivilege ProofKey = "privilege"
+	// RequirementQuery: "A query pod is closed". Its Proof is for QueryPodClass alone.
+	RequirementQuery ProofKey = "query"
 )
 
 // The functions that a node proves: /work is shared by the pod's fsGroup, and with ValueFull a default ACL

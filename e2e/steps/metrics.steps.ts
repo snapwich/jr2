@@ -3,7 +3,7 @@
 // the URL of the announce line. The @kind steps apply the ServiceMonitor CRD, read the two
 // ServiceMonitors that `jr2 up` writes, and scrape the Orchestrator's Service over a port-forward.
 
-import { Given, Then, When } from "@cucumber/cucumber";
+import { Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -302,24 +302,72 @@ Then("the operator's ServiceMonitor is in jr2-system, with no label of the Insta
   assert.equal(sm.spec.endpoints?.[0]?.port, "https", JSON.stringify(sm.spec));
 });
 
+/** Scrape the Orchestrator of the scenario's namespace through a port-forward, until `holds` or for `ms`. */
+async function scrapeCluster(world: E2EWorld, holds: (s: Scrape) => boolean = () => true, ms = 0): Promise<Scraped> {
+  assert.ok(world.namespace, "a @kind scenario has its namespace");
+  const fwd = await kubectlKube.portForward({
+    namespace: world.namespace,
+    service: ORCHESTRATOR_SERVICE,
+    port: METRICS_PORT,
+  });
+  try {
+    for (const deadline = Date.now() + ms; ; await sleep(250)) {
+      const s = await scrapeAt(`${fwd.url}${METRICS_PATH}`);
+      scraped.set(world, s);
+      if (holds(s.read) || Date.now() >= deadline) return s;
+    }
+  } finally {
+    fwd.close();
+  }
+}
+
 Then(
   "a scrape through a port-forward of the Orchestrator Service's metrics port gives the Kit's version",
   async function (this: E2EWorld): Promise<void> {
-    assert.ok(this.namespace, "a @kind scenario has its namespace");
-    const fwd = await kubectlKube.portForward({
-      namespace: this.namespace,
-      service: ORCHESTRATOR_SERVICE,
-      port: METRICS_PORT,
-    });
-    try {
-      const s = await scrapeAt(`${fwd.url}${METRICS_PATH}`);
-      scraped.set(this, s);
-      assert.equal(s.status, 200, `GET /metrics answered HTTP ${s.status}: ${s.text}`);
-      assert.equal(s.type, OPENMETRICS_CONTENT_TYPE);
-      assert.ok(s.read.eof, "the text ends with # EOF");
-      assert.equal(sampleSum(s.read, "jr2_kit_info", { version: KIT_VERSION }), 1, family(s, "jr2_kit"));
-    } finally {
-      fwd.close();
-    }
+    const s = await scrapeCluster(this);
+    assert.equal(s.status, 200, `GET /metrics answered HTTP ${s.status}: ${s.text}`);
+    assert.equal(s.type, OPENMETRICS_CONTENT_TYPE);
+    assert.ok(s.read.eof, "the text ends with # EOF");
+    assert.equal(sampleSum(s.read, "jr2_kit_info", { version: KIT_VERSION }), 1, family(s, "jr2_kit"));
   },
 );
+
+// The scenarios of one worker share an Instance, so a step reads a counter two times and holds the difference.
+
+/** The scrape that a scenario noted before its run. */
+const noted = new WeakMap<E2EWorld, Scrape>();
+
+When("I note the counts of the Orchestrator", async function (this: E2EWorld): Promise<void> {
+  noted.set(this, (await scrapeCluster(this)).read);
+});
+
+/** A table of `| sample | labels | value |`: the labels as `name=value` with a space between, and the value as a whole
+ * number, or with `at least` before it. */
+type Row = { sample: string; labels: string; value: string };
+async function assertSamples(world: E2EWorld, table: DataTable, before?: Scrape): Promise<void> {
+  const rows = table.hashes() as Row[];
+  const wrong = (now: Scrape): string[] =>
+    rows.flatMap(({ sample, labels, value }) => {
+      const where = Object.fromEntries(labels.split(" ").map((pair) => pair.split("=") as [string, string]));
+      const [, least, want] = /^(at least )?(\d+)$/.exec(value)!;
+      const got = sampleSum(now, sample, where) - (before ? sampleSum(before, sample, where) : 0);
+      // A gauge has no sample for a level of 0 (ADR-0087). A counter with no sample is a wrong name or label.
+      const there = hasSample(now, sample, where) || (before === undefined && value === "0");
+      const right = there && (least ? got >= Number(want) : got === Number(want));
+      return right ? [] : [`${sample}{${labels}} is ${got}, and not ${value}`];
+    });
+  const last = await scrapeCluster(world, (now) => wrong(now).length === 0, 30_000);
+  const names = new Set(rows.map((r) => r.sample.replace(/_(total|count)$/, "")));
+  const faults = wrong(last.read);
+  assert.ok(faults.length === 0, [...faults, ...[...names].map((name) => family(last, name))].join("\n"));
+}
+
+Then("the Orchestrator counted since then:", { timeout: 90_000 }, async function (this: E2EWorld, table: DataTable) {
+  const before = noted.get(this);
+  assert.ok(before, "a step noted the counts first");
+  await assertSamples(this, table, before);
+});
+
+Then("the Orchestrator says now:", { timeout: 90_000 }, async function (this: E2EWorld, table: DataTable) {
+  await assertSamples(this, table);
+});

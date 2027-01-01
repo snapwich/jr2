@@ -759,7 +759,9 @@ export class E2EWorld {
     return { ...fwd, token };
   }
 
-  private async closeOrchestrator(): Promise<void> {
+  /** End the port-forward to the Orchestrator, if one is open. The next read opens a new one. A forward does not outlive the
+   * pod that it goes to. */
+  async closeOrchestrator(): Promise<void> {
     const opened = this.orchestrator;
     this.orchestrator = undefined;
     (await opened?.catch(() => undefined))?.close();

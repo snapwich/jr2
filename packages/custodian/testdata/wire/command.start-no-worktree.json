@@ -1,0 +1,15 @@
+{
+  "kind": "command",
+  "command": {
+    "argv": ["psql", "-f", "-"],
+    "secrets": {
+      "PGPASSWORD": {
+        "secret": "pg"
+      }
+    },
+    "stdin": "select 1;\n",
+    "tail": 4096,
+    "value": "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0"
+  },
+  "timeoutMs": 600000
+}

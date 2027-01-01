@@ -664,6 +664,76 @@ export type SandboxConfig = SandboxPlacement & {
   resources?: Size;
 };
 
+// The pods of Scripts and Queries (ADR-0052, ADR-0090). The size is by selection and not a key of a Node class: a
+// Node class is placement and nothing else.
+/** The number of ready script pods that jr2 holds for each selection of nodes that a Workspace with a Script has. */
+export type ReadyScriptPods = {
+  /** The number for each selection that `nodeClasses` does not name, the Instance's own selection too, from 0 to 256.
+   * Default 1. */
+  default?: number;
+  /** The number for the Workspaces of a Node class, from 0 to 256, by the name that `sandbox.nodeClasses` has. */
+  nodeClasses?: Readonly<Record<string, number>>;
+};
+
+/**
+ * The bounds on the pods that run the functions of Scripts and Queries. Each number is a whole number.
+ *
+ * The config load refuses:
+ * - another value: `<file> at functions.<key>: <value> is not a whole number of <0|1> or more`
+ * - another key: `<file> at functions.<key>: not a field`, and the keys that it has
+ * - more than 256 ready script pods: `<file> at functions.<key>: <value> is above 256, the most of one selection`
+ * - a Node class that the config does not have: `<file> at functions.readyScriptPods.nodeClasses.<name>:
+ *   sandbox.nodeClasses has no Node class of this name`.
+ */
+export type FunctionsConfig = {
+  /**
+   * How many ready script pods jr2 holds for each selection of nodes that a Workspace with a Script has: one number for
+   * each selection, or `{ default?, nodeClasses? }`. Default 1. A ready pod makes the first Script of a Workspace start
+   * with no wait for a new kernel, and it holds about 1.1 GiB of a node. `0` is permitted: a Script there waits for a new
+   * pod. At most 256. An Instance in which no Workflow has a Script holds none.
+   */
+  readyScriptPods?: number | ReadyScriptPods;
+  /** How many query pods can exist at one time, 1 or more. A Query above it waits, and the wait is not in its timeout.
+   * Default 16. */
+  maxQueryPods?: number;
+  /** How many query pods can start in one second, 1 or more. A Query above it waits, and the wait is not in its timeout.
+   * Default 2. */
+  queryPodStartsPerSecond?: number;
+};
+
+/** The default of `functions.readyScriptPods` for each selection (ADR-0052). */
+export const READY_SCRIPT_PODS_DEFAULT = 1;
+/** The most ready script pods of one selection. The operator refuses a converged ConfigMap with a larger size, and a test
+ * of it reads this number (packages/operator/internal/workspace/function_test.go). */
+const MAX_READY_SCRIPT_PODS = 256;
+/** The default of `functions.maxQueryPods` (ADR-0090). */
+export const MAX_QUERY_PODS_DEFAULT = 16;
+/** The default of `functions.queryPodStartsPerSecond` (ADR-0090). */
+export const QUERY_POD_STARTS_PER_SECOND_DEFAULT = 2;
+
+/** The three values of `functions`, each with its default (ADR-0052, ADR-0090). */
+export type FunctionBounds = {
+  /** How many ready script pods jr2 holds for a selection: the one of a Node class, or with no name the Instance's own. */
+  readyScriptPods(nodeClass?: string): number;
+  readonly maxQueryPods: number;
+  readonly queryPodStartsPerSecond: number;
+};
+
+/** The values of `functions`, with the defaults. The config load checked the shape (`checkFunctions`). */
+export function functionBounds(functions: FunctionsConfig | undefined): FunctionBounds {
+  const ready = functions?.readyScriptPods;
+  const sizes: ReadyScriptPods = typeof ready === "number" ? { default: ready } : (ready ?? {});
+  const standard = sizes.default ?? READY_SCRIPT_PODS_DEFAULT;
+  return {
+    readyScriptPods: (nodeClass) =>
+      nodeClass !== undefined && sizes.nodeClasses !== undefined && Object.hasOwn(sizes.nodeClasses, nodeClass)
+        ? sizes.nodeClasses[nodeClass]!
+        : standard,
+    maxQueryPods: functions?.maxQueryPods ?? MAX_QUERY_PODS_DEFAULT,
+    queryPodStartsPerSecond: functions?.queryPodStartsPerSecond ?? QUERY_POD_STARTS_PER_SECOND_DEFAULT,
+  };
+}
+
 // The PriorityClasses jr2's pods run under (ADR-0060). Absent, `jr2 up` creates two,
 // cluster-scoped, beside the CRDs.
 /**
@@ -678,8 +748,8 @@ export type PriorityClasses = {
   /** An existing PriorityClass for the Orchestrator, the operator and the Repo cache agent.
    * Default: `jr2-control`, which `jr2 up` creates. */
   control?: string;
-  /** An existing PriorityClass for the Sandboxes and the Instance Harness. Default: `jr2-sandbox`,
-   * which `jr2 up` creates. */
+  /** An existing PriorityClass for the Sandboxes, the Instance Harness, and the pods that run a Script or a Query.
+   * Default: `jr2-sandbox`, which `jr2 up` creates. */
   sandbox?: string;
 };
 
@@ -1167,6 +1237,10 @@ export type JR2Config = {
   // The history (ADR-0065): how long an ended run is kept, and the volume that keeps it.
   /** How long ended runs are kept, and the volume size. Default: `{ retain: "30d", volume: "5Gi" }`. */
   runs?: RunsConfig;
+  // The pods of Scripts and Queries (ADR-0052, ADR-0090).
+  /** How many ready script pods jr2 holds, and the two bounds on query pods. Default:
+   * `{ readyScriptPods: 1, maxQueryPods: 16, queryPodStartsPerSecond: 2 }`. See {@link FunctionsConfig}. */
+  functions?: FunctionsConfig;
   // The metrics port is always on (ADR-0087); this key only asks `jr2 up` for the ServiceMonitors.
   /** The ServiceMonitors that `jr2 up` writes for a Prometheus Operator. Default: none. The
    * Orchestrator serves its metrics on port 9464 with or without them. See {@link MetricsConfig}. */
@@ -1313,6 +1387,9 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.hooks !== undefined) checkHooks(mod.default.hooks, file);
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
+  if (mod.default.functions !== undefined) {
+    checkFunctions(mod.default.functions, Object.keys(mod.default.sandbox?.nodeClasses ?? {}), file);
+  }
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
   if (mod.default.metrics !== undefined) checkMetrics(mod.default.metrics, file);
   if (mod.default.traces !== undefined) checkTraces(mod.default.traces, file);
@@ -1740,6 +1817,54 @@ function checkSandbox(sandbox: unknown, where: string): void {
         "it, the cluster's admin accepts a lower Level for the whole cluster: `jr2 cluster accept node-reach " +
         "no-listeners`, or `jr2 cluster accept node-reach open`",
     );
+  }
+}
+
+const FUNCTIONS_HINT =
+  "functions is { readyScriptPods?, maxQueryPods?, queryPodStartsPerSecond? }, such as { maxQueryPods: 16 } (ADR-0090)";
+
+/** `functions`' SHAPE (ADR-0052, ADR-0090): whole numbers. The number of ready script pods can be 0, and the two bounds
+ * on query pods are 1 or more: with 0, each Query would wait and never run. `nodeClasses`: the names that
+ * `sandbox.nodeClasses` has. */
+export function checkFunctions(functions: unknown, nodeClasses: readonly string[], where: string): void {
+  const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const at = `${where} at functions`;
+  const whole = (value: unknown, least: 0 | 1, key: string): void => {
+    if (value === undefined || (Number.isSafeInteger(value) && (value as number) >= least)) return;
+    throw new Error(`${at}.${key}: ${JSON.stringify(value)} is not a whole number of ${least} or more (ADR-0090)`);
+  };
+  if (!isMap(functions)) throw new Error(`${at}: expected an object — ${FUNCTIONS_HINT}`);
+  for (const key of Object.keys(functions)) {
+    if (key !== "readyScriptPods" && key !== "maxQueryPods" && key !== "queryPodStartsPerSecond") {
+      throw new Error(`${at}.${key}: not a field — ${FUNCTIONS_HINT}`);
+    }
+  }
+  whole(functions["maxQueryPods"], 1, "maxQueryPods");
+  whole(functions["queryPodStartsPerSecond"], 1, "queryPodStartsPerSecond");
+  const ready = functions["readyScriptPods"];
+  const size = (value: unknown, key: string): void => {
+    whole(value, 0, key);
+    if (value === undefined || (value as number) <= MAX_READY_SCRIPT_PODS) return;
+    throw new Error(`${at}.${key}: ${value} is above ${MAX_READY_SCRIPT_PODS}, the most of one selection (ADR-0052)`);
+  };
+  if (!isMap(ready)) return size(ready, "readyScriptPods");
+  const shape = "readyScriptPods is a number or { default?, nodeClasses? } (ADR-0052)";
+  for (const key of Object.keys(ready)) {
+    if (key !== "default" && key !== "nodeClasses") {
+      throw new Error(`${at}.readyScriptPods.${key}: not a field — ${shape}`);
+    }
+  }
+  size(ready["default"], "readyScriptPods.default");
+  const sizes = ready["nodeClasses"];
+  if (sizes === undefined) return;
+  if (!isMap(sizes)) throw new Error(`${at}.readyScriptPods.nodeClasses: expected a map of names — ${shape}`);
+  for (const [name, value] of Object.entries(sizes)) {
+    if (!nodeClasses.includes(name)) {
+      throw new Error(
+        `${at}.readyScriptPods.nodeClasses.${name}: sandbox.nodeClasses has no Node class of this name (ADR-0052)`,
+      );
+    }
+    size(value, `readyScriptPods.nodeClasses.${name}`);
   }
 }
 

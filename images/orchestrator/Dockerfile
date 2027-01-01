@@ -23,6 +23,11 @@
 # closure.json equals the lockfile's closure, and the install step below asserts that npm installed
 # exactly closure.json.
 #
+# THE POD OF A FUNCTION runs this image too (ADR-0090), with another command, which the operator writes:
+# `tsx node_modules/@jr2/orchestrator/src/function/main.ts`. It takes the packages from the
+# node_modules of WORKDIR, and it writes to /tmp alone. A query pod starts that command through
+# `/usr/local/bin/jr2-launch`, which puts jr2's own seccomp filter on the pod first (ADR-0089).
+#
 # It runs as uid 65532, as each Kit container of jr2's does (ADR-0005), so that its pod meets Pod
 # Security `restricted` (ADR-0085). Its pod's `fsGroup` gives it the state volume, and an emptyDir
 # is its /tmp; it writes nothing else. No label here: `jr2.dev/kind=kit` rides the build command
@@ -66,6 +71,20 @@ RUN node -e ' \
  && mkdir /tgz \
  && (cd agent-protocol && npm pack --ignore-scripts --pack-destination /tgz) \
  && (cd orchestrator && npm pack --ignore-scripts --pack-destination /tgz)
+
+# jr2-launch, on the BUILD platform, cross-compiled: Go needs no emulation to target another arch,
+# and the Go toolchain does not survive qemu user-mode (ADR-0044). The smoke runs the foreign binary
+# under binfmt, with `asyncpreemptoff`, because the emulator mishandles Go's preemption signal. It is
+# the usage alone: an emulator has no seccomp filters. `GOPROXY=off`: the standard library alone.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS go
+ARG TARGETARCH
+WORKDIR /custodian
+COPY packages/custodian/go.mod ./
+COPY packages/custodian/internal ./internal
+COPY packages/custodian/cmd/jr2-launch ./cmd/jr2-launch
+RUN set -eux; \
+    GOPROXY=off CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-launch ./cmd/jr2-launch; \
+    GODEBUG=asyncpreemptoff=1 /out/jr2-launch 2>&1 | grep -q '^usage: jr2-launch'
 
 # ---------------------------------------------------------------------------------------------
 # The image itself.
@@ -118,7 +137,10 @@ RUN node -e ' \
   if (bad.length) { for (const b of bad) console.error(`jr2: ${b}`); process.exit(1); }' \
  && rm -rf /tmp/tgz /tmp/closure.json package.json package-lock.json \
  && test -f node_modules/@jr2/orchestrator/bin/server.ts \
+ && test -f node_modules/@jr2/orchestrator/src/function/main.ts \
  && test -f node_modules/@jr2/agent-protocol/package.json
+
+COPY --from=go --chmod=0755 /out/jr2-launch /usr/local/bin/jr2-launch
 
 USER 65532:65532
 EXPOSE 4000

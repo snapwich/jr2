@@ -10,9 +10,10 @@ Most parts of an [Instance](../reference/glossary.md#instance) run in one Kubern
 own programs for that Sandbox. In the Custodian, a [Harness](../reference/glossary.md#harness) runs each Agent's
 [Turn](../reference/glossary.md#turn), an [Effector](../reference/glossary.md#effector) runs each
 [Effect](../reference/glossary.md#effect) that holds a secret, and `proxy` holds the credentials of the work and is the
-only way out of the Sandbox. jr2's operator composes the two pods, and agent-sandbox runs the pod of the Sandbox. The
-Repo cache keeps a copy of each [Repo](../reference/glossary.md#repo). This page tells where each part runs and what it
-does.
+only way out of the Sandbox. jr2's operator composes the two pods, and agent-sandbox runs the pod of the Sandbox. A
+function of your Workflow, a [Script](../reference/glossary.md#script) or a [Query](../reference/glossary.md#query),
+runs in a pod of its own. The Repo cache keeps a copy of each [Repo](../reference/glossary.md#repo). This page tells
+where each part runs and what it does.
 
 ## Why the parts are separate
 
@@ -36,6 +37,9 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
   [Stand-ins](../reference/glossary.md#stand-in). The Effector holds the
   [Effect secrets](../reference/glossary.md#effect-secret), and `proxy` holds the
   [Held secrets](../reference/glossary.md#held-secret). [Secrets and trust](secrets-and-trust.md) tells how.
+- The function of a Script or of a Query runs neither in the Orchestrator nor in the Sandbox. It is your code, and it
+  reads text that an Agent or a service wrote. Thus its pod holds no secret and has no network, and only the
+  Orchestrator connects to it.
 - The only network of a Sandbox is its [Fence](../reference/glossary.md#fence): the Sandbox can send to its own
   Custodian and to nothing else. The Custodian carries only what the [Egress list](../reference/glossary.md#egress-list)
   permits.
@@ -67,10 +71,13 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
           for
       - **User Container**: when the Workspace names one
       - **Docker daemon**: when the Workspace has Docker access
-    - **Command pod**: runs a command that names an Effect secret
+    - **Command pod**: runs a command with an Effect secret, a pin or files, and the programs of a pinned Script
+  - **pods of a function**: closed pods in the same namespace, with no secret and no network
+    - **script pod**: runs the functions of the Scripts of one Workspace
+    - **query pod**: runs the function of one Query
   - ↑ the operator composes each pair · ↑ agent-sandbox makes the pod of each Sandbox
   - **jr2-system**: one for each cluster
-    - **operator**: composes the Custodian and the Sandbox of each Workspace
+    - **operator**: composes the Custodian and the Sandbox of each Workspace, and makes the pods of a function
   - **agent-sandbox-system**: one for each cluster
     - **agent-sandbox**: makes each Sandbox pod, and removes it when its Lease lapses
 - ↓ the Custodian calls the model provider · ↓ the Repo cache fetches from the git host
@@ -140,8 +147,11 @@ The Orchestrator does these things:
 - It asks for a Workspace: when a run enters a `workspace()`, it writes one Workspace object. The object names the
   Assembly, the Workspace in it, and the Repo urls of the run. It names no image, no Secret and no Size. Then the
   Orchestrator watches the status of the object until the Workspace ends.
-- It sends each Effect to the place where it runs. It runs a `dispatch` with no target itself: the Effect starts a run
-  of a Workflow of the same Instance.
+- It asks for the pod of each Script and of each Query: it writes one Function object, connects to the pod that the
+  operator makes, and sends it the Assembly. Then it makes each call that the function asks for: a program of a Script
+  goes to the Sandbox, and a call of a Query goes to the Instance Effector.
+- It sends each other Effect to the place where it runs. It runs a `dispatch` with no target itself: the Effect starts a
+  run of a Workflow of the same Instance.
 
 The Orchestrator makes no pod. Its Role has no right on a pod, a Secret, a Service or a NetworkPolicy, because it runs
 your code, and that code must not choose what a pod mounts. It runs no model and no Working tools.
@@ -195,11 +205,11 @@ The Instance Custodian is the Custodian that serves no Sandbox. It is one Statef
   (`workspace: "none"`). It has no Worktree and runs no program of an Agent, so its Agents can use only remote MCP
   servers. It keeps each conversation while a live run holds it. `jr2 up` adds it when a Machine has a Menu-only Agent.
 - **The [Instance Effector](../reference/glossary.md#instance-effector)** runs each `http` Effect that reads no Worktree
-  file, each `mcp` Effect, and each `dispatch` that starts a run on a different Orchestrator. It holds the token of each
-  MCP server that an `mcp` Effect calls, and the Caller token for that Orchestrator, as Effect secrets. It also serves
-  the Hooks: it holds the secret of each Hook that checks a signature with a shared secret (`mac`) and checks the
-  signature, and it sends the follow-up of a kind that posts one, such as the reply to a Slack click. `jr2 up` adds it
-  when a Machine puts an Effect there or a Hook needs it.
+  file, each `mcp` Effect, each call of a Query, and each `dispatch` that starts a run on a different Orchestrator. It
+  holds the token of each MCP server that an `mcp` Effect calls, and the Caller token for that Orchestrator, as Effect
+  secrets. It also serves the Hooks: it holds the secret of each Hook that checks a signature with a shared secret
+  (`mac`) and checks the signature, and it sends the follow-up of a kind that posts one, such as the reply to a Slack
+  click. `jr2 up` adds it when a Machine puts an Effect there or a Hook needs it.
 
 The Instance Custodian runs no Workspace code, so it is behind no Fence. The NetworkPolicies of the namespace admit only
 the Orchestrator to it. `jr2 up` keeps it off each node where no [Trial](../reference/glossary.md#trial) showed that the
@@ -211,10 +221,12 @@ The Effector is jr2's own program. It holds the secrets that an Effect uses, so 
 It reads the Sandbox only as data, through the guest agent: the value of one ref, a commit, the bytes of one file. It
 writes nothing into the Sandbox. [Effects](effects.md) tells which Effect runs where.
 
-A `command` that names an Effect secret runs in a [Command pod](../reference/glossary.md#command-pod): a pod of its own,
-which the operator makes for that one command. The Command pod holds a clone of one commit and the secrets that the
-command names, and nothing else. It is behind the Fence of the Workspace's Sandbox, and the Effector of that Workspace
-drives it. A `command` that names no secret runs in the Sandbox, beside the Agent.
+A `command` with an Effect secret, a `pin` or `files` runs in a [Command pod](../reference/glossary.md#command-pod): a
+pod of its own, which the operator makes for that one command. The Command pod holds a clone of one commit or the files
+that the command names, and the secrets that the command names. It holds nothing else, and a command with no secret has
+a Command pod with none. It is behind the Fence of the Workspace's Sandbox, and the Effector of that Workspace drives
+it. The programs of a Script with `pin: true` run in one too, with no secret. Each other `command`, and each program of
+another Script, runs in the Sandbox, beside the Agent.
 
 The Orchestrator and each Effector speak with mutual TLS, as the Orchestrator and a Harness do.
 
@@ -238,14 +250,42 @@ Sandbox cannot reach another Sandbox, another Custodian, a node, the API server 
 cluster enforces the Fence. A node where it does not hold gets no Sandbox.
 [Workspaces](workspaces.md#the-network-of-a-sandbox) tells more.
 
+## The script pod and the query pod
+
+The function of a Script runs in a [script pod](../reference/glossary.md#script-pod), and the function of a Query runs
+in a [query pod](../reference/glossary.md#query-pod). Both run the Kit image of the Orchestrator, and get the Assembly
+from the Orchestrator. Neither holds a secret, a token of Kubernetes, or the config of the Instance. A pod that a
+program of the Agent broke into thus holds nothing to take. But it holds the code of each Workflow of the Instance, so
+do not write a secret in a Workflow.
+
+| Pod        | Its kernel                | What it serves                                                                                | What the function can reach                                                   |
+| ---------- | ------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| script pod | Its own, as a Sandbox has | The Scripts of one Workspace. A Script with `pin: true` gets one that no other function used. | The programs and the files of the Sandbox, or of the clone of a pinned Script |
+| query pod  | The kernel of its node    | One Query. The pod ends with it.                                                              | The calls that the `uses` of the Query names                                  |
+
+The NetworkPolicy `jr2-close-function-pods` permits these pods no connection out. It permits one connection in, from the
+Orchestrator of the Instance. The function asks for a program or a call on that connection, and the Orchestrator
+decides. The Orchestrator refuses a call that the definition of the Query does not name.
+
+A NetworkPolicy does not see each kind of socket. So the first program of a query pod is `jr2-launch`. It puts a seccomp
+filter of jr2's own on the pod, and then becomes the program that runs the function. No process of the pod can then get
+a vsock socket or a new user namespace. When `jr2-launch` cannot put the filter on, it does not start the function. A
+script pod has a kernel of its own and needs no such filter.
+
+jr2 keeps one script pod ready for each selection of Sandbox nodes where a Workspace has a Script, so that a Script
+starts quickly. [`functions`](../reference/config.md#functions) changes how many, and limits the query pods. A ready
+script pod has used no memory of a Workspace: it counts on top of each [Size](../reference/glossary.md#size), as a
+Custodian does.
+
 ## The Sandbox
 
 The Sandbox pod runs the [Sandbox Image](../reference/glossary.md#sandbox-image) in its container `sandbox`. The first
 process of that container is the guest agent, `jr2-guest`, which an init container copies into `/opt/jr2`. The guest
 agent runs the programs and the file operations that its Custodian asks for, and it serves no other caller. Each program
-of a Working tool, each test, git, each stdio MCP server and each `command` that names no secret is a child of the guest
-agent, in the `sandbox` container. Thus the Working tools reach the tools of the image. A guest harness and the tools
-that it runs are children of the guest agent too. One Sandbox serves all the Agents of its Workspace.
+of a Working tool, each test, git, each stdio MCP server, each `command` that has no Command pod and each program of a
+Script with no `pin` is a child of the guest agent, in the `sandbox` container. Thus the Working tools reach the tools
+of the image. A guest harness and the tools that it runs are children of the guest agent too. One Sandbox serves all the
+Agents of its Workspace.
 
 No program in the Sandbox is confined by jr2. A Sandbox behaves like an ordinary Linux host. Enforcement is outside it:
 in the Fence, in the Custodian, and in the kernel of the Sandbox.
@@ -269,9 +309,10 @@ From each Workspace object, the operator makes these objects, in this order: the
 Service of the Custodian; the ConfigMap of `proxy`; the Custodian pod; and, after the Custodian is Ready, the Sandbox
 resource of agent-sandbox. It reads the image, the Size, the secrets and the Egress list of the Workspace from the
 converged facts of the Assembly, which `jr2 up` writes, and never from the object. From each Command object, it makes
-one Command pod. It makes each pod one time: a pod that is gone stays gone. The one exception is a Sandbox whose pod did
-not start in 60 seconds, because the container runtime failed or a volume of the pod was not ready: the operator makes
-that Sandbox again one time. It does so only on a node whose kubelet is 1.36 or later.
+one Command pod. From each Function object, it makes one script pod or one query pod. It makes each pod one time: a pod
+that is gone stays gone. The one exception is a Sandbox whose pod did not start in 60 seconds, because the container
+runtime failed or a volume of the pod was not ready: the operator makes that Sandbox again one time. It does so only on
+a node whose kubelet is 1.36 or later.
 
 The operator watches the pods of each pair and writes their state into the status of the Workspace object: the phase,
 the scheduler's words for a pod that waits, each container's restarts and last end, and whether a pod is lost. The
@@ -349,9 +390,11 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
 - A namespace holds one Instance. `jr2 up` refuses a namespace that a different Instance owns.
 - By default, the CLI reaches the cluster of the current kubectl context. Kubernetes RBAC decides who can read the
   Instance token.
-- The Orchestrator makes no pod. It writes a Workspace object or a Command object, and the operator makes the pods.
+- The Orchestrator makes no pod. It writes a Workspace object, a Command object or a Function object, and the operator
+  makes the pods.
 - A Harness accepts a call only from the Orchestrator, on a connection where the Orchestrator proved its key.
-- Workspace code runs only in a Sandbox and in a Command pod. It never runs in a Custodian.
+- Workspace code runs only in a Sandbox and in a Command pod. It never runs in a Custodian, a script pod or a query pod.
+- A script pod and a query pod hold no secret, and connect to nothing. Only the Orchestrator connects to them.
 - No Harness, no Effector and no secret of jr2's is in a Sandbox. An open Turn of a guest harness puts its token there,
   which `proxy` takes only for the Turn's models. The guest agent holds no secret.
 - A Sandbox reaches only its own Custodian. It reaches no other Sandbox, no other Custodian, no node and no Service of
@@ -367,6 +410,8 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
 - [Open the Console](../guides/open-the-console.md)
 - [Look inside a Sandbox](../guides/look-inside-a-sandbox.md)
 - [Watch a run](../guides/watch-a-run.md)
+- [Run a Script](../guides/run-a-script.md), [Read with a Query](../guides/read-with-a-query.md) and
+  [Set the pods of Scripts and Queries](../guides/set-the-pods-of-scripts-and-queries.md)
 - [Send the logs to a log store](../guides/send-the-logs-to-a-log-store.md)
 - [Workspaces](workspaces.md), [Secrets and trust](secrets-and-trust.md) and [Converge](converge.md)
 - The [HTTP API](../reference/http-api.md) and the [`operator`](../reference/config.md#operator) and
@@ -387,5 +432,6 @@ An upload from the Sandbox gets 403. A `push` uploads its large files with the p
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
   [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md),
-  [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)
-  and [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)
+  [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md),
+  [ADR-0089](../reference/decisions/0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md) and
+  [ADR-0090](../reference/decisions/0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)

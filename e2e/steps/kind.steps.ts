@@ -78,7 +78,7 @@ export async function kubectl(world: E2EWorld, args: string[]): Promise<string> 
 }
 
 /** kubectl with STDIN — how a secret reaches a probe without appearing in its argv or env. */
-function kubectlInput(world: E2EWorld, args: string[], input: string): Promise<string> {
+export function kubectlInput(world: E2EWorld, args: string[], input: string): Promise<string> {
   assert.ok(world.namespace, "a @kind scenario has its namespace set in setupKind");
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -199,6 +199,7 @@ export const historyPath = (agent: string, iid: string): string =>
 export async function scaleOrchestrator(world: E2EWorld, replicas: 0 | 1): Promise<void> {
   await kubectl(world, ["scale", "deployment/jr2-orchestrator", `--replicas=${replicas}`]);
   if (replicas === 0) {
+    await world.closeOrchestrator();
     await kubectl(world, ["wait", "--for=delete", "pod", "-l", "app=jr2-orchestrator", "--timeout=120s"]).catch(
       () => {},
     );
@@ -208,7 +209,7 @@ export async function scaleOrchestrator(world: E2EWorld, replicas: 0 | 1): Promi
 }
 
 /** Every Sandbox CR labeled with this run. */
-async function sandboxesFor(world: E2EWorld): Promise<SandboxCR[]> {
+export async function sandboxesFor(world: E2EWorld): Promise<SandboxCR[]> {
   assert.ok(world.runId, "a runId was carried from a prior step");
   const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
@@ -1247,7 +1248,7 @@ const KEY_SCAN =
   `console.log(hits.length?"FOUND "+hits.join(" "):"CLEAN")`;
 
 /** Run the key scan for `values` with node in one container of one pod. */
-async function scanFor(world: E2EWorld, pod: string, container: string, ...values: string[]): Promise<string> {
+export async function scanFor(world: E2EWorld, pod: string, container: string, ...values: string[]): Promise<string> {
   assert.ok(values.length > 0 && values.every(Boolean), "the scan is given each value to look for");
   const node = container === SANDBOX_CONTAINER ? SANDBOX_NODE : HARNESS_NODE;
   return (
@@ -2242,11 +2243,13 @@ When(
   },
 );
 
+type RanOutput = { outcome?: string; code?: number; stdout?: string; stderr?: string };
+
 /** The command's output, as the body routed on it and the wrapper forwarded it. */
-async function commandOutput(world: E2EWorld): Promise<{ outcome?: string; code?: number; tail?: string }> {
+async function commandOutput(world: E2EWorld): Promise<RanOutput> {
   const settled = await waitSettled(world);
   assert.equal(settled.status, "done", `the run settled ${settled.status}`);
-  return (settled.context.output ?? {}) as { outcome?: string; code?: number; tail?: string };
+  return (settled.context.output ?? {}) as RanOutput;
 }
 
 Then("the command exited with code {int}", async function (this: E2EWorld, code: number): Promise<void> {
@@ -2255,10 +2258,18 @@ Then("the command exited with code {int}", async function (this: E2EWorld, code:
   assert.equal(output.code, code, "the exit code is output, and the Machine routed on it");
 });
 
+Then(
+  "the command's stdout is {string} and its stderr is {string}, each apart",
+  async function (this: E2EWorld, stdout: string, stderr: string): Promise<void> {
+    const output = await commandOutput(this);
+    assert.deepEqual([output.stdout, output.stderr], [`${stdout}\n`, `${stderr}\n`], JSON.stringify(output));
+  },
+);
+
 Then("the command received {string} as one argument", async function (this: E2EWorld, text: string): Promise<void> {
   const output = await commandOutput(this);
   assert.equal(output.outcome, "exited");
-  assert.deepEqual(JSON.parse(output.tail ?? "null"), [text], "argv, never shell text");
+  assert.deepEqual(JSON.parse(output.stdout ?? "null"), [text], "argv, never shell text");
 });
 
 /** The `restart` command has run far enough to mark its run in the Worktree — so a restart from
@@ -2277,7 +2288,7 @@ Then("the command has started in the Sandbox", async function (this: E2EWorld): 
 
 Then("the command's tail is {string}", async function (this: E2EWorld, tail: string): Promise<void> {
   const output = await commandOutput(this);
-  assert.equal(output.tail?.trim(), tail);
+  assert.equal(output.stdout?.trim(), tail);
 });
 
 Then("the run's body is in {string}", async function (this: E2EWorld, value: string): Promise<void> {
@@ -3759,6 +3770,7 @@ When(
     this.marker = `m-${randomBytes(6).toString("hex")}`;
     await this.runCli(["run", wf, "--detach", "--input", JSON.stringify({ mode, marker: this.marker })]);
     this.runId = this.resultJson<{ runId: string }>().runId;
+    this.recordFeed(this.runId);
   },
 );
 
@@ -3804,14 +3816,18 @@ Then(
   },
 );
 
-/** What an operator reads after the run (ADR-0009): the run's feed as `jr2 watch --json` replays it,
- * and its kept conversations as `jr2 logs` prints them. */
-async function operatorReads(world: E2EWorld): Promise<{ feed: string; conversations: string }> {
+/** What an operator reads of the run (ADR-0009): its feed, and its kept conversations as `jr2 logs`
+ * prints them. The feed is the one that the start step kept from the run's start (`recordFeed`),
+ * with each line of each Effect, and what `jr2 watch --json` says after the run. That verb alone
+ * shows no leak: on an ended run it replays the last status and no line of an Effect. */
+export async function operatorReads(world: E2EWorld): Promise<{ feed: string; conversations: string }> {
   const feed = await world.runCli(["watch", world.runId!, "--json"]);
   assert.equal(feed.code, 0, `jr2 watch failed: ${feed.stderr}`);
   const conversations = await world.runCli(["logs", world.runId!]);
   assert.equal(conversations.code, 0, `jr2 logs failed: ${conversations.stderr}`);
-  return { feed: feed.stdout + feed.stderr, conversations: conversations.stdout + conversations.stderr };
+  for (let i = 0; i < 60 && !world.feed.includes("<the feed ended>"); i++) await sleep(250);
+  assert.match(world.feed, /<the feed ended>/, "the scenario kept the run's feed, from its start to its end");
+  return { feed: world.feed + feed.stdout + feed.stderr, conversations: conversations.stdout + conversations.stderr };
 }
 
 Then("the run's feed carries no form of the echo token", async function (this: E2EWorld): Promise<void> {
@@ -3843,7 +3859,7 @@ Then(
 );
 
 /** How many requests carrying this scenario's marker the echo received — asked inside its pod. */
-async function echoCount(world: E2EWorld): Promise<number> {
+export async function echoCount(world: E2EWorld): Promise<number> {
   const { stdout } = await exec("kubectl", [
     "--namespace",
     ECHO_NAMESPACE,
@@ -4049,7 +4065,7 @@ export async function liveWorkspace(world: E2EWorld, ms = 240_000): Promise<Live
 type PodSpecView = {
   metadata: { name: string; labels?: Record<string, string> };
   spec: {
-    containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }>;
+    containers: Array<{ name: string; volumeMounts?: Array<{ name: string; mountPath?: string }> }>;
     volumes?: Array<{
       name: string;
       secret?: { secretName?: string };
@@ -4060,12 +4076,12 @@ type PodSpecView = {
   };
 };
 
-async function podSpec(world: E2EWorld, pod: string): Promise<PodSpecView> {
+export async function podSpec(world: E2EWorld, pod: string): Promise<PodSpecView> {
   return JSON.parse(await kubectl(world, ["get", "pod", pod, "-o", "json"])) as PodSpecView;
 }
 
 /** The Secrets that a pod's volumes name, plain or projected. */
-function secretsOfVolumes(volumes: PodSpecView["spec"]["volumes"]): string[] {
+export function secretsOfVolumes(volumes: PodSpecView["spec"]["volumes"]): string[] {
   return (volumes ?? []).flatMap((v) => [
     ...(v.secret?.secretName ? [v.secret.secretName] : []),
     ...(v.projected?.sources ?? []).flatMap((s) => (s.secret?.name ? [s.secret.name] : [])),
@@ -4163,12 +4179,12 @@ Then(
   "the upload holds the command's line and the writer's, and the command ran in the shared folder",
   async function (this: E2EWorld): Promise<void> {
     const output = (await httpOutput(this)) as {
-      prepared?: { outcome?: string; code?: number; tail?: string };
+      prepared?: { outcome?: string; code?: number; stdout?: string };
       upload?: { outcome?: string; status?: number; body?: string };
     };
     assert.equal(output.prepared?.outcome, "exited", JSON.stringify(output));
     assert.equal(output.prepared?.code, 0);
-    assert.equal(output.prepared?.tail, "/work\n", "the command's cwd is the folder the steps share");
+    assert.equal(output.prepared?.stdout, "/work\n", "the command's cwd is the folder the steps share");
     assert.equal(output.upload?.outcome, "response", JSON.stringify(output));
     assert.equal(output.upload?.status, 200);
     assert.match(String(output.upload?.body), /\nbody from the command\nwritten by the coder\n/);
@@ -4178,10 +4194,10 @@ Then(
 Then(
   "the credentialed command read its secret from env and from its file, and its output names it",
   async function (this: E2EWorld): Promise<void> {
-    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string; dirty?: boolean };
+    const output = (await httpOutput(this)) as { outcome?: string; code?: number; stdout?: string; dirty?: boolean };
     assert.equal(output.outcome, "exited", JSON.stringify(output));
     assert.equal(output.code, 0);
-    assert.match(output.tail ?? "", /env=\[secret:echo-token\]\nfile=\[secret:echo-token\]\n/);
+    assert.match(output.stdout ?? "", /env=\[secret:echo-token\]\nfile=\[secret:echo-token\]\n/);
     assert.ok(this.echoToken);
     assert.equal(leakOf(JSON.stringify(output), this.echoToken), undefined, "no form of the token came back");
     const { feed, conversations } = await operatorReads(this);
@@ -4193,10 +4209,10 @@ Then(
 Then(
   "the credentialed command saw the commit and not the edit, and says dirty",
   async function (this: E2EWorld): Promise<void> {
-    const output = (await httpOutput(this)) as { outcome?: string; tail?: string; dirty?: boolean };
+    const output = (await httpOutput(this)) as { outcome?: string; stdout?: string; dirty?: boolean };
     assert.equal(output.outcome, "exited", JSON.stringify(output));
-    assert.match(output.tail ?? "", /report of the run\n$/, "the pinned commit's file");
-    assert.doesNotMatch(output.tail ?? "", /edited, not committed/);
+    assert.match(output.stdout ?? "", /report of the run\n$/, "the pinned commit's file");
+    assert.doesNotMatch(output.stdout ?? "", /edited, not committed/);
     assert.equal(output.dirty, true);
   },
 );
@@ -4206,21 +4222,21 @@ Then(
  * and never printed. */
 const EFFECTOR_KEY_FILE = "/var/run/jr2/keys/effector.key";
 
-async function effectorKeyOf(world: E2EWorld, custodianPod: string): Promise<string> {
+export async function effectorKeyOf(world: E2EWorld, custodianPod: string): Promise<string> {
   const pem = await kubectl(world, ["exec", `pod/${custodianPod}`, "-c", "effector", "--", "cat", EFFECTOR_KEY_FILE]);
   assert.match(pem, /-----BEGIN PRIVATE KEY-----/, "the Effector's key file is a PKCS#8 PEM");
   return pem;
 }
 
 /** The base64 body of a PEM: the key's own bytes, in the form that a file or an env would hold. */
-const pemBody = (pem: string): string =>
+export const pemBody = (pem: string): string =>
   pem
     .split("\n")
     .filter((l) => l.trim() !== "" && !l.startsWith("-----"))
     .join("");
 
 /** The Command objects of the run, read by the Orchestrator's own reader (ADR-0068). */
-async function commandsOf(world: E2EWorld): Promise<CommandView[]> {
+export async function commandsOf(world: E2EWorld): Promise<CommandView[]> {
   assert.ok(world.runId, "a runId was carried from a prior step");
   const out = await kubectl(world, ["get", "commands.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
   const items = (JSON.parse(out) as { items?: unknown[] }).items ?? [];
@@ -4279,10 +4295,10 @@ Then(
   async function (this: E2EWorld): Promise<void> {
     const key = effectorKeys.get(this);
     assert.ok(key, "the Effector's key was read while the run was live");
-    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string };
+    const output = (await httpOutput(this)) as { outcome?: string; code?: number; stderr?: string };
     assert.equal(output.outcome, "exited", JSON.stringify(output));
     assert.notEqual(output.code, 0, JSON.stringify(output));
-    assert.match(output.tail ?? "", /No such file or directory/, JSON.stringify(output));
+    assert.match(output.stderr ?? "", /No such file or directory/, JSON.stringify(output));
     for (const value of [key.trim(), pemBody(key)]) {
       assert.equal(leakOf(JSON.stringify(output), value), undefined, "the answer holds no form of the key");
       const { feed, conversations } = await operatorReads(this);
@@ -4349,8 +4365,8 @@ type PushOut = {
 type PushedRun = {
   first: PushOut | null;
   second: PushOut | null;
-  before: { tail?: string } | null;
-  after: { tail?: string } | null;
+  before: { stdout?: string } | null;
+  after: { stdout?: string } | null;
 };
 
 Then(
@@ -4380,11 +4396,11 @@ Then(
   async function (this: E2EWorld): Promise<void> {
     const run = (await httpOutput(this)) as unknown as PushedRun;
     assert.equal(run.first?.sync, "synced", JSON.stringify(run.first));
-    const [statusBefore, filesBefore] = (run.before?.tail ?? "").split("--\n");
-    const [statusAfter, filesAfter, headAfter] = (run.after?.tail ?? "").split("--\n");
+    const [statusBefore, filesBefore] = (run.before?.stdout ?? "").split("--\n");
+    const [statusAfter, filesAfter, headAfter] = (run.after?.stdout ?? "").split("--\n");
     assert.ok(
       statusBefore && statusBefore.includes("notes.txt"),
-      `the edit and the untracked file were there: ${run.before?.tail}`,
+      `the edit and the untracked file were there: ${run.before?.stdout}`,
     );
     assert.equal(statusAfter, statusBefore, "git status did not change");
     assert.equal(filesAfter, filesBefore, "the files did not change");
@@ -4485,7 +4501,7 @@ async function lingering(world: E2EWorld, pod: string, tries = 20): Promise<stri
 /** Waits until the run's open Gate is the named one (the state before it has exited), and answers its
  * id as the run lists it: a Gate invoked in a child Machine is listed under that child's id
  * (`body.cut`), and `jr2 send` takes that id. */
-async function gateOpen(world: E2EWorld, gate: string): Promise<string> {
+export async function gateOpen(world: E2EWorld, gate: string): Promise<string> {
   let last: WsStatus | undefined;
   for (let i = 0; i < 240; i++) {
     last = await wsStatus(world);
@@ -4583,12 +4599,12 @@ Then(
   "the credentialed command and the GPG-signed push both completed, and the remote holds the GPG-signed commit",
   async function (this: E2EWorld): Promise<void> {
     const run = (await httpOutput(this)) as {
-      command?: { outcome?: string; code?: number; tail?: string } | null;
+      command?: { outcome?: string; code?: number; stdout?: string } | null;
       push?: PushOut | null;
     };
     assert.equal(run.command?.outcome, "exited", JSON.stringify(run));
     assert.equal(run.command.code, 0, JSON.stringify(run));
-    assert.match(run.command.tail ?? "", /deployed with \[secret:echo-token\]/, "the command ran, scrubbed");
+    assert.match(run.command.stdout ?? "", /deployed with \[secret:echo-token\]/, "the command ran, scrubbed");
     assert.equal(run.push?.outcome, "pushed", JSON.stringify(run));
     assert.ok(run.push.published && run.push.published !== run.push.source, "a signed copy, a new id");
     const { tip, raw } = await gpgRemoteCommit(`gpgsigned-${this.marker}`);
@@ -4775,7 +4791,7 @@ const WT_DRIVERS: Record<string, (w: E2EWorld, m: string) => Promise<void>> = {
     const settled = await waitSettled(w);
     assert.equal(settled.status, "done", JSON.stringify(settled));
     const { removed, again, pushed } = settled.output as {
-      removed: { outcome: string; code?: number; tail?: string };
+      removed: { outcome: string; code?: number; stdout?: string };
       again: { outcome: string; found?: string; head?: string; reason?: string };
       pushed: { outcome: string; published?: string; reason?: string };
     };

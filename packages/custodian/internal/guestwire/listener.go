@@ -54,7 +54,7 @@ var (
 	MaxPendingPerSource = 4
 	// MaxPending is how many connections of all sources may be in the handshake or the hello at one
 	// time: a bound on the listener's goroutines. It is far above what the Sandbox and the Command
-	// pods of one Effector (commandkind.DefaultMaxPods) can fill with their own places.
+	// pods of one Workspace, of which the operator makes at most 8 at one time (ADR-0001), can fill with their own places.
 	MaxPending = 64
 )
 

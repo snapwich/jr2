@@ -12,6 +12,8 @@ import { defineEvent } from "../../src/turns/define-event.ts";
 import {
   inputKeysOf,
   isEffect,
+  arg,
+  fileAt,
   placementOf,
   type EffectLogic,
   type EffectRow,
@@ -20,12 +22,11 @@ import {
 import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
 import { commandWith } from "../../src/effects/command-effect.ts";
 import {
-  CommandOutputShape,
   createEffectorClient,
   MAX_START_BYTES,
   PushOutputShape,
   PushStartShape,
-  type CommandStartRequest,
+  type CommandPodStart,
   type PushStartRequest,
 } from "../../src/effects/effector-wire.ts";
 import { http } from "../../src/effects/http-effect.ts";
@@ -429,7 +430,7 @@ test("a push restored when its Effector no longer holds it is sent again with on
   await waitFor(() => host.status(rig.runId)?.value === "done");
 });
 
-test("a credentialed command runs in the Workspace's Effector; restored when its Effector forgot it, it is sent again with only the pinned commit", async () => {
+test("a command with an Effect secret starts at most one time: restored when its Effector no longer holds it, it settles `unknown` (ADR-0067)", async () => {
   const fake = new FakeEffector(["sandbox"]);
   const exec = new FakeHarnessExec();
   const effect = () =>
@@ -437,7 +438,7 @@ test("a credentialed command runs in the Workspace's Effector; restored when its
       exec.factory,
       ["terraform", "apply"],
       {
-        env: { AWS_SECRET: secret("aws"), KUBECONFIG: secret("kube").path },
+        secrets: { AWS_SECRET: secret("aws"), KUBECONFIG: secret("kube").path },
       },
       port(fake),
     ) as AnyEffect;
@@ -445,27 +446,28 @@ test("a credentialed command runs in the Workspace's Effector; restored when its
   const rig = await started(effect());
   await waitFor(() => fake.starts.length === 1);
   assert.equal(exec.starts.length, 0, "nothing ran in the Harness container");
-  const req = fake.starts[0]!.req as CommandStartRequest;
-  assert.deepEqual(req.command.argv, ["terraform", "apply"]);
-  assert.deepEqual(req.command.env, { AWS_SECRET: { secret: "aws" }, KUBECONFIG: { secret: "kube", path: true } });
+  const { command } = fake.starts[0]!.req as CommandPodStart;
+  assert.deepEqual(command.secrets, { AWS_SECRET: { secret: "aws" }, KUBECONFIG: { secret: "kube", path: true } });
+  assert.deepEqual(command.clone, {
+    repo: { gitDir: "app/default/.git", worktree: "app/jr2-run-1" },
+    url: "https://github.com/ourorg/app.git",
+    branch: BRANCH,
+  });
   await until(async () => Object.values(await ledger(rig.store, rig.runId)).some((r) => "pinned" in r));
   await rig.host.stop(rig.runId);
   fake.restart("sandbox");
-  fake.tip = "c".repeat(40); // the Agent moved its branch since
   const host = await restored(rig.store, effect());
-  await waitFor(() => fake.starts.length === 2);
-  const again = fake.starts[1]!.req as CommandStartRequest;
-  assert.equal(fake.starts[1]!.id, fake.starts[0]!.id, "the same Effect");
-  assert.equal(again.command.pin, "a".repeat(40), "only the commit the intent row holds");
-  fake.settle({ outcome: "exited", code: 0, tail: "applied\n" });
-  await waitFor(() => host.status(rig.runId)?.value === "done");
-  assert.equal(((host.status(rig.runId)?.context as Ctx).result as { outcome: string }).outcome, "exited");
+  await waitFor(() => host.status(rig.runId)?.value === "done" || fake.starts.length > 1);
+  assert.equal(fake.starts.length, 1, "it is not sent again");
+  const result = (host.status(rig.runId)?.context as Ctx).result as { outcome: string; reason: string };
+  assert.equal(result.outcome, "unknown");
+  assert.match(result.reason, /no longer holds it; not run again/);
 });
 
 test("a push or credentialed-command start over the bytes an Effector reads settles as its kind's own outcome: nothing is sent", async () => {
   // An Agent's pick parameter can reach the bound — a squash message, an argv part. `refused` is an
   // http outcome only (ADR-0067): a push settles `rejected` at stage `start`, nothing pushed; a
-  // command `exited` 127 with the reason in its tail.
+  // command `exited` 127 with the reason in its `stderr`.
   const fake = new FakeEffector(["sandbox"]);
   const huge = "y".repeat(MAX_START_BYTES);
   const push = await started(pushWith(port(fake), { squash: true }, new FakeSync().factory) as AnyEffect, undefined, {
@@ -488,7 +490,7 @@ test("a push or credentialed-command start over the bytes an Effector reads sett
   const command = commandWith(
     new FakeHarnessExec().factory,
     ["deploy", huge],
-    { env: { AWS: secret("aws") } },
+    { secrets: { AWS: secret("aws") } },
     port(fake),
   );
   const run = await started(command as AnyEffect);
@@ -496,29 +498,158 @@ test("a push or credentialed-command start over the bytes an Effector reads sett
   const commandOut = (run.host.status(run.runId)?.context as Ctx).result as Record<string, unknown>;
   assert.equal(commandOut.outcome, "exited");
   assert.equal(commandOut.code, 127);
-  assert.match(String(commandOut.tail), /over the 4194304 bytes an Effector reads; nothing was run\n$/);
-  assert.ok(CommandOutputShape.safeParse(commandOut).success, "a command's own outcome");
+  assert.match(String(commandOut.stderr), /over the 4194304 bytes an Effector reads; nothing was run\n$/);
   assert.equal(fake.starts.length, 0, "nothing reached the Effector");
 });
 
-test("a credentialed command with `pin` takes the approved commit from its input; `pin` with no secret is refused", async () => {
+const outOf = (rig: { host: RunHost; runId: string }) =>
+  (rig.host.status(rig.runId)?.context as Ctx).result as Record<string, unknown>;
+
+test("an `idempotent` command whose Effector lost it starts again, with the same bytes, after a restore and with no restore (ADR-0067)", async () => {
   const fake = new FakeEffector(["sandbox"]);
-  const exec = new FakeHarnessExec();
-  const effect = commandWith(
-    exec.factory,
-    ["terraform", "apply"],
-    { env: { AWS: secret("aws") }, pin: true },
-    port(fake),
-  );
-  assert.deepEqual(effect.effect.kind === "command" && effect.effect.pin, true);
-  // The load walk's pick-param check reads this: a fromPick that hands it `sha` is read.
-  assert.deepEqual(inputKeysOf(effect.effect), ["sha", "worktree"]);
+  const effect = () =>
+    commandWith(
+      new FakeHarnessExec().factory,
+      ["terraform", "apply"],
+      { secrets: { AWS: secret("aws") }, pin: true, idempotent: true },
+      port(fake),
+    ) as AnyEffect;
+  const rig = await started(effect(), undefined, { sha: "e".repeat(40) });
+  await waitFor(() => fake.starts.length === 1);
+  await rig.host.stop(rig.runId);
+  fake.restart("sandbox");
+  const host = new RunHost({ store: rig.store, ...target });
+  host.register({ name: "fx", machine: machineOf(effect(), { sha: "e".repeat(40) }), provide: () => ({}) });
+  await host.restore();
+  await waitFor(() => fake.starts.length === 2);
+  fake.restart("sandbox");
+  await waitFor(() => fake.starts.length === 3);
+  const [first, ...later] = fake.starts.map((s) => (s.req as CommandPodStart).command);
+  assert.equal(first!.clone?.pin, "e".repeat(40));
+  for (const { value, ...command } of later) {
+    assert.deepEqual({ ...command, value: first!.value }, first, "the same bytes");
+    assert.notEqual(value, first!.value, "in a new Command pod");
+  }
+  fake.settle({ outcome: "exited", ok: true, code: 0, stdout: "", stderr: "" });
+  await waitFor(() => host.status(rig.runId)?.value === "done");
+});
+
+test("a command that waits for its Command pod is in the status of the run, in the operator's words, until the pod starts (ADR-0068)", async () => {
+  const fake = new FakeEffector(["sandbox"]);
+  const effect = commandWith(new FakeHarnessExec().factory, ["npm", "test"], { pin: true }, port(fake));
   const { host, runId } = await started(effect as AnyEffect, undefined, { sha: "e".repeat(40) });
   await waitFor(() => fake.starts.length === 1);
-  assert.equal((fake.starts[0]!.req as CommandStartRequest).command.pin, "e".repeat(40));
-  fake.settle({ outcome: "exited", code: 0, tail: "" });
-  await waitFor(() => host.status(runId)?.value === "done");
-  assert.throws(() => commandWith(exec.factory, ["make"], { pin: true }), /names no secret/);
+  const message = "the Workspace ws-1 has 8 Command pods, the most that live at one time";
+  pods.setStatus({ phase: "Pending", message });
+  await waitFor(() => host.status(runId)!.waiting.some((w) => w.on === "effect"));
+  const wait = host.status(runId)!.waiting.find((w) => w.on === "effect")!;
+  assert.ok(wait.on === "effect");
+  assert.deepEqual([wait.child, wait.slot, wait.message], ["", "effect", message]);
+  pods.setStatus({ phase: "Running", pod: { started: true } });
+  await waitFor(() => !host.status(runId)!.waiting.some((w) => w.on === "effect"));
+  await host.stop(runId);
+});
+
+test("`pin: true` needs no secret: the command takes the approved commit from its input, in a Command pod", async () => {
+  const fake = new FakeEffector(["sandbox"]);
+  const effect = commandWith(new FakeHarnessExec().factory, ["npm", "test"], { pin: true }, port(fake));
+  assert.equal(placementOf(effect.effect), "sandbox");
+  // The load walk's pick-param check reads this: a fromPick that hands it `sha` is read.
+  assert.deepEqual(inputKeysOf(effect.effect), ["sha", "worktree"]);
+  const rig = await started(effect as AnyEffect, undefined, { sha: "e".repeat(40) });
+  await waitFor(() => fake.starts.length === 1);
+  const { command } = fake.starts[0]!.req as CommandPodStart;
+  assert.equal(command.clone?.pin, "e".repeat(40));
+  assert.equal(command.secrets, undefined);
+  const ran = { stdout: "ok\n", stderr: "warn\n", dirty: true };
+  fake.settle({ outcome: "exited", ok: true, code: 0, ...ran });
+  await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+  assert.deepEqual(outOf(rig), { outcome: "exited", ok: true, code: 0, ...ran });
+
+  const bad = await started(effect as AnyEffect, undefined, { sha: "main" });
+  await waitFor(() => bad.host.status(bad.runId)?.value === "faulted");
+  assert.match((bad.host.status(bad.runId)?.context as Ctx).fault!, /\(pin\): its input's sha is not a full commit id/);
+});
+
+test("`files`: a path and a sha256 of the input go on the wire; one that is missing or has another form settles 127, and never means no check (ADR-0068)", async () => {
+  const fake = new FakeEffector(["sandbox"]);
+  const effect = commandWith(
+    new FakeHarnessExec().factory,
+    ["npm", "publish", fileAt("package.tgz")],
+    {
+      secrets: { NPM_TOKEN: secret("npm-token") },
+      files: [{ to: "package.tgz", from: arg("tarball"), sha256: arg("sha256") }],
+    },
+    port(fake),
+  ) as AnyEffect;
+  const sha256 = "a".repeat(64);
+  const refused = async (input: object, why: RegExp) => {
+    const rig = await started(effect, undefined, input);
+    await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+    const out = outOf(rig);
+    assert.deepEqual([out.outcome, out.ok, out.code, out.stdout], ["exited", false, 127, ""]);
+    assert.match(String(out.stderr), why);
+    assert.ok(String(out.stderr).length < 1000, "a fault repeats a bounded part of the input");
+  };
+  const tarball = "dist/app.tgz";
+  await refused({ tarball }, /the expected sha256 of package\.tgz is not 64 lowercase hex characters; nothing was run/);
+  await refused({ tarball, sha256: "none" }, /the expected sha256/);
+  await refused({ tarball, sha256: sha256.toUpperCase() }, /the expected sha256/);
+  await refused({ tarball: "../other/app.tgz", sha256 }, /"\.\.\/other\/app\.tgz" is not a path beneath the Worktree/);
+  await refused({ tarball, sha256, worktree: "/work/app/uncut" }, /no cut made \/work\/app\/uncut/);
+  const long = "x".repeat(6000);
+  await refused({ tarball: `../${long}`, sha256 }, /^jr2: "\.\.\/x+…" is not a path beneath the Worktree/);
+  await refused({ tarball, sha256, worktree: `/work/app/${long}` }, /no cut made \/work\/app\/x+… in this Sandbox/);
+  await refused({ tarball, sha256, worktree: `/work/${long}/a` }, /x+…" names Repo Slot "x+…"/);
+  await refused({ tarball, sha256, worktree: long }, /^jr2: "x+…" is not a Worktree path/);
+  assert.equal(fake.starts.length, 0, "nothing reached the Effector");
+
+  const rig = await started(effect, undefined, { tarball, sha256 });
+  await waitFor(() => fake.starts.length === 1);
+  const { command } = fake.starts[0]!.req as CommandPodStart;
+  assert.equal(command.clone, undefined, "no commit is there");
+  assert.deepEqual(command.files, [{ to: "package.tgz", from: { worktree: "app/jr2-run-1", path: tarball }, sha256 }]);
+  fake.settle({ outcome: "not-started", ok: false, reason: "package.tgz: its sha256 is not the expected one" });
+  await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+  assert.deepEqual(outOf(rig), {
+    outcome: "exited",
+    ok: false,
+    code: 127,
+    stdout: "",
+    stderr: "jr2: package.tgz: its sha256 is not the expected one; nothing was run\n",
+  });
+});
+
+test("the `output` schema of a command in a Command pod reads the whole stdout; a cut one, and one that the schema refuses, is `invalid` (ADR-0067)", async () => {
+  const settled = async (raw: { stdout: string; cut?: boolean }) => {
+    const fake = new FakeEffector(["sandbox"]);
+    const effect = commandWith(
+      new FakeHarnessExec().factory,
+      ["npm", "test"],
+      { pin: true, tail: 4, output: z.object({ n: z.number() }) },
+      port(fake),
+    );
+    const rig = await started(effect as AnyEffect, undefined, { sha: "e".repeat(40) });
+    await waitFor(() => fake.starts.length === 1);
+    assert.equal((fake.starts[0]!.req as CommandPodStart).command.maxOutput, 1 << 20);
+    fake.settle({ outcome: "exited", ok: true, code: 0, stderr: "", ...raw });
+    await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+    return outOf(rig);
+  };
+  assert.deepEqual(await settled({ stdout: '{"n":1234567}' }), {
+    outcome: "exited",
+    ok: true,
+    code: 0,
+    value: { n: 1234567 },
+    stderr: "",
+  });
+  const invalid = { outcome: "invalid", ok: true, code: 0, stderr: "" };
+  assert.deepEqual(await settled({ stdout: '{"n":"1"}', cut: true }), {
+    ...invalid,
+    reason: "stdout is longer than 1048576 bytes, or it is not UTF-8",
+    stdout: '"1"}',
+  });
+  assert.match(String((await settled({ stdout: '{"n":"1"}' })).reason), /the output schema refused stdout — n: /);
 });
 
 test("an http whose body is a Worktree file names it, in the Workspace's Effector; restored with no Effector holding it, unknown unless idempotent (ADR-0067)", async () => {
@@ -537,7 +668,7 @@ test("an http whose body is a Worktree file names it, in the Workspace's Effecto
   const req = fake.starts[0]!.req as { kind: string; method: string; body: unknown };
   assert.equal(req.kind, "http");
   assert.equal(req.method, "PUT");
-  assert.deepEqual(req.body, { file: { worktree: "app/jr2-run-1", path: "dist/report.pdf" } });
+  assert.deepEqual(req.body, { file: { worktree: "app/jr2-run-1", path: "dist/report.pdf", sha256: null } });
   await rig.host.stop(rig.runId);
   fake.restart("sandbox");
   const host = await restored(rig.store, effect());
@@ -556,7 +687,35 @@ test("an http whose body is a Worktree file names it, in the Workspace's Effecto
   await waitFor(() => host2.status(rig2.runId)?.value === "done");
 });
 
-test("no Repo Slot: a file body is read from /work; a push and a credentialed command are refused at invoke, by reason (ADR-0051)", async () => {
+test("file(path, { sha256 }) goes on the wire, as text whatever the input gave; the output schema reads the answer (ADR-0067)", async () => {
+  const input = z.object({ hash: z.string().optional() });
+  const run = async (hash: unknown) => {
+    const fake = new FakeEffector(["sandbox"]);
+    const upload = httpFileWith(port(fake), {
+      method: "PUT",
+      url: "https://files.example.com/reports",
+      input,
+      body: file<typeof input>("a.tgz", { sha256: ({ hash }) => hash as string }),
+      output: z.object({ id: z.number() }),
+    });
+    const rig = await started(upload as AnyEffect, undefined, { ...(hash === undefined ? {} : { hash }) } as never);
+    await waitFor(() => fake.starts.length === 1);
+    return { fake, rig, sent: (fake.starts[0]!.req as { body: { file: { sha256: unknown } } }).body.file.sha256 };
+  };
+  const hash = "e".repeat(64);
+  const { fake, rig, sent } = await run(hash);
+  assert.equal(sent, hash);
+  const answer = { outcome: "response", status: 201, headers: {}, contentType: "text/plain", size: 8, sha256: hash };
+  fake.settle({ ...answer, body: '{"id":7}' });
+  await waitFor(() => rig.host.status(rig.runId)?.value === "done");
+  assert.deepEqual((rig.host.status(rig.runId)?.context as Ctx).result, { ...answer, value: { id: 7 } });
+
+  const lost = await run(undefined);
+  assert.equal(lost.sent, "undefined", "a lost value is one to compare, which the Effector refuses, never null");
+  await lost.rig.host.stop(lost.rig.runId);
+});
+
+test("no Repo Slot: a file body is read from /work; a push and a credentialed command are refused at invoke, by reason, and a command with no commit runs (ADR-0051)", async () => {
   const fake = new FakeEffector(["sandbox"]);
   const upload = httpFileWith(port(fake), {
     method: "PUT",
@@ -567,7 +726,9 @@ test("no Repo Slot: a file body is read from /work; a push and a credentialed co
   const rig = await started(upload, undefined, {}, slotless() as never);
   await waitFor(() => fake.starts.length === 1);
   // `.` is the work root itself: the Effector opens the file beneath `/work`.
-  assert.deepEqual((fake.starts[0]!.req as { body: unknown }).body, { file: { worktree: ".", path: "report.md" } });
+  assert.deepEqual((fake.starts[0]!.req as { body: unknown }).body, {
+    file: { worktree: ".", path: "report.md", sha256: null },
+  });
   await rig.host.stop(rig.runId);
 
   const refused = async (effect: AnyEffect, why: RegExp) => {
@@ -584,12 +745,41 @@ test("no Repo Slot: a file body is read from /work; a push and a credentialed co
     commandWith(
       new FakeHarnessExec().factory,
       ["terraform", "apply"],
-      { env: { TOKEN: secret("tf") } },
+      { secrets: { TOKEN: secret("tf") } },
       port(none),
     ) as AnyEffect,
-    /command "effect" runs under a Workspace with no Repo Slot: a command with an Effect secret runs against one commit/,
+    /command "effect" runs under a Workspace with no Repo Slot: a command with an Effect secret runs against one commit.*write `worktree: false`.*name the files of \/work that it reads in `files`/,
+  );
+  await refused(
+    commandWith(new FakeHarnessExec().factory, ["make"], { pin: true }, port(none)) as AnyEffect,
+    /a command with `pin: true` runs against one commit of a Repo Slot, and there is none — declare one/,
   );
   assert.equal(none.starts.length, 0, "nothing reached the Effector");
+
+  const two = new FakeEffector(["sandbox"]);
+  const sign = { secrets: { KEY: secret("cosign") }, worktree: false } as const;
+  await started(
+    commandWith(new FakeHarnessExec().factory, ["cosign", "sign"], sign, port(two)) as AnyEffect,
+    undefined,
+    {},
+    slotless() as never,
+  );
+  const files = { files: [{ to: "report.md", from: "report.md" }] };
+  await started(
+    commandWith(new FakeHarnessExec().factory, ["wc", fileAt("report.md")], files, port(two)) as AnyEffect,
+    undefined,
+    {},
+    slotless() as never,
+  );
+  await waitFor(() => two.starts.length === 2);
+  const commands = two.starts.map((s) => (s.req as CommandPodStart).command);
+  assert.ok(commands.every((c) => c.clone === undefined));
+  assert.deepEqual(commands.find((c) => c.files)?.files, [
+    { to: "report.md", from: { worktree: ".", path: "report.md" }, sha256: "none" },
+  ]);
+  for (const start of two.starts) {
+    two.settle({ outcome: "exited", ok: true, code: 0, stdout: "", stderr: "" }, start.id);
+  }
 });
 
 test("a file body has one content type: file()'s contentType and a content-type header together are refused (ADR-0067)", () => {
@@ -635,7 +825,12 @@ test("the kinds' plain data: placement, the brand, what jr2 up reads", () => {
   const exec = new FakeHarnessExec();
   const fake = new FakeEffector(["sandbox"]);
   const plain = commandWith(exec.factory, ["pnpm", "test"]);
-  const credentialed = commandWith(exec.factory, ["deploy"], { env: { TOKEN: secret("deploy-token") } }, port(fake));
+  const credentialed = commandWith(
+    exec.factory,
+    ["deploy"],
+    { secrets: { TOKEN: secret("deploy-token") } },
+    port(fake),
+  );
   const pusher = pushWith(port(fake), { sign: true, pin: true });
   const up = httpFileWith(port(fake), { method: "PUT", url: "https://x.example.com/u", body: file("a") });
   assert.equal(placementOf(plain.effect), "harness");
@@ -663,9 +858,12 @@ test("an unsigned squash is built (ADR-0067); an env that sets PATH, HOME or TMP
     "jr2 up decides whether the entry can commit it",
   );
   const exec = new FakeHarnessExec();
-  assert.throws(() => commandWith(exec.factory, ["x"], { env: { PATH: secret("abcdefgh") } }), /PATH, HOME and TMPDIR/);
   assert.throws(
-    () => commandWith(exec.factory, ["x"], { env: { TMPDIR: secret("abcdefgh") } }),
+    () => commandWith(exec.factory, ["x"], { secrets: { PATH: secret("abcdefgh") } }),
+    /PATH, HOME and TMPDIR/,
+  );
+  assert.throws(
+    () => commandWith(exec.factory, ["x"], { secrets: { TMPDIR: secret("abcdefgh") } }),
     /PATH, HOME and TMPDIR/,
   );
   assert.equal(JSON.stringify(secret("aws")), '{"secret":"aws"}', "`.path` is not in a definition's plain data");

@@ -19,8 +19,8 @@ import (
 )
 
 // release is the Agent's commit: a script that the author's command runs. It prints the secret
-// reversed, which the scrubber does not know, and exits 3.
-const release = "printf '%s\\n' \"$TOKEN\" | rev\nexit 3\n"
+// reversed, which the scrubber does not know, writes to stderr too, and exits 3.
+const release = "printf '%s\\n' \"$TOKEN\" | rev\necho to-stderr >&2\nexit 3\n"
 
 func reversed(s string) string {
 	r := []rune(s)
@@ -42,7 +42,7 @@ func TestRedteamACommandThatRunsAFileOfTheCommitGivesItsTailTheTransformedSecret
 	if out.Outcome != wire.OutcomeExited || code(out) != 3 {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
-	tail := out.Command.Tail
+	tail := stdout(out)
 	if strings.Contains(tail, tokenValue) {
 		t.Fatalf("the tail holds the secret as it is, which the scrubber knows: %q", tail)
 	}
@@ -68,8 +68,8 @@ func TestRedteamATailOfZeroKeepsTheOutputFromTheAgent(t *testing.T) {
 	if out.Outcome != wire.OutcomeExited || code(out) != 3 {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
-	if out.Command.Tail != "" {
-		t.Fatalf("a tail of 0 kept %q", out.Command.Tail)
+	if stdout(out) != "" || stderr(out) != "" {
+		t.Fatalf("a tail of 0 kept %q and %q", stdout(out), stderr(out))
 	}
 	// Out of range is still refused.
 	req.Command.Tail = -1

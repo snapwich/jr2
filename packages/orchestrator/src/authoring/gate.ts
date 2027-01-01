@@ -25,8 +25,9 @@
 //     registration carries them, with `reply`, for the door.
 //   - `look`: the Gate's own read of the fact that it waits for, once after it registers, again
 //     after each restore (a restore starts this actor again), and every `every` while it is open,
-//     until the run takes the event that `until` gives. `look: "none"` for a Gate that hears a
-//     command. `look: open` for a packaged Machine, which its composer binds with `customize()`.
+//     until the run takes the event that `until` gives. A handler that gives `relook()` makes it read
+//     again now. `look: "none"` for a Gate that hears a command. `look: open` for a packaged Machine,
+//     which its composer binds with `customize()`.
 
 import { errorOf, orchestratorLine } from "../lib/log.ts";
 import type { LogPair } from "@jr2/agent-protocol/log-line";
@@ -42,7 +43,10 @@ import type { z } from "zod";
 import { SENDER_KEY, type EventDef, type EventFrom } from "../turns/define-event.ts";
 import type { KindHooks } from "../hook-kinds/index.ts";
 import type { CallerRecord } from "../config/callers.ts";
-import type { Duration } from "../effects/effect.ts";
+import { isEffect, type Duration } from "../effects/effect.ts";
+import { endLeftReads } from "../effects/function-effect.ts";
+import type { ScriptParts } from "../effects/script-effect.ts";
+import { faultOf } from "../effects/outcome.ts";
 import { isGateSlotLogic } from "../turns/gate-brand.ts";
 import { open } from "../turns/open.ts";
 import {
@@ -54,6 +58,9 @@ import {
   wouldMove,
   type AnyActorSystem,
   type DeliveredEvent,
+  type LookCause,
+  type LookSeat,
+  type LookView,
   type Registration,
   type SourceSeat,
 } from "../turns/registration.ts";
@@ -95,26 +102,100 @@ export type Delivered<D extends readonly EventDef[]> = {
  */
 export type GateIn<Meta> = { readonly meta: Meta; readonly caller: CallerRecord };
 
+/** The brand of what `relook()` gives: what tells it apart from an event of `delivers`. */
+const RELOOK: unique symbol = Symbol.for("jr2.gate.relook");
+
+/** What `relook()` gives. */
+export type Relook = { readonly [RELOOK]: "relook" };
+
+/**
+ * Make the look of the Gate read again now. A handler of a Gate gives it when the delivery says only that something
+ * changed, and the read decides. A read that runs now, or that waits for its query pod, is not started a second time: the
+ * look reads one time more after it, also when more than one `relook()` came. The next read by `every` then counts from that
+ * read. On a Gate with no `look` there is nothing to read, and a look whose event the run took reads no more until the Gate
+ * opens again: the delivery is then `refused` with that reason.
+ *
+ * @returns The answer of the handler.
+ *
+ * @example
+ * ```ts
+ * import { z } from "zod";
+ * import type {} from "@jr2/orchestrator/hooks/github";
+ * import { defineEvent, gate, http, relook, returnedOf } from "@jr2/orchestrator";
+ *
+ * const passed = defineEvent({ name: "passed", input: z.object({}) });
+ * const status = http({
+ *   method: "GET",
+ *   url: "https://ci.example.com/status",
+ *   idempotent: true,
+ *   output: z.object({ state: z.string() }),
+ * });
+ *
+ * export const ci = gate({
+ *   delivers: [passed],
+ *   hooks: { github: { "check_suite.completed": () => relook() } },
+ *   look: {
+ *     read: status,
+ *     input: () => ({}),
+ *     every: "1h",
+ *     until: (out) => (returnedOf(out)?.state === "success" ? { type: "passed" } : undefined),
+ *   },
+ * });
+ * ```
+ *
+ * @see docs/concepts/gates.md
+ * @see docs/guides/answer-a-gate.md
+ * @see docs/reference/decisions/0011-workflow-defined-events.md
+ */
+export function relook(): Relook {
+  return { [RELOOK]: "relook" };
+}
+
+/** Did a handler give `relook()`? */
+export const isRelook = (given: unknown): given is Relook =>
+  typeof given === "object" && given !== null && (given as Partial<Relook>)[RELOOK] === "relook";
+
 /**
  * A Gate's read of the fact that it waits for (ADR-0011).
  *
- * - `read`: an `http` Effect marked `idempotent: true`, or a promise actor (`fromPromise`), which the
- *   Machine can invoke anyway and which a restore runs again. `gate()` refuses any other logic.
+ * - `read`: an `http` Effect marked `idempotent: true`, a Query, or a promise actor (`fromPromise`),
+ *   which the Machine can invoke anyway and which a restore runs again. `gate()` refuses any other
+ *   logic, and a Script too: a Script needs a Workspace, and a look often waits when none is open.
  * - `input`: the read's input, from the Gate's meta.
  * - `every`: how often the Gate looks again while it is open. Default: `"10m"`.
  * - `until`: the read's output as one event of `delivers`, or `undefined` for "not yet". Pure and
  *   synchronous, as a guard is.
  *
- * The look runs once after the Gate registers, again after each restore, and every `every` while the
- * Gate is open. It stops after the run takes its event, until the Gate opens again. A looked event
- * has the Gate as its Sender and no Caller, and the feed marks it `looked`.
+ * The look runs once after the Gate registers, again after each restore, every `every` while the
+ * Gate is open, and when a handler gives {@link relook}. It has one read at a time. It stops after the run takes its event,
+ * until the Gate opens again. A looked event has the Gate as its Sender and no Caller, and the feed marks it `looked`.
+ *
+ * A read failed when its promise rejects, or when `passed(output)` is false: a Query that did not return, or an `http` call
+ * that got no status from 200 to 299. `until` still gets each output, so it can read a 404 as an answer. A failed read never
+ * faults the run: the look reads again at the next `every`, and `jr2 gates` shows the last read, why it failed, and how many
+ * reads in a row failed.
+ *
+ * Each read with a Query starts a query pod. A read that waits for its pod, or for a bound of the Instance on query pods, has
+ * not failed, and `jr2 gates` shows why it waits. Prefer {@link relook} to a short `every`.
  */
 export type GateLook<Meta, Ev, R extends AnyActorLogic = AnyActorLogic> = {
-  readonly read: R;
+  readonly read: R & NoScriptReads<R>;
   readonly input: (meta: Meta) => InputFrom<R>;
   readonly every?: Duration;
   readonly until: (output: LookOutput<R>, meta: Meta) => Ev | undefined;
 };
+
+/**
+ * What the compiler says at the read of a look or of a Source that is a Script. `gate()` and `pool()` refuse it too
+ * (`readFault`).
+ *
+ * @internal
+ */
+export type NoScriptReads<R> = R extends { readonly effect: ScriptParts }
+  ? {
+      readonly "a Script needs a Workspace, and a look or a Source often reads when none is open: read with a Query": never;
+    }
+  : unknown;
 
 /**
  * The output of a look's read.
@@ -127,12 +208,14 @@ export type LookOutput<R> = R extends { getInitialSnapshot: (...a: never[]) => {
 
 /**
  * What a delivery did at one open Gate. The run took the event, or it did not: the handler threw,
- * its event is not in `delivers`, or the run does not take it now. A Gate whose handler gave
- * `undefined` was not a target, and its `reply` does not run.
+ * its event is not in `delivers`, or the run does not take it now. `relooked`: the handler gave `relook()`, and the look
+ * reads again. A `relook()` that the Gate cannot follow is `refused`. A Gate whose handler gave `undefined` was not a target,
+ * and its `reply` does not run.
  */
 export type GateOutcome<Ev> =
   | { readonly state: "delivered"; readonly event: Ev; readonly run: string }
-  | { readonly state: "refused"; readonly event?: Ev; readonly reason: string; readonly run: string };
+  | { readonly state: "refused"; readonly event?: Ev; readonly reason: string; readonly run: string }
+  | { readonly state: "relooked"; readonly run: string };
 
 /**
  * The text that the person who acted reads. Plain text: the Hook kind
@@ -145,11 +228,13 @@ export type GateReply<Meta, Ev> = (
 ) => string | undefined;
 
 /**
- * A handler: one event of `delivers`, or `undefined` to ignore the delivery.
+ * A handler: one event of `delivers`, `relook()`, or `undefined` to ignore the delivery.
  *
  * @internal
  */
-export type GateHandler<Meta, Ev, P = unknown> = (delivery: GateIn<Meta> & { readonly payload: P }) => Ev | undefined;
+export type GateHandler<Meta, Ev, P = unknown> = (
+  delivery: GateIn<Meta> & { readonly payload: P },
+) => Ev | Relook | undefined;
 
 /**
  * The handlers of a Gate slot, by Hook kind id and event key. Each key's payload type comes from the
@@ -157,7 +242,7 @@ export type GateHandler<Meta, Ev, P = unknown> = (delivery: GateIn<Meta> & { rea
  *
  * @internal
  */
-export type GateHooks<Meta, Ev> = KindHooks<GateIn<Meta>, Ev | undefined>;
+export type GateHooks<Meta, Ev> = KindHooks<GateIn<Meta>, Ev | Relook | undefined>;
 
 /**
  * The parts of a Gate slot, untyped: what the walk, `customize()` and the Hook's door read.
@@ -270,10 +355,30 @@ export function settlesOnItsOwn(logic: unknown): boolean {
 }
 
 /**
- * The fault of a look, or undefined when it is one that a Gate can run (ADR-0011, ADR-0067): an
- * object with `read`, `input` and `until`, a positive `every`, and a read that is an `http` Effect
- * marked `idempotent: true` or a promise actor. Any other Effect is refused, because the look runs
- * its read again after each restore and every `every`.
+ * Why a Gate's look or a Source cannot read with this logic, or undefined when it can (ADR-0011,
+ * ADR-0017): it is an `http` Effect marked `idempotent: true`, a Query, or a promise actor. Any other
+ * Effect is refused, because the read runs again after each restore and at each time that its owner
+ * reads. The text says what the read is, and the caller says whose read it is.
+ */
+export function readFault(read: unknown): string | undefined {
+  const takes = "the read is an http Effect marked idempotent: true, a Query, or a promise (fromPromise)";
+  if (!isEffect(read)) return settlesOnItsOwn(read) ? undefined : `is none of the three that it can be: ${takes}`;
+  const { effect } = read;
+  if (effect.kind === "query" || (effect.kind === "http" && effect.idempotent)) return undefined;
+  if (effect.kind === "script") {
+    return (
+      "is a Script, also not one marked idempotent: true — a Script needs a Workspace, and a read often runs when " +
+      `none is open: ${takes} (ADR-0090)`
+    );
+  }
+  const what =
+    effect.kind === "http" ? "an http Effect that is not marked idempotent: true" : `a ${effect.kind} Effect`;
+  return `is ${what} — jr2 reads again after each restore and each time that it looks: ${takes} (ADR-0067)`;
+}
+
+/**
+ * The fault of a look, or undefined when it is one that a Gate can run (ADR-0011): an object with
+ * `read`, `input` and `until`, a positive `every`, and a read that {@link readFault} takes.
  */
 export function lookFault(look: unknown): string | undefined {
   if (look === undefined || look === open || look === "none") return undefined;
@@ -290,19 +395,8 @@ export function lookFault(look: unknown): string | undefined {
       return `its look's every ${JSON.stringify(l.every)} is not a positive duration (like "90s", "10m", "2h")`;
     }
   }
-  const effect = (l.read as { effect?: { kind?: unknown; idempotent?: unknown } } | undefined)?.effect;
-  if (typeof effect === "object" && effect !== null) {
-    if (effect.kind === "http" && effect.idempotent === true) return undefined;
-    return (
-      `its look reads with ${effect.kind === "http" ? "an http Effect that is not marked idempotent: true" : `a ${String(effect.kind)} Effect`} — ` +
-      "a look reads again after each restore and every `every`, so its read is an http Effect marked idempotent: true, " +
-      "or a promise (ADR-0067)"
-    );
-  }
-  if (!settlesOnItsOwn(l.read)) {
-    return "its look's read is not an http Effect marked idempotent: true, or a promise (fromPromise)";
-  }
-  return undefined;
+  const fault = readFault(l.read);
+  return fault === undefined ? undefined : `its look's read ${fault}`;
 }
 
 /** The fault of a Gate slot's spec, or undefined. */
@@ -460,17 +554,29 @@ function gateLogic(slot: GateSlotParts | undefined, seat?: SourceSeatOf) {
     };
     const dispose = binding.table.register(registration);
     const look = slot && isBoundLook(slot.look) ? startLook(slot.look, registration, self, meta) : undefined;
+    // The Hook's door makes it read again, and the Gate inbox shows its last read.
+    if (look) registration.look = look.seat;
     return () => {
-      look?.();
-      dispose();
+      try {
+        look?.stop();
+      } finally {
+        dispose();
+      }
     };
   });
 }
 
+/** How many ended reads of one look keep their row in the ledger of the run (ADR-0067). */
+const LOOK_READS_KEPT = 20;
+
+/** The reason of a failed read as one bounded line: it can hold what a service or a function said, and `jr2 gates` prints it. */
+const shownReason = (reason: string): string => reason.slice(0, 1001).replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ");
+
 /**
- * Run a Gate's look (ADR-0011): read now, and again every `every`, until the run takes the event
- * that `until` gives. Returns the stop. The read is a child of the Gate, so it is in the run's actor
- * system: an `http` read runs through the run's Instance Effector and its ledger, as any Effect does.
+ * Run a Gate's look (ADR-0011): read now, again every `every`, and again when a handler gives `relook()`, until the run takes
+ * the event that `until` gives. It has one read at a time. The read is a child of the Gate, so it is in the run's actor
+ * system: an `http` read and the calls of a Query run through the run's Instance Effector, and each read has its row in the
+ * ledger, as any Effect does.
  * A read, an `until` or a delivery that fails is a line in the Orchestrator's log, and the Gate looks
  * again at the next `every`: it never faults the run.
  */
@@ -479,17 +585,44 @@ function startLook(
   reg: Registration,
   self: Parameters<Parameters<typeof fromCallback>[0]>[0]["self"],
   meta: unknown,
-): () => void {
+): { stop: () => void; seat: LookSeat } {
   const every = Math.min(lookEveryMs(look.every ?? LOOK_EVERY_DEFAULT) ?? 600_000, MAX_TIMER_MS);
   const binding = boundRun(self.system);
+  /** The look, as each row of its reads names it: a computed id of the Gate can change, and its path does not. */
+  const place = (reg.path ?? []).map(encodeURIComponent).join("/");
+  const readsWithEffect = (look.read as { effect?: unknown }).effect !== undefined;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let reading: { stop: () => void } | undefined;
+  let reading: AnyActorRef | undefined;
+  /** A `relook()` came during a read: read one time more after it. */
+  let latch = false;
+  let view: LookView = { failed: 0 };
+  /** The ids of the ended reads that have a row, the oldest first. */
+  const kept: string[] = [];
+  const effectOf = (read: AnyActorRef | undefined): string | undefined => {
+    const { effectId } = (read?.getSnapshot() ?? {}) as { effectId?: unknown };
+    return typeof effectId === "string" ? effectId : undefined;
+  };
+  /** A read ended. `why`: it failed. */
+  const ended = (cause: LookCause, why: string | undefined, effect?: string): void => {
+    const at = new Date().toISOString();
+    view =
+      why === undefined
+        ? { last: { at, cause, outcome: "passed" }, failed: 0 }
+        : { last: { at, cause, outcome: "failed", reason: shownReason(why) }, failed: view.failed + 1 };
+    binding?.tap?.({
+      type: "read-ended",
+      labels: { kind: "look", cause, outcome: why === undefined ? "passed" : "failed" },
+    });
+    if (effect !== undefined) kept.push(effect);
+    for (const id of kept.splice(0, kept.length - LOOK_READS_KEPT)) binding?.forgetEffect?.(id);
+  };
   const failed = (reason: string, ...facts: LogPair[]): void =>
     console.error(orchestratorLine("look-failed", ["run", reg.runId], ["gate", reg.id], ["reason", reason], ...facts));
   const again = (): void => {
     if (stopped) return;
-    timer = setTimeout(read, every);
+    if (latch) return read("relook");
+    timer = setTimeout(() => read("timer"), every);
     timer.unref?.();
   };
   const settle = (output: unknown): void => {
@@ -540,23 +673,32 @@ function startLook(
       return again();
     }
   };
-  const read = (): void => {
+  const read = (cause: LookCause): void => {
     timer = undefined;
+    latch = false;
     if (stopped) return;
     let input: unknown;
     try {
       input = look.input(meta);
     } catch (err) {
+      ended(cause, `the input of the look threw: ${errorOf(err)}`);
       failed("input-threw", ["error", errorOf(err)]);
       return again();
     }
     const actor = createActor(look.read, { input, parent: self, id: "look" });
+    const effect = effectOf(actor);
+    if (effect !== undefined) binding?.readsForLook?.(effect, place);
     let done = false;
     actor.subscribe({
       next: (snapshot) => {
         if (done) return;
         if (snapshot.status === "done") {
           done = true;
+          // A read failed also when its output did not pass (ADR-0011). `until` still gets that output: an
+          // author can read a 404 as an answer. The output of a promise read is the author's data.
+          const why = readsWithEffect ? faultOf(snapshot.output as { outcome: string }) : undefined;
+          ended(cause, why, effect);
+          if (why !== undefined) failed("read-failed", ["error", why]);
           settle(snapshot.output);
         }
       },
@@ -564,6 +706,7 @@ function startLook(
         if (done) return;
         done = true;
         reading = undefined;
+        ended(cause, errorOf(err), effect);
         failed("read-failed", ["error", errorOf(err)]);
         again();
       },
@@ -574,12 +717,41 @@ function startLook(
   // Once after the Gate registered: a change before the read is in its answer, and a change after
   // it reaches the Gate as a delivery. Not inside the registration's own start: the Gate's
   // registration and the run's save come first.
-  queueMicrotask(read);
-  return () => {
-    stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
-    reading?.stop();
-    reading = undefined;
+  let begun = false;
+  queueMicrotask(() => {
+    if (stopped) return;
+    begun = true;
+    // An Orchestrator that ended left a read. That read can be older than a change, so the look does not take its value: it
+    // ends it, and reads.
+    if (binding !== undefined) kept.push(...endLeftReads(binding, place));
+    read("start");
+  });
+  return {
+    stop: () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+      // xstate stops only the children of a Machine, and `stop()` throws on a child. This event is what xstate itself gives
+      // to one: the read ends as that of a state that exits, or parks with its host.
+      reading?.send({ type: "xstate.stop" });
+      reading = undefined;
+      // The Gate closed in the step that opened it: the read that an ended Orchestrator left ends here.
+      if (!begun && binding !== undefined && !binding.hostStopping) endLeftReads(binding, place);
+    },
+    seat: {
+      view: () => view,
+      effect: () => effectOf(reading),
+      relook: () => {
+        if (stopped) return "the run took the event of the look, and the look reads again when the Gate opens again";
+        // The first read did not begin yet: it sees the change.
+        if (!begun) return undefined;
+        if (reading !== undefined) latch = true;
+        else {
+          clearTimeout(timer);
+          read("relook");
+        }
+        return undefined;
+      },
+    },
   };
 }
 
@@ -601,7 +773,8 @@ export const plainGate: PlainGate = gateLogic(undefined);
  *   audience unset reads as `audience: "external"`, so no Agent below the Gate has it on its Menu.
  *   `createMachine` refuses an entry that the Gate's derived accepted set does not hold.
  * - `hooks`: a handler for each Hook kind id and event key. A handler reads `{ payload, meta,
- *   caller }` and gives one event of `delivers`, or `undefined` to ignore the delivery. It is pure
+ *   caller }` and gives one event of `delivers`, {@link relook} to make the look read again now, or
+ *   `undefined` to ignore the delivery. It is pure
  *   and synchronous. A throw is a refusal that the hook log keeps; it never faults the run.
  * - `look`: the Gate's read of the fact that it waits for (see {@link GateLook}), `"none"` for a
  *   Gate that hears a command, or `open` for the composer to bind with
@@ -611,7 +784,7 @@ export const plainGate: PlainGate = gateLogic(undefined);
  *
  * It throws on a spec that it cannot run: an unknown key, a `delivers` that is empty or that holds an
  * entry `defineEvent` did not make, a handler that is not a function, or a look whose read is not an
- * `http` Effect marked `idempotent: true` or a promise.
+ * `http` Effect marked `idempotent: true`, a Query or a promise.
  *
  * @example
  * ```ts
@@ -657,6 +830,7 @@ export const plainGate: PlainGate = gateLogic(undefined);
  *
  * @see docs/concepts/gates.md
  * @see docs/guides/answer-a-gate-from-a-forge.md
+ * @see docs/guides/answer-a-gate.md
  * @see docs/reference/decisions/0011-workflow-defined-events.md
  */
 export function gate<

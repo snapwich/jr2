@@ -47,7 +47,7 @@ Feature: a Machine lends its parts to a Chart
       And the instance also has the "charted" workflow
       And the orchestrator is serving
 
-    Scenario Outline: a Chart that is not TOML, names what is not lent, loops unguarded, or reads what nothing supplies
+    Scenario Outline: a Chart that is not TOML, names what is not lent, loops unguarded, can never end, or reads what nothing supplies
       When I start "charted" by HTTP with the "<chart>" Chart
       Then the start is refused with 422 and a report naming "<path>"
       And the start is refused with 422 and a report naming "<fault>"
@@ -57,6 +57,7 @@ Feature: a Machine lends its parts to a Chart
         | not-toml  | (chart)                   | the text is not TOML, line 7 column 13                             |
         | bad-src   | states.lint.invoke.src    | is not a lent actor or an Agent of this Chart; lent: coder (Agent) |
         | unguarded | states.ping.always        | cycle (ping -> pong -> ping) has an unguarded edge                 |
+        | no-way-on | states.draft              | no edge leaves this state, so the Chart stays here and never ends  |
         | dangling  | states.draft.invoke.input | context.notes is supplied by nothing                               |
 
     Scenario: jr2 run relays the door's refusal

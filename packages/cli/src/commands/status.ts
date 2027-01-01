@@ -24,6 +24,12 @@
 // A run that cut a Worktree (ADR-0075) says each one beside the result, one line per cut:
 // `worktree: <path> (<slot>), branch <branch>`, or `, detached`. The result carries `worktrees`.
 //
+// A run that waits says why beside the result, one `waiting:` line for each wait: a Workspace that waits for a node or for
+// room in the quota (ADR-0064), and a Script or a Query that waits for its pod, for a bound on the query pods, or for the
+// place of an answer in its pod (ADR-0090).
+// Then one line for each Script and each Query that it started: how it ended, the runs that it used, and the programs of a
+// Script with how each one ended.
+//
 // A failed run (ADR-0073) says its reason beside the result: `failed: <reason>`. The result's
 // `output` holds the whole Failure, `{ reason, detail? }`.
 //
@@ -56,13 +62,14 @@ import {
   loadConfig,
   type AssemblyView,
   type CallerRecord,
+  type ScriptProgram,
   type StandingView,
 } from "@jr2/orchestrator/internal";
 import { JR2Client, type FetchLike, type Incident, type ModelUsage, type RunStatus, workflowPath } from "../client.ts";
 import { readClusterReport, renderClusterReport, type ClusterReport } from "../instance-report.ts";
 import { resolveRoot, resolveTarget, targetOptions } from "../instance.ts";
 import { kubectlAdmin, kubectlKube, ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "../kube.ts";
-import { activity, result, type Io } from "../output.ts";
+import { activity, result, shownText, type Io } from "../output.ts";
 import { resolveRunId } from "../run-id.ts";
 import { parseCommand } from "../command-table.ts";
 
@@ -96,6 +103,8 @@ export async function status(args: string[], io: Io): Promise<number> {
       ...dispatchedLines(s),
       boundActivity(s),
       ...worktreeLines(s),
+      ...waitingLines(s),
+      ...functionLines(s),
       ...incidentLines(s),
       incidentsDroppedActivity(s),
       ...workspaceLines(s),
@@ -196,25 +205,65 @@ export function dispatchedLines(s: RunStatus): string[] {
   ];
 }
 
+/** The `waiting:` lines: each Workspace and each Effect of the run that waits, why, and since when (ADR-0064, ADR-0090). A
+ * wait is no fault, and nothing has ended because of it. */
+export function waitingLines(s: RunStatus): string[] {
+  return (s.waiting ?? []).map((w) => {
+    const who =
+      w.on === "function" || w.on === "effect" ? placeOf(w) : `Workspace${w.child ? ` ${shownText(w.child)}` : ""}`;
+    return `waiting: ${who}: ${shownText(w.message)} (since ${shownText(w.since, 32)})`;
+  });
+}
+
+/** An Effect by its slot, and the Machine that invokes it when that is not the root of the run. */
+const placeOf = ({ slot, child }: { slot: string; child: string }): string =>
+  `${shownText(slot)}${child ? ` in ${shownText(child)}` : ""}`;
+
+/** The most lines of Scripts and Queries that ended, and the most programs on one line, that `jr2 status` prints: the counts
+ * of ADR-0090. A look reads again and again, and the result carries the newest 50 that ended. */
+const FUNCTION_LINES = 20;
+
+/** The `script:` and `query:` lines (ADR-0090), newest last: each one that still runs, and the last ones that ended, with the
+ * older ones counted. The programs of a Script are in the order of their starts. */
+export function functionLines(s: RunStatus): string[] {
+  const all = s.functions ?? [];
+  const last = new Set(all.filter((f) => f.outcome !== "running").slice(-FUNCTION_LINES));
+  const shown = all.filter((f) => f.outcome === "running" || last.has(f));
+  const dropped = s.functionsDropped ?? 0;
+  const older = all.length - shown.length + dropped;
+  const listed = dropped > 0 ? "the result lists the newest ones" : "the result lists them all";
+  return [
+    ...(older > 0
+      ? [`functions: ${counted(older, "older Script or Query", "older Scripts and Queries")}; ${listed}`]
+      : []),
+    ...shown.map((f) => {
+      const programs = f.programs ?? [];
+      const newest = programs.slice(-FUNCTION_LINES);
+      const left = programs.length - newest.length + (f.programsDropped ?? 0);
+      const list = [
+        ...(left > 0 ? [counted(left, "older program", "older programs")] : []),
+        ...newest.map((p) => `${shownText(p.program, 64)} ${programEnd(p, f.outcome === "running")}`),
+      ];
+      return (
+        `${f.kind}: ${placeOf(f)} ${shownText(f.outcome, 32)}, ${counted(f.runs, "run", "runs")}` +
+        (list.length ? `: ${list.join(", ")}` : "")
+      );
+    }),
+  ];
+}
+
+/** How one program of a Script ended, in few words. One with no outcome runs, or jr2 ended it with its Script. */
+function programEnd({ outcome, code, signal }: ScriptProgram, running: boolean): string {
+  if (outcome === undefined) return running ? "running" : "ended with the Script";
+  if (outcome === "exited") return `exit ${count(code)}`;
+  if (outcome === "killed" && signal !== undefined) return `killed by ${shownText(signal, 32)}`;
+  return outcome === "not-started" ? "not started" : shownText(outcome, 32);
+}
+
 /** The `worktree:` lines for the Worktrees this run's cuts made (ADR-0075), oldest first. */
 export function worktreeLines(s: RunStatus): string[] {
   return (s.worktrees ?? []).map(
     (w) => `worktree: ${w.path} (${w.slot}), ${w.branch === null ? "detached" : `branch ${w.branch}`}`,
-  );
-}
-
-/** The most characters of one name or text that an Incident or figures line prints. */
-const SHOWN_TEXT = 300;
-
-/** A name or text of the run's record, safe to print: a string cut to `max` characters, with each
- * control character, line separator and direction override as U+FFFD, so it cannot end the line,
- * move the cursor or reorder what a terminal shows. A value that is not a string is `?`. */
-export function shownText(v: unknown, max = SHOWN_TEXT): string {
-  if (typeof v !== "string") return "?";
-  const cut = [...v].slice(0, max).join("");
-  return (
-    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
-    (cut.length < v.length ? "…" : "")
   );
 }
 

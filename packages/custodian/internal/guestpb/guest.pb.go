@@ -527,6 +527,7 @@ type ToGuest struct {
 	//	*ToGuest_Rename
 	//	*ToGuest_Remove
 	//	*ToGuest_DefaultAcl
+	//	*ToGuest_FillFile
 	Frame         isToGuest_Frame `protobuf_oneof:"frame"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -783,6 +784,15 @@ func (x *ToGuest) GetDefaultAcl() *DefaultAcl {
 	return nil
 }
 
+func (x *ToGuest) GetFillFile() *FillFile {
+	if x != nil {
+		if x, ok := x.Frame.(*ToGuest_FillFile); ok {
+			return x.FillFile
+		}
+	}
+	return nil
+}
+
 type isToGuest_Frame interface {
 	isToGuest_Frame()
 }
@@ -902,6 +912,11 @@ type ToGuest_DefaultAcl struct {
 	DefaultAcl *DefaultAcl `protobuf:"bytes,24,opt,name=default_acl,json=defaultAcl,oneof"`
 }
 
+type ToGuest_FillFile struct {
+	// Opens a call, in a Command pod alone: make a file whose text can hold secrets.
+	FillFile *FillFile `protobuf:"bytes,25,opt,name=fill_file,json=fillFile,oneof"`
+}
+
 func (*ToGuest_Spawn) isToGuest_Frame() {}
 
 func (*ToGuest_Stdin) isToGuest_Frame() {}
@@ -947,6 +962,8 @@ func (*ToGuest_Rename) isToGuest_Frame() {}
 func (*ToGuest_Remove) isToGuest_Frame() {}
 
 func (*ToGuest_DefaultAcl) isToGuest_Frame() {}
+
+func (*ToGuest_FillFile) isToGuest_Frame() {}
 
 // FromGuest is one frame from the guest agent to the Harness or the Effector.
 type FromGuest struct {
@@ -1509,7 +1526,12 @@ type Spawn struct {
 	// and nothing else of its own env.
 	Env map[string]string `protobuf:"bytes,2,rep,name=env" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// The folder that the process starts in, absolute.
-	Cwd *string `protobuf:"bytes,3,opt,name=cwd" json:"cwd,omitempty"`
+	//
+	// Types that are valid to be assigned to Folder:
+	//
+	//	*Spawn_Cwd
+	//	*Spawn_CwdNoLink
+	Folder isSpawn_Folder `protobuf_oneof:"folder"`
 	// True: its stdin is a pipe, which Stdin and StdinEnd use. False: its stdin is /dev/null.
 	Stdin *bool `protobuf:"varint,4,opt,name=stdin" json:"stdin,omitempty"`
 	// What becomes of the process group when the connection ends.
@@ -1576,9 +1598,27 @@ func (x *Spawn) GetEnv() map[string]string {
 	return nil
 }
 
+func (x *Spawn) GetFolder() isSpawn_Folder {
+	if x != nil {
+		return x.Folder
+	}
+	return nil
+}
+
 func (x *Spawn) GetCwd() string {
-	if x != nil && x.Cwd != nil {
-		return *x.Cwd
+	if x != nil {
+		if x, ok := x.Folder.(*Spawn_Cwd); ok {
+			return x.Cwd
+		}
+	}
+	return ""
+}
+
+func (x *Spawn) GetCwdNoLink() string {
+	if x != nil {
+		if x, ok := x.Folder.(*Spawn_CwdNoLink); ok {
+			return x.CwdNoLink
+		}
 	}
 	return ""
 }
@@ -1635,6 +1675,26 @@ func (x *Spawn) GetSecretEnv() map[string]*SecretRef {
 	}
 	return nil
 }
+
+type isSpawn_Folder interface {
+	isSpawn_Folder()
+}
+
+type Spawn_Cwd struct {
+	// This one. The guest agent follows each link of the path.
+	Cwd string `protobuf:"bytes,3,opt,name=cwd,oneof"`
+}
+
+type Spawn_CwdNoLink struct {
+	// This one, and no part of the path is a link. The guest agent opens the folder with openat2(2), and the process
+	// starts in the folder that it opened, so a link that a program puts there later has no effect. A link is ELOOP,
+	// and a kernel with no openat2 is ENOSYS. The peer names a folder in this way after it judged the path.
+	CwdNoLink string `protobuf:"bytes,10,opt,name=cwd_no_link,json=cwdNoLink,oneof"`
+}
+
+func (*Spawn_Cwd) isSpawn_Folder() {}
+
+func (*Spawn_CwdNoLink) isSpawn_Folder() {}
 
 type isSpawn_Oom interface {
 	isSpawn_Oom()
@@ -3751,6 +3811,168 @@ func (x *DefaultAcl) GetPath() string {
 	return ""
 }
 
+// FillFile makes one new file of `files` of a command: one of the form `{ to, text }`, whose text the author wrote
+// and which can hold secrets (ADR-0068). The text comes in parts, and a secret is a name and never a value. The guest
+// agent reads each value from the pod's secret files, as for `value_of` of a SecretRef, and writes the parts one after
+// the other with nothing between them. The file has the mode 0644, whatever the umask is. The folder of the file is
+// there, and a name that is there, also a link, is EEXIST. A FillFile that fails leaves no file. EINVAL where the pod
+// is not a Command pod, and when the parts hold more than 1 MiB of literal text in all. The answer: Done or Error. No
+// answer says the size or a hash of the file, and no Error holds a value, because each one tells something about a
+// secret.
+// A `from` file of a command needs no request of its own. The Effector reads it from the Sandbox's guest agent with a
+// StreamRead, where ReadOpened gives the count of its hard links, and writes it here with a StreamWrite of the mode
+// 0644. It makes the sha256 of the bytes on the way and compares it before it sends a Spawn.
+type FillFile struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The root of the path: the folder that the guest agent's peer made for the files of the command.
+	Root *string `protobuf:"bytes,1,opt,name=root" json:"root,omitempty"`
+	// The file, beneath the root: the `to` of the entry.
+	Path *string `protobuf:"bytes,2,opt,name=path" json:"path,omitempty"`
+	// The text, in its order. None makes an empty file.
+	Parts         []*FillPart `protobuf:"bytes,3,rep,name=parts" json:"parts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FillFile) Reset() {
+	*x = FillFile{}
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FillFile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FillFile) ProtoMessage() {}
+
+func (x *FillFile) ProtoReflect() protoreflect.Message {
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FillFile.ProtoReflect.Descriptor instead.
+func (*FillFile) Descriptor() ([]byte, []int) {
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *FillFile) GetRoot() string {
+	if x != nil && x.Root != nil {
+		return *x.Root
+	}
+	return ""
+}
+
+func (x *FillFile) GetPath() string {
+	if x != nil && x.Path != nil {
+		return *x.Path
+	}
+	return ""
+}
+
+func (x *FillFile) GetParts() []*FillPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+// FillPart is one part of the text of a FillFile.
+type FillPart struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// What the part is.
+	//
+	// Types that are valid to be assigned to Part:
+	//
+	//	*FillPart_Text
+	//	*FillPart_Secret
+	Part          isFillPart_Part `protobuf_oneof:"part"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FillPart) Reset() {
+	*x = FillPart{}
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FillPart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FillPart) ProtoMessage() {}
+
+func (x *FillPart) ProtoReflect() protoreflect.Message {
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FillPart.ProtoReflect.Descriptor instead.
+func (*FillPart) Descriptor() ([]byte, []int) {
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *FillPart) GetPart() isFillPart_Part {
+	if x != nil {
+		return x.Part
+	}
+	return nil
+}
+
+func (x *FillPart) GetText() string {
+	if x != nil {
+		if x, ok := x.Part.(*FillPart_Text); ok {
+			return x.Text
+		}
+	}
+	return ""
+}
+
+func (x *FillPart) GetSecret() string {
+	if x != nil {
+		if x, ok := x.Part.(*FillPart_Secret); ok {
+			return x.Secret
+		}
+	}
+	return ""
+}
+
+type isFillPart_Part interface {
+	isFillPart_Part()
+}
+
+type FillPart_Text struct {
+	// Literal text of the author.
+	Text string `protobuf:"bytes,1,opt,name=text,oneof"`
+}
+
+type FillPart_Secret struct {
+	// The value of the secret of this name, with one newline at its end taken off. A secret that is not there is
+	// ENOENT.
+	Secret string `protobuf:"bytes,2,opt,name=secret,oneof"`
+}
+
+func (*FillPart_Text) isFillPart_Part() {}
+
+func (*FillPart_Secret) isFillPart_Part() {}
+
 // MemoryKill says that processes of the Sandbox were killed for memory. The guest agent sends a kill of its
 // guard before it ends the processes, so that kill comes before their Exit. While no connection is open, the
 // guest agent keeps a bounded list of kills, and it sends them after the next Hello.
@@ -3775,7 +3997,7 @@ type MemoryKill struct {
 
 func (x *MemoryKill) Reset() {
 	*x = MemoryKill{}
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[46]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3787,7 +4009,7 @@ func (x *MemoryKill) String() string {
 func (*MemoryKill) ProtoMessage() {}
 
 func (x *MemoryKill) ProtoReflect() protoreflect.Message {
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[46]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3800,7 +4022,7 @@ func (x *MemoryKill) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryKill.ProtoReflect.Descriptor instead.
 func (*MemoryKill) Descriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{46}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *MemoryKill) GetLimitBytes() uint64 {
@@ -3882,7 +4104,7 @@ type GuardKill struct {
 
 func (x *GuardKill) Reset() {
 	*x = GuardKill{}
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[47]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3894,7 +4116,7 @@ func (x *GuardKill) String() string {
 func (*GuardKill) ProtoMessage() {}
 
 func (x *GuardKill) ProtoReflect() protoreflect.Message {
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[47]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3907,7 +4129,7 @@ func (x *GuardKill) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardKill.ProtoReflect.Descriptor instead.
 func (*GuardKill) Descriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{47}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GuardKill) GetPeakBytes() uint64 {
@@ -3938,7 +4160,7 @@ type KilledProcess struct {
 
 func (x *KilledProcess) Reset() {
 	*x = KilledProcess{}
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[48]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3950,7 +4172,7 @@ func (x *KilledProcess) String() string {
 func (*KilledProcess) ProtoMessage() {}
 
 func (x *KilledProcess) ProtoReflect() protoreflect.Message {
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[48]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3963,7 +4185,7 @@ func (x *KilledProcess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KilledProcess.ProtoReflect.Descriptor instead.
 func (*KilledProcess) Descriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{48}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *KilledProcess) GetName() string {
@@ -3993,7 +4215,7 @@ type KernelKill struct {
 
 func (x *KernelKill) Reset() {
 	*x = KernelKill{}
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[49]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4005,7 +4227,7 @@ func (x *KernelKill) String() string {
 func (*KernelKill) ProtoMessage() {}
 
 func (x *KernelKill) ProtoReflect() protoreflect.Message {
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[49]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4018,7 +4240,7 @@ func (x *KernelKill) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KernelKill.ProtoReflect.Descriptor instead.
 func (*KernelKill) Descriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{49}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *KernelKill) GetProcesses() uint32 {
@@ -4050,7 +4272,7 @@ type MemoryPeak struct {
 
 func (x *MemoryPeak) Reset() {
 	*x = MemoryPeak{}
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[50]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4062,7 +4284,7 @@ func (x *MemoryPeak) String() string {
 func (*MemoryPeak) ProtoMessage() {}
 
 func (x *MemoryPeak) ProtoReflect() protoreflect.Message {
-	mi := &file_jr2_guest_v1_guest_proto_msgTypes[50]
+	mi := &file_jr2_guest_v1_guest_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4075,7 +4297,7 @@ func (x *MemoryPeak) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryPeak.ProtoReflect.Descriptor instead.
 func (*MemoryPeak) Descriptor() ([]byte, []int) {
-	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{50}
+	return file_jr2_guest_v1_guest_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *MemoryPeak) GetPeakBytes() uint64 {
@@ -4096,7 +4318,7 @@ var File_jr2_guest_v1_guest_proto protoreflect.FileDescriptor
 
 const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\n" +
-	"\x18jr2/guest/v1/guest.proto\x12\fjr2.guest.v1\x1a\x18jr2/guest/v1/limit.proto\"\x8b\t\n" +
+	"\x18jr2/guest/v1/guest.proto\x12\fjr2.guest.v1\x1a\x18jr2/guest/v1/limit.proto\"\xc2\t\n" +
 	"\aToGuest\x12 \n" +
 	"\x04call\x18\x01 \x01(\rB\fº\x18\b\b\x01\x10\xff\xff\xff\xff\x0fR\x04call\x12+\n" +
 	"\x05spawn\x18\x02 \x01(\v2\x13.jr2.guest.v1.SpawnH\x00R\x05spawn\x12+\n" +
@@ -4124,7 +4346,8 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\x06rename\x18\x16 \x01(\v2\x14.jr2.guest.v1.RenameH\x00R\x06rename\x12.\n" +
 	"\x06remove\x18\x17 \x01(\v2\x14.jr2.guest.v1.RemoveH\x00R\x06remove\x12;\n" +
 	"\vdefault_acl\x18\x18 \x01(\v2\x18.jr2.guest.v1.DefaultAclH\x00R\n" +
-	"defaultAclB\a\n" +
+	"defaultAcl\x125\n" +
+	"\tfill_file\x18\x19 \x01(\v2\x16.jr2.guest.v1.FillFileH\x00R\bfillFileB\a\n" +
 	"\x05frame\"\xfd\b\n" +
 	"\tFromGuest\x12 \n" +
 	"\x04call\x18\x01 \x01(\rB\fº\x18\b\b\x00\x10\xff\xff\xff\xff\x0fR\x04call\x12+\n" +
@@ -4162,16 +4385,18 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\x04code\x18\x01 \x01(\tB\n" +
 	"º\x18\x06\x18\x02 \x150\aR\x04code\x12\"\n" +
 	"\amessage\x18\x02 \x01(\tB\bº\x18\x04 \x80\x80\x04R\amessage\"\x06\n" +
-	"\x04Done\"\xdd\x04\n" +
+	"\x04Done\"\x98\x05\n" +
 	"\x05Spawn\x12\"\n" +
 	"\x04argv\x18\x01 \x03(\tB\x0eº\x18\n" +
 	" \x80\x80@(\x80\x80@0\x01R\x04argv\x12H\n" +
-	"\x03env\x18\x02 \x03(\v2\x1c.jr2.guest.v1.Spawn.EnvEntryB\x18º\x18\x14 \x80\x80@(\x80\x80\x040\x01:\b\x18\x01 \x80\x80@0\x06R\x03env\x12\x1e\n" +
-	"\x03cwd\x18\x03 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02R\x03cwd\x12\x14\n" +
+	"\x03env\x18\x02 \x03(\v2\x1c.jr2.guest.v1.Spawn.EnvEntryB\x18º\x18\x14 \x80\x80@(\x80\x80\x040\x01:\b\x18\x01 \x80\x80@0\x06R\x03env\x12 \n" +
+	"\x03cwd\x18\x03 \x01(\tB\fº\x18\b\x18\x01 \x80\x80\x040\x02H\x00R\x03cwd\x12-\n" +
+	"\vcwd_no_link\x18\n" +
+	" \x01(\tB\vº\x18\a\x18\x01 \x80 0\x03H\x00R\tcwdNoLink\x12\x14\n" +
 	"\x05stdin\x18\x04 \x01(\bR\x05stdin\x12*\n" +
 	"\x06at_end\x18\x05 \x01(\x0e2\x13.jr2.guest.v1.AtEndR\x05atEnd\x128\n" +
-	"\room_score_adj\x18\x06 \x01(\x05B\x12º\x18\x0e\b\x98\xf8\xff\xff\xff\xff\xff\xff\xff\x01\x10\xe8\aH\x00R\voomScoreAdj\x128\n" +
-	"\voom_inherit\x18\t \x01(\v2\x15.jr2.guest.v1.InheritH\x00R\n" +
+	"\room_score_adj\x18\x06 \x01(\x05B\x12º\x18\x0e\b\x98\xf8\xff\xff\xff\xff\xff\xff\xff\x01\x10\xe8\aH\x01R\voomScoreAdj\x128\n" +
+	"\voom_inherit\x18\t \x01(\v2\x15.jr2.guest.v1.InheritH\x01R\n" +
 	"oomInherit\x12#\n" +
 	"\rguest_harness\x18\a \x01(\bR\fguestHarness\x12U\n" +
 	"\n" +
@@ -4181,7 +4406,8 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aU\n" +
 	"\x0eSecretEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12-\n" +
-	"\x05value\x18\x02 \x01(\v2\x17.jr2.guest.v1.SecretRefR\x05value:\x028\x01B\x05\n" +
+	"\x05value\x18\x02 \x01(\v2\x17.jr2.guest.v1.SecretRefR\x05value:\x028\x01B\b\n" +
+	"\x06folderB\x05\n" +
 	"\x03oom\"\t\n" +
 	"\aInherit\"e\n" +
 	"\tSecretRef\x12(\n" +
@@ -4296,7 +4522,15 @@ const file_jr2_guest_v1_guest_proto_rawDesc = "" +
 	"\n" +
 	"DefaultAcl\x12\x1f\n" +
 	"\x04root\x18\x01 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x03R\x04root\x12\x1f\n" +
-	"\x04path\x18\x02 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x04R\x04path\"\xf9\x01\n" +
+	"\x04path\x18\x02 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x04R\x04path\"\x83\x01\n" +
+	"\bFillFile\x12\x1f\n" +
+	"\x04root\x18\x01 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x03R\x04root\x12\x1f\n" +
+	"\x04path\x18\x02 \x01(\tB\vº\x18\a\x18\x01 \x80 0\x04R\x04path\x125\n" +
+	"\x05parts\x18\x03 \x03(\v2\x16.jr2.guest.v1.FillPartB\aº\x18\x03(\x80\bR\x05parts\"Y\n" +
+	"\bFillPart\x12\x1e\n" +
+	"\x04text\x18\x01 \x01(\tB\bº\x18\x04 \x80\x80@H\x00R\x04text\x12%\n" +
+	"\x06secret\x18\x02 \x01(\tB\vº\x18\a\x18\x01 \xfd\x010\tH\x00R\x06secretB\x06\n" +
+	"\x04part\"\xf9\x01\n" +
 	"\n" +
 	"MemoryKill\x120\n" +
 	"\vlimit_bytes\x18\x01 \x01(\x04B\x0fº\x18\v\b\x01\x10\x80\x80\x80\x80\x80\x80\x80\x02R\n" +
@@ -4369,7 +4603,7 @@ func file_jr2_guest_v1_guest_proto_rawDescGZIP() []byte {
 }
 
 var file_jr2_guest_v1_guest_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_jr2_guest_v1_guest_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
+var file_jr2_guest_v1_guest_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_jr2_guest_v1_guest_proto_goTypes = []any{
 	(AtEnd)(0),            // 0: jr2.guest.v1.AtEnd
 	(OutputStream)(0),     // 1: jr2.guest.v1.OutputStream
@@ -4424,14 +4658,16 @@ var file_jr2_guest_v1_guest_proto_goTypes = []any{
 	(*Remove)(nil),        // 50: jr2.guest.v1.Remove
 	(*RemoveResult)(nil),  // 51: jr2.guest.v1.RemoveResult
 	(*DefaultAcl)(nil),    // 52: jr2.guest.v1.DefaultAcl
-	(*MemoryKill)(nil),    // 53: jr2.guest.v1.MemoryKill
-	(*GuardKill)(nil),     // 54: jr2.guest.v1.GuardKill
-	(*KilledProcess)(nil), // 55: jr2.guest.v1.KilledProcess
-	(*KernelKill)(nil),    // 56: jr2.guest.v1.KernelKill
-	(*MemoryPeak)(nil),    // 57: jr2.guest.v1.MemoryPeak
-	nil,                   // 58: jr2.guest.v1.Spawn.EnvEntry
-	nil,                   // 59: jr2.guest.v1.Spawn.SecretEnvEntry
-	nil,                   // 60: jr2.guest.v1.EnvResult.EnvEntry
+	(*FillFile)(nil),      // 53: jr2.guest.v1.FillFile
+	(*FillPart)(nil),      // 54: jr2.guest.v1.FillPart
+	(*MemoryKill)(nil),    // 55: jr2.guest.v1.MemoryKill
+	(*GuardKill)(nil),     // 56: jr2.guest.v1.GuardKill
+	(*KilledProcess)(nil), // 57: jr2.guest.v1.KilledProcess
+	(*KernelKill)(nil),    // 58: jr2.guest.v1.KernelKill
+	(*MemoryPeak)(nil),    // 59: jr2.guest.v1.MemoryPeak
+	nil,                   // 60: jr2.guest.v1.Spawn.EnvEntry
+	nil,                   // 61: jr2.guest.v1.Spawn.SecretEnvEntry
+	nil,                   // 62: jr2.guest.v1.EnvResult.EnvEntry
 }
 var file_jr2_guest_v1_guest_proto_depIdxs = []int32{
 	12, // 0: jr2.guest.v1.ToGuest.spawn:type_name -> jr2.guest.v1.Spawn
@@ -4457,47 +4693,49 @@ var file_jr2_guest_v1_guest_proto_depIdxs = []int32{
 	49, // 20: jr2.guest.v1.ToGuest.rename:type_name -> jr2.guest.v1.Rename
 	50, // 21: jr2.guest.v1.ToGuest.remove:type_name -> jr2.guest.v1.Remove
 	52, // 22: jr2.guest.v1.ToGuest.default_acl:type_name -> jr2.guest.v1.DefaultAcl
-	9,  // 23: jr2.guest.v1.FromGuest.hello:type_name -> jr2.guest.v1.Hello
-	10, // 24: jr2.guest.v1.FromGuest.error:type_name -> jr2.guest.v1.Error
-	11, // 25: jr2.guest.v1.FromGuest.done:type_name -> jr2.guest.v1.Done
-	20, // 26: jr2.guest.v1.FromGuest.started:type_name -> jr2.guest.v1.Started
-	21, // 27: jr2.guest.v1.FromGuest.output:type_name -> jr2.guest.v1.Output
-	22, // 28: jr2.guest.v1.FromGuest.exit:type_name -> jr2.guest.v1.Exit
-	25, // 29: jr2.guest.v1.FromGuest.read_result:type_name -> jr2.guest.v1.ReadResult
-	28, // 30: jr2.guest.v1.FromGuest.stat_result:type_name -> jr2.guest.v1.StatResult
-	30, // 31: jr2.guest.v1.FromGuest.lstat_result:type_name -> jr2.guest.v1.LstatResult
-	32, // 32: jr2.guest.v1.FromGuest.readdir_result:type_name -> jr2.guest.v1.ReaddirResult
-	35, // 33: jr2.guest.v1.FromGuest.env_result:type_name -> jr2.guest.v1.EnvResult
-	38, // 34: jr2.guest.v1.FromGuest.read_opened:type_name -> jr2.guest.v1.ReadOpened
-	39, // 35: jr2.guest.v1.FromGuest.part:type_name -> jr2.guest.v1.Part
-	40, // 36: jr2.guest.v1.FromGuest.read_end:type_name -> jr2.guest.v1.ReadEnd
-	45, // 37: jr2.guest.v1.FromGuest.write_opened:type_name -> jr2.guest.v1.WriteOpened
-	46, // 38: jr2.guest.v1.FromGuest.wrote:type_name -> jr2.guest.v1.Wrote
-	47, // 39: jr2.guest.v1.FromGuest.write_end:type_name -> jr2.guest.v1.WriteEnd
-	51, // 40: jr2.guest.v1.FromGuest.remove_result:type_name -> jr2.guest.v1.RemoveResult
-	53, // 41: jr2.guest.v1.FromGuest.memory_kill:type_name -> jr2.guest.v1.MemoryKill
-	57, // 42: jr2.guest.v1.FromGuest.memory_peak:type_name -> jr2.guest.v1.MemoryPeak
-	58, // 43: jr2.guest.v1.Spawn.env:type_name -> jr2.guest.v1.Spawn.EnvEntry
-	0,  // 44: jr2.guest.v1.Spawn.at_end:type_name -> jr2.guest.v1.AtEnd
-	13, // 45: jr2.guest.v1.Spawn.oom_inherit:type_name -> jr2.guest.v1.Inherit
-	59, // 46: jr2.guest.v1.Spawn.secret_env:type_name -> jr2.guest.v1.Spawn.SecretEnvEntry
-	1,  // 47: jr2.guest.v1.Output.stream:type_name -> jr2.guest.v1.OutputStream
-	23, // 48: jr2.guest.v1.Exit.unknown:type_name -> jr2.guest.v1.ExitUnknown
-	2,  // 49: jr2.guest.v1.StatResult.kind:type_name -> jr2.guest.v1.StatKind
-	3,  // 50: jr2.guest.v1.LstatResult.kind:type_name -> jr2.guest.v1.FileKind
-	60, // 51: jr2.guest.v1.EnvResult.env:type_name -> jr2.guest.v1.EnvResult.EnvEntry
-	4,  // 52: jr2.guest.v1.Rename.if_there:type_name -> jr2.guest.v1.IfThere
-	5,  // 53: jr2.guest.v1.RemoveResult.removed:type_name -> jr2.guest.v1.Removed
-	54, // 54: jr2.guest.v1.MemoryKill.guard:type_name -> jr2.guest.v1.GuardKill
-	56, // 55: jr2.guest.v1.MemoryKill.kernel:type_name -> jr2.guest.v1.KernelKill
-	55, // 56: jr2.guest.v1.GuardKill.top:type_name -> jr2.guest.v1.KilledProcess
-	6,  // 57: jr2.guest.v1.KernelKill.cause:type_name -> jr2.guest.v1.KillCause
-	14, // 58: jr2.guest.v1.Spawn.SecretEnvEntry.value:type_name -> jr2.guest.v1.SecretRef
-	59, // [59:59] is the sub-list for method output_type
-	59, // [59:59] is the sub-list for method input_type
-	59, // [59:59] is the sub-list for extension type_name
-	59, // [59:59] is the sub-list for extension extendee
-	0,  // [0:59] is the sub-list for field type_name
+	53, // 23: jr2.guest.v1.ToGuest.fill_file:type_name -> jr2.guest.v1.FillFile
+	9,  // 24: jr2.guest.v1.FromGuest.hello:type_name -> jr2.guest.v1.Hello
+	10, // 25: jr2.guest.v1.FromGuest.error:type_name -> jr2.guest.v1.Error
+	11, // 26: jr2.guest.v1.FromGuest.done:type_name -> jr2.guest.v1.Done
+	20, // 27: jr2.guest.v1.FromGuest.started:type_name -> jr2.guest.v1.Started
+	21, // 28: jr2.guest.v1.FromGuest.output:type_name -> jr2.guest.v1.Output
+	22, // 29: jr2.guest.v1.FromGuest.exit:type_name -> jr2.guest.v1.Exit
+	25, // 30: jr2.guest.v1.FromGuest.read_result:type_name -> jr2.guest.v1.ReadResult
+	28, // 31: jr2.guest.v1.FromGuest.stat_result:type_name -> jr2.guest.v1.StatResult
+	30, // 32: jr2.guest.v1.FromGuest.lstat_result:type_name -> jr2.guest.v1.LstatResult
+	32, // 33: jr2.guest.v1.FromGuest.readdir_result:type_name -> jr2.guest.v1.ReaddirResult
+	35, // 34: jr2.guest.v1.FromGuest.env_result:type_name -> jr2.guest.v1.EnvResult
+	38, // 35: jr2.guest.v1.FromGuest.read_opened:type_name -> jr2.guest.v1.ReadOpened
+	39, // 36: jr2.guest.v1.FromGuest.part:type_name -> jr2.guest.v1.Part
+	40, // 37: jr2.guest.v1.FromGuest.read_end:type_name -> jr2.guest.v1.ReadEnd
+	45, // 38: jr2.guest.v1.FromGuest.write_opened:type_name -> jr2.guest.v1.WriteOpened
+	46, // 39: jr2.guest.v1.FromGuest.wrote:type_name -> jr2.guest.v1.Wrote
+	47, // 40: jr2.guest.v1.FromGuest.write_end:type_name -> jr2.guest.v1.WriteEnd
+	51, // 41: jr2.guest.v1.FromGuest.remove_result:type_name -> jr2.guest.v1.RemoveResult
+	55, // 42: jr2.guest.v1.FromGuest.memory_kill:type_name -> jr2.guest.v1.MemoryKill
+	59, // 43: jr2.guest.v1.FromGuest.memory_peak:type_name -> jr2.guest.v1.MemoryPeak
+	60, // 44: jr2.guest.v1.Spawn.env:type_name -> jr2.guest.v1.Spawn.EnvEntry
+	0,  // 45: jr2.guest.v1.Spawn.at_end:type_name -> jr2.guest.v1.AtEnd
+	13, // 46: jr2.guest.v1.Spawn.oom_inherit:type_name -> jr2.guest.v1.Inherit
+	61, // 47: jr2.guest.v1.Spawn.secret_env:type_name -> jr2.guest.v1.Spawn.SecretEnvEntry
+	1,  // 48: jr2.guest.v1.Output.stream:type_name -> jr2.guest.v1.OutputStream
+	23, // 49: jr2.guest.v1.Exit.unknown:type_name -> jr2.guest.v1.ExitUnknown
+	2,  // 50: jr2.guest.v1.StatResult.kind:type_name -> jr2.guest.v1.StatKind
+	3,  // 51: jr2.guest.v1.LstatResult.kind:type_name -> jr2.guest.v1.FileKind
+	62, // 52: jr2.guest.v1.EnvResult.env:type_name -> jr2.guest.v1.EnvResult.EnvEntry
+	4,  // 53: jr2.guest.v1.Rename.if_there:type_name -> jr2.guest.v1.IfThere
+	5,  // 54: jr2.guest.v1.RemoveResult.removed:type_name -> jr2.guest.v1.Removed
+	54, // 55: jr2.guest.v1.FillFile.parts:type_name -> jr2.guest.v1.FillPart
+	56, // 56: jr2.guest.v1.MemoryKill.guard:type_name -> jr2.guest.v1.GuardKill
+	58, // 57: jr2.guest.v1.MemoryKill.kernel:type_name -> jr2.guest.v1.KernelKill
+	57, // 58: jr2.guest.v1.GuardKill.top:type_name -> jr2.guest.v1.KilledProcess
+	6,  // 59: jr2.guest.v1.KernelKill.cause:type_name -> jr2.guest.v1.KillCause
+	14, // 60: jr2.guest.v1.Spawn.SecretEnvEntry.value:type_name -> jr2.guest.v1.SecretRef
+	61, // [61:61] is the sub-list for method output_type
+	61, // [61:61] is the sub-list for method input_type
+	61, // [61:61] is the sub-list for extension type_name
+	61, // [61:61] is the sub-list for extension extendee
+	0,  // [0:61] is the sub-list for field type_name
 }
 
 func init() { file_jr2_guest_v1_guest_proto_init() }
@@ -4530,6 +4768,7 @@ func file_jr2_guest_v1_guest_proto_init() {
 		(*ToGuest_Rename)(nil),
 		(*ToGuest_Remove)(nil),
 		(*ToGuest_DefaultAcl)(nil),
+		(*ToGuest_FillFile)(nil),
 	}
 	file_jr2_guest_v1_guest_proto_msgTypes[1].OneofWrappers = []any{
 		(*FromGuest_Hello)(nil),
@@ -4554,6 +4793,8 @@ func file_jr2_guest_v1_guest_proto_init() {
 		(*FromGuest_MemoryPeak)(nil),
 	}
 	file_jr2_guest_v1_guest_proto_msgTypes[5].OneofWrappers = []any{
+		(*Spawn_Cwd)(nil),
+		(*Spawn_CwdNoLink)(nil),
 		(*Spawn_OomScoreAdj)(nil),
 		(*Spawn_OomInherit)(nil),
 	}
@@ -4566,7 +4807,11 @@ func file_jr2_guest_v1_guest_proto_init() {
 		(*Exit_Signal)(nil),
 		(*Exit_Unknown)(nil),
 	}
-	file_jr2_guest_v1_guest_proto_msgTypes[46].OneofWrappers = []any{
+	file_jr2_guest_v1_guest_proto_msgTypes[47].OneofWrappers = []any{
+		(*FillPart_Text)(nil),
+		(*FillPart_Secret)(nil),
+	}
+	file_jr2_guest_v1_guest_proto_msgTypes[48].OneofWrappers = []any{
 		(*MemoryKill_Guard)(nil),
 		(*MemoryKill_Kernel)(nil),
 	}
@@ -4576,7 +4821,7 @@ func file_jr2_guest_v1_guest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jr2_guest_v1_guest_proto_rawDesc), len(file_jr2_guest_v1_guest_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   54,
+			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

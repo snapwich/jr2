@@ -10,7 +10,7 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomInt } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -55,7 +55,14 @@ async function githubReview(world: E2EWorld, secret: string): Promise<void> {
   const raw = JSON.stringify({
     action: "submitted",
     sender: { login: "octocat" },
-    review: { state: "approved", body: world.marker, user: { login: "octocat" }, commit_id: "c0ffee" },
+    // Each review has an id of its own, so two of one scenario are no repeat: the door compares the digest of the body.
+    review: {
+      id: randomInt(1, 2 ** 40),
+      state: "approved",
+      body: world.marker,
+      user: { login: "octocat" },
+      commit_id: "c0ffee",
+    },
     pull_request: { html_url: "https://github.com/o/r/pull/1" },
   });
   const sig = createHmac("sha256", secret).update(raw).digest("hex");
@@ -126,6 +133,7 @@ When(
     await this.runCli(["run", wf, "--detach", "--input", JSON.stringify({ marker: this.marker })]);
     assert.equal(this.last?.code, 0, this.last?.stderr ?? "");
     this.runId = this.resultJson<{ runId: string }>().runId;
+    this.recordFeed(this.runId);
   },
 );
 
@@ -175,6 +183,13 @@ Then("the door delivered the event to the run's Gate", function (this: E2EWorld)
     [[this.runId, "approve"]],
     answer!.text,
   );
+});
+
+Then("the door says that the look of the run's Gate reads again", function (this: E2EWorld): void {
+  const answer = seenOf(this).answer;
+  assert.equal(answer?.status, 200, answer?.text ?? "no answer");
+  const outcome = JSON.parse(answer!.text) as { delivered?: unknown[]; relooked?: Array<{ run: string }> };
+  assert.deepEqual([outcome.delivered ?? [], outcome.relooked?.map((r) => r.run)], [[], [this.runId]], answer!.text);
 });
 
 Then("the run ends {string}, approved by {string}", async function (this: E2EWorld, status: string, by: string) {

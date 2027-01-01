@@ -251,6 +251,8 @@ export type ChannelSink = {
 export interface SpawnerChannel {
   /** Send one frame. False when the channel cannot take it. */
   write(frame: Buffer): boolean;
+  /** Resolves when the channel has room for `bytes` more beside what waits to be written, and when the channel ended. */
+  room(bytes: number): Promise<void>;
   /** Hold the event loop open while a call is open on the channel, and only then. */
   hold(held: boolean): void;
   /** The channel broke the contract: end it now. */
@@ -303,7 +305,7 @@ export const MAX_READ = 63 * 1024 * 1024;
 /** The largest `max` of a Readdir, and the `max` of a `readdir` that names none (guest.proto). */
 export const MAX_READDIR = 100_001;
 /** The most bytes of one Stdin (guest.proto). */
-const STDIN_PART = 1024 * 1024;
+export const STDIN_PART = 1024 * 1024;
 /** The mode of a new file whose writer names none, before the umask. */
 const NEW_FILE_MODE = 0o666;
 
@@ -525,6 +527,8 @@ export class Spawner implements FileOps {
   #closed = false;
   #draining = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  /** The last `whenRoom`: each one waits for the one before it. */
+  #sends: Promise<void> = Promise.resolve();
 
   constructor(opts: SpawnerOptions) {
     this.#opts = opts;
@@ -552,7 +556,7 @@ export class Spawner implements FileOps {
     const sent = this.#begin(live, id, call, "spawn", {
       argv: [...req.argv],
       env: { ...req.env },
-      cwd: req.cwd,
+      folder: { case: "cwd", value: req.cwd },
       stdin: req.stdin === true,
       atEnd: req.tied === true ? AtEnd.KILL : AtEnd.RUN_ON,
       oom:
@@ -562,6 +566,36 @@ export class Spawner implements FileOps {
     });
     if (sent) proc.sent(live, id);
     return proc;
+  }
+
+  /**
+   * Call `send`, which sends `bytes` or nothing, when the channel has room for them, in the order of the calls. So large
+   * payloads that come at one moment wait here, and do not fill the queue whose bound ends the channel. A channel that
+   * makes no room in `fileOpMs` ends, as for a file op with no answer. After the end of a channel `send` is called at
+   * once. The caller bounds what it holds. Rejects only when `send` throws.
+   */
+  whenRoom(bytes: number, send: () => void): Promise<void> {
+    const sent = this.#sends.then(async () => {
+      const live = this.#ensure();
+      if (live !== undefined) await this.#room(live, bytes);
+      send();
+    });
+    this.#sends = sent.catch(() => {});
+    return sent;
+  }
+
+  async #room(live: Live, bytes: number): Promise<void> {
+    const ms = this.#transport.fileOpMs;
+    const timer =
+      ms === undefined
+        ? undefined
+        : setTimeout(() => this.#silent(live, `the guest agent did not read what waits for it in ${ms / 1000} s`), ms);
+    timer?.unref?.();
+    try {
+      await live.channel.room(bytes);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   read(path: string, opts: { max?: number } = {}): Promise<Buffer> {
@@ -1091,6 +1125,12 @@ export class Spawner implements FileOps {
     const why = `the guest agent did not answer ${what} in ${ms / 1000} s`;
     this.#settle(live, id);
     this.#failCall(call, new SpawnerGoneError(`${why}; the connection is ended (ADR-0084)`));
+    this.#silent(live, why);
+  }
+
+  /** The guest agent did not answer, or did not read, in its time: end the channel. */
+  #silent(live: Live, why: string): void {
+    if (live.dead) return;
     this.#log(
       logLine("harness", [
         ["action", "channel-ended"],

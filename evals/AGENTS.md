@@ -10,6 +10,8 @@ runs in CI. **You ask to run it.**
 
 **Where.** `evals/` (`@jr2/evals`), apart from `e2e/`, because it measures a model and does not accept a feature. It
 imports `e2e/lib` and `e2e/steps` by relative path, and its World extends the e2e World. `e2e/` imports nothing of it.
+One test of its `lib/` (`model-chart-borrow.test.ts`) also imports the test seams of `packages/orchestrator/test/`: it
+runs the workflow of that claim in process, with no model.
 
 **How.**
 
@@ -17,6 +19,7 @@ imports `e2e/lib` and `e2e/steps` by relative path, and its World extends the e2
 just e2e-kind-up                              # once; the same kind cluster @kind uses (e2e/clusters/kind.yaml)
 just e2e-model-warm                           # on a cold host, before a profile with workers above 1
 just e2e-model                                # JR2_MODEL_ENDPOINT=homelab by default
+just e2e-model-only 'lent Query'              # the scenarios whose name matches a regular expression
 JR2_MODEL_ENDPOINT=<name> just e2e-model      # another profile in evals/model-endpoints/
 read -rs JR2_MODEL_API_KEY; export JR2_MODEL_API_KEY   # once; the key stays out of shell history
 JR2_MODEL_ENDPOINT=anthropic-haiku just e2e-model     # Claude Haiku 5.5 on the Anthropic API
@@ -31,15 +34,20 @@ A key, if the endpoint wants one, rides `JR2_MODEL_API_KEY` alone. It stays in e
 that is logged. Reachability from the PODS is `jr2 up`'s own provider preflight, per scenario, for every profile. It
 checks each model from a check pod, so a pod with no egress to the API fails the converge at the check pod.
 
-**What it runs.** Twenty-three scenarios in `evals/features/model.feature`. Twenty-one are CLAIMS — an ADR's measured
+`just e2e-model-only` is for a new claim, or for a change that one claim measures. It has the same probe, the same
+scorecard and the same verdict as the whole tier, on the cells that it ran: an accepted run rolls these cells alone into
+the ledger, and the other cells keep their windows. So run it on a clean commit, and commit the ledger.
+
+**What it runs.** Twenty-four scenarios in `evals/features/model.feature`. Twenty-two are CLAIMS — an ADR's measured
 claim as N trials with a floor: `obedience` (Allowed picks obeyed, thinking off and on), `advised` (a Menu-only Agent's
 first call is its pick), `workdir` (a relative write lands in the Worktree), `noticed` (a memory-kill notice is acted
 on), `kernel-noticed` (a notice of a kernel kill in a Kata guest is acted on; it skips, and does not pass, where no
 Sandbox has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`,
 `push-follow`), the held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`,
 `allowed-after-route`, `unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push
-publishes), and the Chart claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits;
-ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
+publishes), the Chart claims (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits;
+`chart-borrow`: a planner's Chart runs the Query that its Open body lends, and ends where the Query's outcome says;
+ADR-0070, ADR-0090), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
 `peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
 Agent calls its MCP tool, then picks; ADR-0079). Each claim of 10 trials has the floor 7 (ADR-0066).
 
@@ -54,8 +62,10 @@ The scenarios run the profile's `workers` at once (the recipe passes it as `--pa
 `parallel` runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM serves 16
 streams) and what the host holds (about 0.9 CPU and 2.4 GiB per scenario, plus 0.9 CPU and 2.4 GiB per Sandbox trial in
 flight (its Size, its Custodian and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters
-share). One checkout runs one suite at a time: a second suite fails at once, whatever its profile, and two suites at
-once need two worktrees.
+share). A `chart-borrow` trial starts two query pods, one after the other, and each lives for some seconds. Its Query
+also makes each converge of the tier try a query pod, so the cluster must prove that one is closed (ADR-0089);
+`just e2e-kind-up` makes such a cluster. One checkout runs one suite at a time: a second suite fails at once, whatever
+its profile, and two suites at once need two worktrees.
 
 **The guest harness axis (ADR-0086).** `JR2_MODEL_GUEST_HARNESS=claude-code` runs the seven scenarios tagged
 `@claude-code` (`obedience` off and on, `workdir`, `mode-follow`, `steer-follow`, `mcp-then-pick`, `ticket`) with Claude
@@ -117,7 +127,9 @@ trial deletes the Instance Custodian's pod, which would cut every other trial in
 two: on a loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a
 Kata guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its
 spike fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void`
-and replaced, a bounded number of times; it is not a failure of the claim.
+and replaced, a bounded number of times; it is not a failure of the claim. A `chart-borrow` trial is also `void` when a
+fault around its Query, and not the Chart, made it end wrong: jr2 lost the Query, no pod came for it, or the order
+system failed. If many trials are void, read the setup first.
 
 **What it is not.** Not a benchmark of the model, and not a gate in CI. A prompt in a claim workflow is fixed data:
 tuning it to pass would measure the prompt. The `ticket` run never asserts the diff, the commit message or the Turn

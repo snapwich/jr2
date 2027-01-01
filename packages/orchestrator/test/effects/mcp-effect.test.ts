@@ -139,6 +139,75 @@ test("restore when no replica holds it: `unknown`, never sent again — unless t
   }
 });
 
+test("an output schema: a call reads structured, else its text; a read reads its text and never structured; a cut one is invalid", async () => {
+  const Ticket = z.object({ id: z.number() });
+  const json = '{"id":1}';
+  const settle = async (op: "call" | "read", output: Record<string, unknown>) => {
+    const fake = new FakeEffector();
+    const ask = mcpWith<unknown>(() => createEffectorClient({ transport: fake.transport }), {
+      op,
+      server: "notes",
+      name: "n",
+      options: { output: Ticket },
+    });
+    const machine = jr2Setup({ types: {} as { context: { result?: unknown } }, actors: { ask } }).createMachine({
+      id: "wf",
+      context: {},
+      initial: "asking",
+      states: {
+        asking: {
+          invoke: {
+            src: "ask",
+            input: {},
+            onDone: { target: "done", actions: assign({ result: ({ event }) => event.output }) },
+          },
+        },
+        done: {},
+      },
+    });
+    const host = new RunHost({ store: await mkStore(), ...effector });
+    host.register({ name: "fx", machine, provide: () => ({}) });
+    const { runId } = await host.start("fx");
+    await waitFor(() => fake.starts.length === 1);
+    assert.equal((fake.starts[0]!.req as { maxBody: number }).maxBody, 1_048_576);
+    fake.settle(output);
+    await waitFor(() => host.status(runId)?.value === "done");
+    return (host.status(runId)!.context as { result: Record<string, unknown> }).result;
+  };
+  const call = { outcome: "returned", isError: false };
+  const good = { ...call, value: { id: 1 } };
+  assert.deepEqual(await settle("call", { ...call, text: "Found it.", structured: { id: 1, more: 2 } }), good);
+  assert.deepEqual(await settle("call", { ...call, text: json }), good);
+  const contents = [{ uri: "file:///a", text: json }];
+  assert.deepEqual(await settle("read", { outcome: "returned", text: json, structured: contents }), {
+    outcome: "returned",
+    value: { id: 1 },
+  });
+  // The schema refuses `structured`: the text is not a second try.
+  assert.deepEqual(Object.keys(await settle("call", { ...call, text: json, structured: { id: "1" } })), [
+    "outcome",
+    "reason",
+  ]);
+  for (const [output, reason] of [
+    [{ ...call, text: "Found it." }, /^the text of the result is not JSON: /],
+    [{ ...call, text: json, structured: { id: "1" } }, /^the output schema refused the structured result — id: /],
+    [{ ...call, text: json, truncated: true }, /^the result was cut: .*maxBody \(1048576 bytes\)$/],
+  ] as const) {
+    const invalid = await settle("call", output);
+    assert.equal(invalid.outcome, "invalid");
+    assert.match(invalid.reason as string, reason);
+  }
+  // A read's list of contents holds the text again, so the reason names it: the text can be whole.
+  const cut = await settle("read", { outcome: "returned", text: json, truncated: true });
+  assert.equal(cut.outcome, "invalid");
+  assert.match(
+    cut.reason as string,
+    /^the result was cut: its text, or the list of its contents \(it has the text again\), is longer than maxBody \(1048576 bytes\)$/,
+  );
+  const failed = { outcome: "returned", isError: true, text: "no such ticket" };
+  assert.deepEqual(await settle("call", failed), failed, "the tool's own error is no `invalid`");
+});
+
 test("an Orchestrator with no Effector: an error, never output, nothing sent", async () => {
   const fake = new FakeEffector();
   const host = new RunHost({ store: await mkStore() });

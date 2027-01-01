@@ -45,7 +45,7 @@ export type ModelEndpointProfile = {
 };
 
 export class ModelWorld extends E2EWorld {
-  /** @model: the payment status of each order the `mcp-then-pick` claim's fake server knows, by
+  /** @model: the payment status of each order that the tier's fake MCP server knows, by
    * order id: each trial's driver adds its own before it starts the run. */
   readonly mcpOrders = new Map<string, string>();
   /** @model: the endpoint profile this scenario's instance converged against (ADR-0066) — what
@@ -100,7 +100,7 @@ export class ModelWorld extends E2EWorld {
     await rename(tmp, join(MODEL_DIR, "model-endpoint.json"));
     const key = process.env.JR2_MODEL_API_KEY;
     if (key) this.setCliEnv("JR2_MODEL_API_KEY", key);
-    // The `mcp-then-pick` claim's fake MCP server (ADR-0079): every converge lists its tools from
+    // The fake MCP server of `mcp-then-pick` and `chart-borrow` (ADR-0079): every converge lists its tools from
     // the check pod, so it is served for every scenario. This tier has no CA of its own, so it is
     // plain HTTP with no secret. It has a name, as in @kind: the `mcp` Service of the scenario's
     // namespace, whose one endpoint is this host (`modelService`), because an Egress entry is a name

@@ -80,6 +80,7 @@ export function wire(
           return true;
         },
         hold: () => {},
+        room: async () => {},
         kill: () => {
           killed++;
           end("killed");

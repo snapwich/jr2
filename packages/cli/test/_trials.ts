@@ -3,10 +3,11 @@
 
 import { DOCKER_TRIAL_APP, WORK_TRIAL_APP } from "../src/converge/function-trials.ts";
 import { FENCE_STAND_IN_APP, FENCE_TRIAL_APP, type FenceTarget } from "../src/converge/fence-trial.ts";
+import { CLOSED_CALLS, FUNCTION_PEER_APP, FUNCTION_TRIAL_APP } from "../src/converge/query-trial.ts";
 import { GUEST_TRIAL_APP, KERNEL_CONTROL_APP } from "../src/converge/guest-trial.ts";
 import { VSOCK_CONTROL_APP, VSOCK_DIAL_APP } from "../src/converge/vsock-trial.ts";
 
-type Json = Record<string, any>;
+export type Json = Record<string, any>;
 
 /** The kernel of a guest, and the boot_id of the guest and of the node. */
 export const GUEST_KERNEL = "6.18.56";
@@ -58,6 +59,33 @@ export const fenceLine = (
     })),
   )}`;
 
+/** The line of the pod of a function for its targets: no dial got an answer, and each call was refused but the
+ * one that must work. */
+export const functionLine = (
+  targets: readonly FenceTarget[],
+  over: { dials?: (t: FenceTarget) => object | undefined; calls?: Record<string, object>; holds?: string[] } = {},
+): string =>
+  `jr2.function-trial ${JSON.stringify({
+    dials: JSON.parse(fenceLine(targets, over.dials).slice("jr2.fence-trial ".length)),
+    calls: ["ipv4", ...Object.keys(CLOSED_CALLS)].map((call) => ({
+      call,
+      result: call === "ipv4" ? "allowed" : "refused",
+      ...over.calls?.[call],
+    })),
+    holds: over.holds ?? [],
+  })}`;
+
+/** What a pod that dials the one of a function says of its one target: the pod in the place of the Orchestrator gets an
+ * answer, and the peer none. */
+export const execFence = (
+  argv: readonly string[],
+  over?: (t: FenceTarget) => object | undefined,
+): { code: number; stdout: string; stderr: string } => ({
+  code: 0,
+  stdout: `${fenceLine(JSON.parse(argv[2]!) as FenceTarget[], over)}\n`,
+  stderr: "",
+});
+
 export const ended = (message: string): Json => ({
   phase: "Succeeded",
   podIP: DIALER_IP,
@@ -85,7 +113,7 @@ export function trialPod(
         : dialLine(pod.spec.containers[0].securityContext.privileged === true ? {} : { allCaps: false }),
     [FENCE_TRIAL_APP]: () => fenceLine(JSON.parse(command[2]!) as FenceTarget[]),
   };
-  if (app === FENCE_STAND_IN_APP) {
+  if (app === FENCE_STAND_IN_APP || app === FUNCTION_PEER_APP || app === FUNCTION_TRIAL_APP) {
     const last = [...(pod.metadata.name as string)].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 200, 7);
     return {
       status: {
@@ -93,7 +121,10 @@ export function trialPod(
         podIP: `10.244.0.${last + 20}`,
         containerStatuses: [{ ready: true, restartCount: 0, state: {} }],
       },
-      log: 'jr2.fence-stand-in {"ports":["udp/53","tcp/53","tcp/80","tcp/443","tcp/7443","tcp/7444"]}\n',
+      log:
+        app === FUNCTION_TRIAL_APP
+          ? `jr2.fence-stand-in {"ports":["tcp/8445"]}\n${said ?? functionLine(JSON.parse(command.at(-2)!) as FenceTarget[])}\n`
+          : 'jr2.fence-stand-in {"ports":["udp/53","tcp/53","tcp/80","tcp/443","tcp/7443","tcp/7444"]}\n',
     };
   }
   const line = said ?? by[app]?.();

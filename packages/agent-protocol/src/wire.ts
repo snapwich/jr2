@@ -642,10 +642,10 @@ export type SyncAnswer =
   | { sync: "already" }
   | { sync: "skipped" | "busy" | "not-synced"; reason: string };
 
-// --- the exec (a `command` Effect, ADR-0067) ----------------------------------------------------
-// A Machine's `command` Effect that names no Effect secret runs in the Sandbox of its Workspace: the
-// Harness asks the guest agent to start it, as the Agent's user, never through a shell.
-// The Orchestrator names each exec by its Effect's id, so one id runs once whoever asks again.
+// --- the exec (a `worktree()`, ADR-0067, ADR-0075) ----------------------------------------------
+// The cut runs in the Sandbox of its Workspace: it is a step of the Harness, whose git commands the
+// guest agent runs, as the Agent's user, never through a shell. The Orchestrator names each exec by
+// its Effect's id, so one id runs once whoever asks again.
 // Its gate is the mutual TLS of every Harness route (ADR-0058).
 
 /** What `POST /exec/:id` accepts. `argv` is never shell text: each entry is one argument. `cwd` is
@@ -671,7 +671,8 @@ export type ExecOutcome =
 
 /** What `GET /exec/:id` answers: the stream from `offset` (stdout and stderr, in arrival order) up
  * to `next`, and the output once settled. `dropped`: characters before `offset` the Harness no
- * longer keeps. A read with no `offset` starts at the end — a re-attach reads what comes next. */
+ * longer keeps. A read with no `offset` starts at the end — a re-attach reads what comes next.
+ * `stream` has at most `MAX_EXEC_KEPT_CHARACTERS`, or the `tail` of the exec when that is more. */
 export type ExecRead = {
   state: "running" | "settled";
   stream: string;
@@ -679,6 +680,118 @@ export type ExecRead = {
   dropped?: number;
   output?: ExecOutcome;
 };
+
+/** The characters of the stream of an exec that the Harness keeps for a reader behind it. Past it, the oldest go. */
+export const MAX_EXEC_KEPT_CHARACTERS = 1 << 20;
+
+// --- the calls of an exec (ADR-0067, ADR-0090) --------------------------------------------------
+// The program of a `command` in the Sandbox, and each program and each file call of a Script with no `pin`.
+// A `worktree()` has the exec above, because its cut is a step and no program.
+//
+//   POST   /exec/<id>/calls/<n>         ExecCall as a head, and bytes: 201, or 200 when the Harness holds <n>
+//                                       already: a second POST starts nothing
+//   GET    /exec/<id>/calls/<n>         ExecCallState as a head, and bytes: a long poll. 404: this Harness
+//                                       does not know the call, because it started again
+//   GET    /exec/<id>/calls/<n>/stream  ExecStream, by `offset`: what a running program writes, for the feed. With
+//                                       no `offset` it starts at the end, for a reader that attaches again
+//   POST   /exec/<id>/calls/<n>/kill    kill the process group of the program. Its answer, `killed`, stays
+//   DELETE /exec/<id>/calls/<n>         forget the call; a program that still runs is killed first
+//   DELETE /exec/<id>/calls             the Effect ended: the same for each call of it
+//
+// <id> is the id of the Effect. <n> is 1 for a `command`; for a Script it is the number of the request on the
+// wire of the function's pod. A kill and a DELETE leave a mark: a POST that comes after one starts nothing.
+//
+// A HEAD AND BYTES: 4 bytes, the length of the head as an unsigned big-endian number; the head, which is
+// JSON; and raw bytes to the end. The bytes of a program's request are its stdin, and those of a write the
+// content. The bytes of a program's answer are its stdout and then its stderr, and those of a read's answer
+// the content.
+//
+// The heads are those of the Effector's routes for a pinned Script, field for field, so `$` has one meaning in
+// a Sandbox and in a Command pod: `ScriptCallShape` and `ScriptCallStateShape` in the Orchestrator's
+// `effector-wire.ts`. The one field more is `worktree`: the Effector knows the folder of its clone. The examples
+// are in `testdata/exec-calls.json`.
+//
+// A program starts at most one time. A POST whose answer did not come can have started it, so the
+// Orchestrator reads the call by its number and never sends the POST again, but for one that never left it.
+
+/** The most bytes of a head. */
+export const MAX_EXEC_HEAD_BYTES = 1 << 20;
+/** The most of `maxOutput`, and the most bytes of a stdin and of the content of a write. */
+export const MAX_EXEC_OUTPUT_BYTES = 16 << 20;
+/** How many programs of one Effect run at one time. A POST above it gets 429, and nothing starts. So does a POST whose
+ * output has no room beside the outputs that the Harness holds. */
+export const MAX_EXEC_PROGRAMS = 8;
+/** The largest <n>. */
+export const MAX_EXEC_CALLS = 10_000;
+/** The most bytes of `worktree`, `cwd` and `path`. */
+export const MAX_EXEC_PATH_BYTES = 4096;
+/** The most characters of `stream` in one answer. The reader asks again from `next`. */
+export const MAX_EXEC_STREAM_CHARACTERS = 128 << 10;
+
+/** Where a call works. Absent: `/work`. */
+type ExecCallPlace = {
+  /** The Worktree, absolute, under `/work`. It must be the root of a Worktree, or the call is `not-started`, and a file
+   * call is `failed`. `cwd` and `path` are relative to it. */
+  worktree?: string;
+};
+
+/** The head of `POST /exec/<id>/calls/<n>`. */
+export type ExecCall = ExecCallPlace &
+  (
+    | {
+        call: "program";
+        /** Never shell text: each entry is one argument, and the first one is not empty. */
+        argv: string[];
+        /** Plain variables, over the env of the Sandbox. */
+        env?: Record<string, string>;
+        /** The folder where the program starts, relative to `worktree`, or absolute. */
+        cwd?: string;
+        /** True: the bytes are the stdin. Else the program has none, and there are no bytes. */
+        stdin?: boolean;
+        timeoutMs: number;
+        /**
+         * The bound of each of `stdout` and `stderr`, in bytes, 1 to 16 MiB. A longer one keeps its first half and its
+         * last half of the bound, and `cut` is true. So the end of it is always there, and the Orchestrator makes the
+         * `tail` of a `command` from it: no tail is on this wire.
+         */
+        maxOutput: number;
+      }
+    /** `path` is relative to `worktree`, or absolute. A longer file than `maxOutput` is `failed` with `ETOOLARGE`. */
+    | { call: "read"; path: string; maxOutput: number }
+    /** It replaces the file, and makes its missing folders. */
+    | { call: "write"; path: string }
+    | { call: "exists"; path: string }
+  );
+
+/** The count of the bytes of each stream after the head. `cut`: one of the two was longer than the bound. */
+type ExecWritten = { stdout: number; stderr: number; cut: boolean };
+
+/**
+ * How a call ended. `not-started`: the program did not start (it is not found, or its folder is not there). The
+ * reason is jr2's word, so it is apart from what a program wrote. The Orchestrator gives it to an author as `exited`
+ * 127 with the reason in `stderr`. `failed`: a file call that could not be done, by the code of the guest agent.
+ */
+export type ExecAnswer =
+  | ({ call: "program"; outcome: "exited"; code: number } & ExecWritten)
+  | ({ call: "program"; outcome: "timeout" } & ExecWritten)
+  | ({ call: "program"; outcome: "killed"; signal: string } & ExecWritten)
+  | { call: "program"; outcome: "not-started"; reason: string }
+  | { call: "read"; size: number }
+  | { call: "write" }
+  | { call: "exists"; exists: boolean }
+  | { call: "failed"; error: string; reason: string };
+
+/** The head of `GET /exec/<id>/calls/<n>`. `unknown`: the Harness cannot tell how the call ended, because the guest
+ * agent's connection ended under it. */
+export type ExecCallState =
+  | { state: "running" }
+  | { state: "settled"; answer: ExecAnswer }
+  | { state: "unknown"; reason: string };
+
+/** What `GET /exec/<id>/calls/<n>/stream` answers: stdout and stderr in the order of their arrival, from `offset` up
+ * to `next`, in characters. `dropped`: characters after `offset` that the Harness no longer keeps. `ended`: the
+ * program ended, and nothing comes after `next`. */
+export type ExecStream = { stream: string; next: number; dropped?: number; ended: boolean };
 
 // --- the Handoff's files (ADR-0080) -------------------------------------------------------------
 // The Orchestrator asks the source Harness for the files of a Handoff (`POST /handoff`) when it

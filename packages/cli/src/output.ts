@@ -222,3 +222,18 @@ export async function readSecretInput(io: Io, question: string): Promise<string>
   }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
+
+/** The most characters of one name or text that a line prints. */
+const SHOWN_TEXT = 300;
+
+/** A name or text of the run's record, safe to print: a string cut to `max` characters, with each
+ * control character, line separator and direction override as U+FFFD, so it cannot end the line,
+ * move the cursor or reorder what a terminal shows. A value that is not a string is `?`. */
+export function shownText(v: unknown, max = SHOWN_TEXT): string {
+  if (typeof v !== "string") return "?";
+  const cut = [...v].slice(0, max).join("");
+  return (
+    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
+    (cut.length < v.length ? "…" : "")
+  );
+}

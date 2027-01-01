@@ -257,14 +257,14 @@ test("a detached Worktree publishes nothing: `rejected`, and the name of why", a
 
 test("a credentialed command has the same row check: exited 127, nothing sent", async () => {
   const effect = (e: FakeEffector) =>
-    commandWith(new FakeHarnessExec().factory, ["deploy"], { env: { TOKEN: secret("t") } }, port(e));
+    commandWith(new FakeHarnessExec().factory, ["deploy"], { secrets: { TOKEN: secret("t") } }, port(e));
   const r = rig({ path: "/work/app/run", branch: "b" }, effect, { worktree: "/work/app/default" });
   const { host, runId } = await run(r, ready("/work/app/run", "b"));
   await waitFor(() => host.status(runId)?.value === "done");
   assert.equal(r.effector.starts.length, 0);
-  const out = (host.status(runId)?.context as { out: { outcome: string; code: number; tail: string } }).out;
+  const out = (host.status(runId)?.context as { out: { outcome: string; code: number; stderr: string } }).out;
   assert.equal(out.code, 127);
-  assert.match(out.tail, /no cut made/);
+  assert.match(out.stderr, /no cut made/);
 });
 
 test("an http file body has the same row check: `refused`, nothing sent", async () => {
@@ -288,7 +288,7 @@ test("a settled row keeps slot, path and branch after its tail is dropped", () =
       sandbox: "s",
       repo: "app",
       cut: { path: "/work/app/run", branch: "fix" },
-      output: { outcome: "ready", tail: "long" },
+      output: { outcome: "ready", stdout: "long", stderr: "long", value: {} },
       at: "1",
     },
   };
@@ -296,7 +296,7 @@ test("a settled row keeps slot, path and branch after its tail is dropped", () =
   const row = rows.c as Extract<EffectRow, { state: "settled" }>;
   assert.deepEqual(row.cut, { path: "/work/app/run", branch: "fix" });
   assert.equal(row.repo, "app");
-  assert.equal((row.output as { tail?: string }).tail, undefined);
+  assert.deepEqual(row.output, { outcome: "ready" });
 });
 
 test("the ledger key is (slot, branch): two branches of one slot have two pair lists", () => {

@@ -6,7 +6,7 @@
 //     and its logs by the run's id.
 //   - After a scenario that passed, the Instance goes back to rest (`rest`): each live run is
 //     cancelled, each Workspace goes with its pods (also one that jr2 keeps for inspection after its
-//     run failed, ADR-0025), and the namespace holds the objects that it held
+//     run failed, ADR-0025), each query pod and each script pod that a Workspace took goes too, and the namespace holds the objects that it held
 //     after the converge, no more and no fewer.
 //   - An Instance that does not get back to rest, or whose scenario failed, is thrown away, and the
 //     next scenario converges a new one. So a fault of one scenario costs one converge, and never the
@@ -32,6 +32,9 @@ const KEPT_KINDS =
   "secrets,configmaps,services,networkpolicies,resourcequotas,deployments.apps,statefulsets.apps,persistentvolumeclaims";
 /** What a run brings, and what goes with it. */
 const RUN_KINDS = `workspaces.jr2.dev,commands.jr2.dev,${SANDBOX_KIND}`;
+/** The asks for a script pod and for a query pod (ADR-0090). A run brings one too, but for the ready script pods of the
+ * Instance's pool, which stay. */
+const FUNCTIONS = "functions.jr2.dev";
 
 /** The objects of the namespace that a converge made. A Secret and a ConfigMap come with their
  * resource version, because their content is the Instance's configuration: one that a scenario
@@ -58,8 +61,11 @@ export async function rest(kubectl: Kubectl, client: JR2Client, made: readonly s
   for (;;) {
     const live = await client.allRuns({ status: "live" });
     const left = (await kubectl(["get", RUN_KINDS, "-o", "name"])).split("\n").filter(Boolean);
+    const functions = JSON.parse(await kubectl(["get", FUNCTIONS, "-o", "json"])) as { items: FunctionObject[] };
+    const pool = functions.items.filter(isReadyPod).map((f) => f.metadata.name);
+    left.push(...functions.items.filter((f) => !isReadyPod(f)).map((f) => `${FUNCTIONS}/${f.metadata.name}`));
     const pods = JSON.parse(await kubectl(["get", "pods", "-o", "json"])) as { items: Pod[] };
-    const busy = pods.items.filter((p) => !atRest(p)).map((p) => p.metadata.name);
+    const busy = pods.items.filter((p) => !atRest(p, pool)).map((p) => p.metadata.name);
     const now = await objectsOf(kubectl);
     const changed = [
       ...now.filter((o) => !made.includes(o)).map((o) => `${o} is new`),
@@ -81,18 +87,28 @@ export async function rest(kubectl: Kubectl, client: JR2Client, made: readonly s
 }
 
 type Pod = {
-  metadata: { name: string; deletionTimestamp?: string; ownerReferences?: Array<{ name: string }> };
+  metadata: { name: string; deletionTimestamp?: string; ownerReferences?: Array<{ kind?: string; name: string }> };
   status?: { conditions?: Array<{ type: string; status: string }> };
 };
 
 /** The Deployment and the StatefulSets of an Instance, whose pods stay. */
 const INSTANCE_OWNERS = ["jr2-orchestrator", "jr2-repo-cache", "jr2-instance-custodian"];
 
-/** A pod of the Instance itself, Ready and staying. A pod of a pair, a Command's pod, or one that a
- * step made is none of these. */
-function atRest(pod: Pod): boolean {
-  const owner = pod.metadata.ownerReferences?.[0]?.name ?? "";
-  if (!INSTANCE_OWNERS.some((o) => owner === o || owner.startsWith(`${o}-`))) return false;
+type FunctionObject = {
+  metadata: { name: string; deletionTimestamp?: string };
+  spec?: { take?: unknown; query?: unknown };
+};
+
+/** Is this the object of a ready script pod: no Query, and no Workspace took it (ADR-0001)? */
+const isReadyPod = (f: FunctionObject): boolean =>
+  f.metadata.deletionTimestamp === undefined && f.spec?.take === undefined && f.spec?.query === undefined;
+
+/** A pod of the Instance itself, Ready and staying: `pool` has the Function objects of its ready script pods. A pod of a
+ * pair, a Command's pod, another pod of a function, or one that a step made is none of these. */
+function atRest(pod: Pod, pool: readonly string[]): boolean {
+  const { kind, name: owner = "" } = pod.metadata.ownerReferences?.[0] ?? {};
+  const instance = INSTANCE_OWNERS.some((o) => owner === o || owner.startsWith(`${o}-`));
+  if (!instance && !(kind === "Function" && pool.includes(owner))) return false;
   if (pod.metadata.deletionTimestamp !== undefined) return false;
   return pod.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True") ?? false;
 }

@@ -175,7 +175,8 @@ func errNotPinned(who string) error {
 }
 
 // tlsConfig accepts only a peer whose leaf certificate carries key, by TLS 1.3, with no
-// certificate of its own.
+// certificate of its own. It has no ClientSessionCache, so the guest agent keeps no session: a
+// resumed one would skip VerifyPeerCertificate (ADR-0058).
 func tlsConfig(key ed25519.PublicKey, who string) *tls.Config {
 	errNotHarness := errNotPinned(who)
 	return &tls.Config{

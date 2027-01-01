@@ -1,0 +1,5 @@
+{
+  "outcome": "not-started",
+  "ok": false,
+  "reason": "package.tgz: its sha256 is not the expected one"
+}

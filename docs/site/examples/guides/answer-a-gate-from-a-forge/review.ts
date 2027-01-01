@@ -6,7 +6,7 @@
 // #region imports
 import { z } from "zod";
 import type {} from "@jr2/orchestrator/hooks/github";
-import { bearer, defineEvent, gate, http, jr2Setup, secret, type HttpOutput } from "@jr2/orchestrator";
+import { bearer, defineEvent, gate, http, jr2Setup, returnedOf, secret, type HttpOutput } from "@jr2/orchestrator";
 // #endregion imports
 
 const approve = defineEvent({
@@ -22,8 +22,19 @@ const changes = defineEvent({
 
 type Meta = { owner: string; repo: string; pr: number; url: string; sha: string };
 
+// The part of a review that the look reads.
+const reviewList = z.array(
+  z.object({
+    state: z.string(),
+    commit_id: z.string(),
+    body: z.string().nullable(),
+    // GitHub gives null for a user that it deleted.
+    user: z.object({ login: z.string() }).nullable(),
+  }),
+);
+
 // The reviews of the pull request, from the GitHub API. The look reads them again, so the call is
-// marked idempotent.
+// marked idempotent. The output has the reviews as a typed value.
 const reviews = http({
   method: "GET",
   url: "https://api.github.com",
@@ -32,21 +43,16 @@ const reviews = http({
   idempotent: true,
   input: z.object({ owner: z.string(), repo: z.string(), pr: z.number() }),
   request: ({ owner, repo, pr }) => ({ path: ["repos", owner, repo, "pulls", String(pr), "reviews"] }),
+  output: reviewList,
 });
 
 /** The last verdict on the commit, from the API's answer. */
-function verdictOf(output: HttpOutput, meta: Meta) {
-  if (output.outcome !== "response" || output.status !== 200 || output.body === undefined) return undefined;
-  const list = JSON.parse(output.body) as Array<{
-    state: string;
-    commit_id: string;
-    body: string | null;
-    user: { login: string };
-  }>;
-  const last = list.filter((r) => r.commit_id === meta.sha && r.state !== "COMMENTED").at(-1);
-  if (last?.state === "APPROVED") return { type: "approve" as const, by: last.user.login };
+function verdictOf(output: HttpOutput<z.infer<typeof reviewList>>, meta: Meta) {
+  const list = returnedOf(output);
+  const last = list?.filter((r) => r.commit_id === meta.sha && r.state !== "COMMENTED").at(-1);
+  if (last?.state === "APPROVED") return { type: "approve" as const, by: last.user?.login ?? "ghost" };
   if (last?.state === "CHANGES_REQUESTED")
-    return { type: "changes" as const, by: last.user.login, notes: last.body ?? "" };
+    return { type: "changes" as const, by: last.user?.login ?? "ghost", notes: last.body ?? "" };
   return undefined;
 }
 

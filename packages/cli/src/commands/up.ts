@@ -9,7 +9,7 @@
 // runtime on each Sandbox node (ADR-0089; `jr2 up` installs no runtime, `jr2 cluster init` does) → the other Kit images
 // → Sandbox Images → Secrets (+ preflight of referenced Secrets) → the namespace's NetworkPolicies of the Fence, its
 // Trial (ADR-0084) and the Proofs → the provider preflight, from a check pod made as a Custodian is made (ADR-0019) →
-// the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout → [the Repo cache and
+// the operator with its three CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout → [the Repo cache and
 // the Instance Custodian: seams] → the Instance Effector → publishing the Assembly to the running Orchestrator
 // (ADR-0069) → a report of live workspaces still on an older image.
 //
@@ -119,7 +119,7 @@ import {
   type GuestHarnessSpec,
   serviceMonitorLabels,
 } from "@jr2/orchestrator/internal";
-import { stageAssembly, stagedCopyOf } from "../converge/assembly.ts";
+import { functionTreeOf, stageAssembly, stagedCopyOf, type FunctionTree } from "../converge/assembly.ts";
 import {
   CHECK_CONTAINER,
   CHECK_PROXY_CONTAINER,
@@ -165,6 +165,7 @@ import {
   convergedJson,
   convergedName,
   convergedOf,
+  hasFunction,
   ConvergedRefusal,
   heldPartOf,
   LABEL_CONVERGED,
@@ -218,6 +219,7 @@ import {
   namespacePolicies,
   POLICY_CUSTODIAN_FROM_ORCHESTRATOR,
   POLICY_DENY_CUSTODIAN,
+  POLICY_CLOSE_FUNCTION_PODS,
   POLICY_DENY_WORKSPACE_CODE,
   POLICY_ORCHESTRATOR,
   CUSTODIAN_POD_SELECTOR,
@@ -256,6 +258,7 @@ import { isOwnEntry, KATA_RECORD, readRecord, recordNodes, type NodeRead } from 
 import { OPERATOR_BOUNDARY } from "../converge/operator-boundary.ts";
 import { operatorLine, trialOperatorBound } from "../converge/operator-trial.ts";
 import { reportLines } from "../converge/requirements.ts";
+import { QueryRequirement, workflowsWith } from "../converge/up-query.ts";
 import {
   InstanceRequirements,
   namedClasses,
@@ -368,6 +371,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   let contextDigests: Map<string, string>;
   // The Chart files the staged Assembly carries (ADR-0070): Workflows the door registers too.
   let stagedCharts: string[] = [];
+  // The tree that each script pod and each query pod gets (ADR-0069, ADR-0090): measured only for an Instance with a
+  // Script or a Query, because no other one has such a pod.
+  let functionTree: FunctionTree | undefined;
   try {
     assembly = {
       hash: staged.hash,
@@ -380,6 +386,9 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...contexts.map((image: CarriedImage) => image.dir),
     ]);
     stagedCharts = await chartFilesIn(staged.dir);
+    if (carried.effects.some((e) => e.kind === "script" || e.kind === "query")) {
+      functionTree = await functionTreeOf(staged.dir);
+    }
   } finally {
     await staged.dispose();
   }
@@ -407,6 +416,13 @@ export async function up(args: string[], io: Io): Promise<number> {
     `assembly: ${assembly.hash} (kit v${assembly.kitVersion}; ${assembly.workflows.length} workflow(s): ` +
       `${assembly.workflows.join(", ") || "(none)"})`,
   );
+  if (functionTree !== undefined) {
+    if ("refused" in functionTree) {
+      activity(io, `refusing: ${functionTree.refused}. Nothing was applied.`);
+      return 1;
+    }
+    activity(io, functionTree.line);
+  }
 
   // --- the Kubernetes floor (ADR-0037) ----------------------------------------------------------
   // 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). A cluster under it is refused HERE,
@@ -527,8 +543,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- the nodes (ADR-0045, ADR-0052, ADR-0085): one read for the platforms and the Sandbox nodes --------
   // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later runs the Trials on the Sandbox nodes and writes
   // their Proofs on the API objects of the nodes (ADR-0089).
+  const withQuery = workflowsWith("query", workflows);
+  const withScript = workflowsWith("script", workflows);
   const allNodes =
-    config.platforms === undefined || carried.composesSandbox
+    config.platforms === undefined || carried.composesSandbox || withQuery.length > 0
       ? await kube.listJson<NodeObject>({ kind: "node", ...ctx })
       : [];
   // One set for each selection that a registered Workspace uses: the Instance's own, and each Node class that a
@@ -559,11 +577,31 @@ export async function up(args: string[], io: Io): Promise<number> {
         log: (line) => activity(io, line),
       })
     : undefined;
+  // A query pod has one Requirement (ADR-0089), and it needs no Workspace: it lands where an ordinary pod lands (ADR-0052).
+  // A Script adds none: its pod lands on the nodes of its Workspace's Sandbox.
+  const queryRequirement =
+    withQuery.length > 0
+      ? new QueryRequirement(kube, {
+          nodes: allNodes,
+          workflows: withQuery,
+          record,
+          manage,
+          instance: name,
+          namespace,
+          ...ctx,
+          log: (line) => activity(io, line),
+        })
+      : undefined;
+  if (queryRequirement?.empty === true) {
+    activity(io, "warning: query pod: no node runs an ordinary pod right now, so a Query waits for one (ADR-0052)");
+  }
   /** The report and the refusal, when `lines` is one, and each live Sandbox on a node that has no Proof now. */
   const refused = async (lines: readonly string[]): Promise<boolean> => {
     if (lines.length === 0) return false;
     for (const line of lines) activity(io, line);
-    if (ns && owner) for (const line of await requirements!.liveUnproven(allNodes)) activity(io, line);
+    if (ns && owner && requirements !== undefined) {
+      for (const line of await requirements.liveUnproven(allNodes)) activity(io, line);
+    }
     return true;
   };
   /** The RuntimeClasses of the cluster that the record names. */
@@ -614,6 +652,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (await refused(await requirements.readProofs())) return 1;
     if (await refused(await leaveOutShm(reads))) return 1;
   }
+  if (queryRequirement !== undefined && !manage && (await refused(queryRequirement.readProofs()))) return 1;
   // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
   // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
   // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
@@ -791,16 +830,17 @@ export async function up(args: string[], io: Io): Promise<number> {
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
   // Which Kit images this converge deploys (ADR-0038): each one that a pod of this Instance runs. The Orchestrator,
-  // always. The operator, unless `operator.manage: false` (its image also runs the node read and the Trials of the
-  // runtime, which `jr2 up` then does not make, ADR-0089). The three containers of a Custodian, for an
-  // Instance with a Custodian: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
-  // Sandbox Image and the Repo cache, for an Instance with a Workspace. The Docker daemon, for a Machine with Docker
-  // access.
+  // always. The Harness, for an Instance with a Script or a Query too: a Trial of their pods runs its probe. The
+  // operator, unless `operator.manage: false` (its image also runs the node read and the Trials of the runtime, which
+  // `jr2 up` then does not make, ADR-0089). The three containers of a Custodian, for an Instance with a Custodian: a
+  // Workspace's Custodian, or the Instance Custodian. The guest agent, the stock Sandbox Image and the Repo cache, for
+  // an Instance with a Workspace. The Docker daemon, for a Machine with Docker access.
   const harnessPod = carried.composesSandbox || carried.instanceHarness !== undefined;
   const kitDeployed: KitImageName[] = [
     "orchestrator",
     ...(manage ? (["operator"] as const) : []),
-    ...(harnessPod ? (["harness", "proxy", "effector"] as const) : []),
+    ...(harnessPod || withQuery.length + withScript.length > 0 ? (["harness"] as const) : []),
+    ...(harnessPod ? (["proxy", "effector"] as const) : []),
     ...(carried.composesSandbox ? (["guest", "sandbox", "repo-cache"] as const) : []),
     ...(docker.length > 0 ? (["dockerd"] as const) : []),
   ];
@@ -876,6 +916,14 @@ export async function up(args: string[], io: Io): Promise<number> {
     const reads = await recordNodes(kube, { nodes: sandboxNodeList, image: images.operator, ...ctx });
     if (await refused(await requirements.runTrials({ reads, images }))) return 1;
     if (await refused(await leaveOutShm(reads))) return 1;
+  }
+  // The Trial of a query pod comes after the others: it sees a policy that is enforced late, so its pod must start fast.
+  if (queryRequirement !== undefined && manage) {
+    if (!early.has("harness")) {
+      early.add("harness");
+      await ensureKitImage("harness");
+    }
+    if (await refused(await queryRequirement.runTrials(refs.harness))) return 1;
   }
 
   // The Sandbox nodes (ADR-0052, ADR-0089): the nodes of each selection that have the Proofs that a Sandbox needs, at
@@ -1237,7 +1285,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031,
   // ADR-0068).
   const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
-  if (carried.composesSandbox || instanceCustodian) {
+  // The operator makes the pod of a Query from the converged facts, also in an Instance with no Workspace (ADR-0090).
+  const factsNeeded = carried.composesSandbox || hasFunction(placementWalk);
+  if (factsNeeded || instanceCustodian) {
     if (belowServiceCidr) {
       activity(io, `refusing: ${context} ${belowServiceCidr}. No object of the Instance was applied.`);
       return 1;
@@ -1252,7 +1302,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       return 1;
     }
   }
-  if (carried.composesSandbox) {
+  if (factsNeeded) {
     const clusterCidrs = convergedClusterCidrs;
     const builtKeyOf = (url: string): string | undefined => {
       const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
@@ -1277,7 +1327,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       walk: placementWalk,
       sizes,
       placements,
-      leftOut: requirements!.leftOutNodes(),
+      leftOut: requirements?.leftOutNodes() ?? {},
       heldManifest: held.manifest,
       heldValues: held.values,
       envFromKeys,
@@ -1285,7 +1335,9 @@ export async function up(args: string[], io: Io): Promise<number> {
         harness: refs.harness,
         proxy: refs.proxy,
         effector: refs.effector,
+        // With no Workspace it is a ref only: no pod runs the guest agent, and this converge delivers no such image.
         guest: refs.guest,
+        orchestrator: refs.orchestrator,
         ...(converged.dockerd !== undefined ? { dockerd: converged.dockerd } : {}),
       },
       commands: KIT_COMMANDS,
@@ -1322,13 +1374,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- the Fence (ADR-0084): the namespace's policies, before the first pod of any pair ------------
   // Each pod that runs Workspace code gets no traffic, and each Custodian no connection in, but what the
   // policies of its pair admit; the operator writes those. So a Sandbox or a Command pod whose pair policy
-  // is not there yet reaches nothing. Applied at each converge, after every refusal of the Instance's own inputs
+  // is not there yet reaches nothing. Each pod of a function gets no egress, and ingress from the Orchestrator alone: the
+  // operator writes no policy for it (ADR-0090). Applied at each converge, after every refusal of the Instance's own inputs
   // (a converge that is refused writes nothing of the Instance) and before the operator and the instance List, so
   // they are in force before any pod that they select can start. `jr2 up` installs no CNI.
   activity(
     io,
     `fence: applying the namespace's NetworkPolicies ${POLICY_DENY_WORKSPACE_CODE}, ${POLICY_DENY_CUSTODIAN}, ` +
-      `${POLICY_CUSTODIAN_FROM_ORCHESTRATOR} and ${POLICY_ORCHESTRATOR}`,
+      `${POLICY_CUSTODIAN_FROM_ORCHESTRATOR}, ${POLICY_CLOSE_FUNCTION_PODS} and ${POLICY_ORCHESTRATOR}`,
   );
   await kube.apply({ manifest: namespacePolicies({ name, namespace }), ...ctx });
   // --- the Requirements, second point: what holds in this namespace ------------------------------------------
@@ -1339,8 +1392,11 @@ export async function up(args: string[], io: Io): Promise<number> {
   if (requirements !== undefined) {
     if (docker.length === 0 && (await refused(await requirements.askPrivilegeThere()))) return 1;
     if (sandboxNodeList.length > 0 && (await refused(await requirements.tryFenceThere(refs.harness)))) return 1;
+    // A policy of another owner can also open a script pod or a query pod here (ADR-0084).
+    if (withScript.length > 0 && (await refused(await requirements.tryScriptThere(refs.harness)))) return 1;
     await sayLandings();
   }
+  if (queryRequirement !== undefined && (await refused(await queryRequirement.tryThere(refs.harness)))) return 1;
   let custodianOffNodes: readonly string[] = [];
   if (instanceCustodian) {
     const fence = await tryCustodianFence(kube, {
@@ -1532,11 +1588,18 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- the report of the Requirements (ADR-0089) --------------------------------------------------------
   // After the policy of the operator's bound, the one Requirement that is no node's. `jr2 status` shows it again.
   const bound = [boundLine];
+  const query = queryRequirement?.report();
   const report: RequirementsReport = {
     at: requirements?.at ?? new Date().toISOString(),
-    lines: requirements?.report(bound) ?? [
+    lines: requirements?.report(bound, query) ?? [
       "requirements: no Machine has a Workspace, so the Instance needs nothing of a Sandbox",
-      ...reportLines({ record, states: [], what: "Sandbox node", also: bound }),
+      ...reportLines({
+        record,
+        states: [],
+        what: "Sandbox node",
+        ...(query !== undefined ? { query } : {}),
+        also: bound,
+      }),
     ],
   };
   for (const line of report.lines) activity(io, line);

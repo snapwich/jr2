@@ -84,7 +84,8 @@ export const HOOK_LOG_MAX = 1000;
 
 /**
  * The answer to one delivery (ADR-0011): `delivery` is its id, `seen` says it was a repeat,
- * `delivered` the Gates that took it, `refused` the Gates that did not and why, `ignored` how many
+ * `delivered` the Gates that took it, `relooked` the Gates whose look reads again because of it,
+ * `refused` the Gates that did not and why, `ignored` how many
  * open Gates of its kind and key gave nothing, and `sources` each Source's verdict (ADR-0017).
  * `payloadRefused` names the kind and the event key of a payload that the parse refused, with zod's
  * issues.
@@ -93,6 +94,7 @@ export type HookOutcome = {
   delivery: string;
   seen: boolean;
   delivered: HookFanIn["delivered"];
+  relooked?: HookFanIn["relooked"];
   refused: HookFanIn["refused"];
   ignored: number;
   sources: HookFanIn["sources"];
@@ -498,6 +500,7 @@ export function doorText(outcome: HookOutcome): string {
     else if (s.verdict === "paused") lines.push(`The Pool of ${s.workflow} is paused, so it took nothing.`);
   }
   for (const d of outcome.delivered) lines.push(`${d.workflow} ${d.run}: ${d.gate} took "${d.event}".`);
+  for (const l of outcome.relooked ?? []) lines.push(`${l.workflow} ${l.run}: ${l.gate} reads its fact again.`);
   for (const r of outcome.refused) lines.push(`${r.run}: ${r.gate} did not take it: ${r.reason}`);
   if (lines.length > 0) return lines.join("\n");
   // Only skips, or nothing: a skip's reason is the text of its Source's `reply`, if it has one.

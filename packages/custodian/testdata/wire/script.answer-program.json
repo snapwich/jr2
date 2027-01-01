@@ -1,0 +1,11 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "program",
+    "outcome": "exited",
+    "code": 1,
+    "stdout": 120,
+    "stderr": 0,
+    "cut": false
+  }
+}

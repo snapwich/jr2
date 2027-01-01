@@ -1,0 +1,11 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "program",
+    "outcome": "killed",
+    "signal": "SIGKILL",
+    "stdout": 1048576,
+    "stderr": 12,
+    "cut": true
+  }
+}

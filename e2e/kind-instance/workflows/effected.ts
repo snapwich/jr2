@@ -16,6 +16,10 @@
 //             holds it. The command runs in a Command pod, which holds no key of jr2's, so the read
 //             finds no file and the answer carries no key (ADR-0068). Then the body runs the `stop`
 //             mode's command and Gates, so the step reads the Effector's key and a live Command pod
+//   prints    a credentialed command that prints a line, its secret in two writes and in base64, waits for a file that the
+//             step makes in its Command pod, and prints one more line: the step reads the run's feed while the command runs
+//   silent    a credentialed command with `tail: 0` that writes its secret in a form that no scrub finds, waits as the
+//             one of `prints` does, and writes one more line: no line of it is on the run's feed or in the output
 //   stop      a credentialed command that sleeps, beside a `cut` Gate: the step's answer exits the
 //             state, the Orchestrator sends the Effector a DELETE, and the Command pod's guest agent
 //             ends the command's process group (ADR-0067, ADR-0068). The body then waits on its
@@ -34,9 +38,11 @@ import {
   command,
   defineEvent,
   fail,
+  faultOf,
   file,
   http,
   jr2Setup,
+  passed,
   secret,
   workspace,
   type HostInjectedInput,
@@ -50,12 +56,12 @@ const SEED = { url: "http://seed.jr2-e2e-seed.svc.cluster.local/app.git", ref: "
 const ECHO = "http://echo.jr2-e2e-seed.svc.cluster.local";
 
 const door = z.object({
-  mode: z.enum(["file-body", "env", "dirty", "key", "stop"]),
+  mode: z.enum(["file-body", "env", "dirty", "key", "stop", "prints", "silent"]),
   marker: z.string().regex(/^m-[a-z0-9]+$/),
 });
 type Door = z.infer<typeof door>;
 type BodyInput = Workspaced<HostInjectedInput & Door, "app">;
-type BodyContext = BodyInput & { cutOutput?: string; output?: unknown };
+type BodyContext = BodyInput & { cutOutput?: string; why?: string; output?: unknown };
 
 const unused = defineEvent({ name: "noop", input: z.object({}) });
 const go = defineEvent({ name: "go", input: z.object({}) });
@@ -87,13 +93,33 @@ const body = jr2Setup({
       body: file<typeof sendInput>("report.txt", { segments: ({ marker }) => [marker], contentType: "text/plain" }),
     }),
     reveal: command(["sh", "-c", 'echo "env=$TOKEN"; echo "file=$(cat "$TOKEN_FILE")"; cat report.txt'], {
-      env: { TOKEN: token, TOKEN_FILE: token.path },
+      secrets: { TOKEN: token, TOKEN_FILE: token.path },
     }),
+    // The two writes of the secret are more than one part of the stream apart (ADR-0068).
+    print: command(
+      [
+        "sh",
+        "-c",
+        `echo "waits for the go"; printf %.12s "$TOKEN"; sleep 1; printf '%s\\n' "\${TOKEN#????????????}"; ` +
+          `printf %s "$TOKEN" | base64; until [ -e /work/jr2-e2e-go ]; do sleep 0.2; done; echo "has the go"`,
+      ],
+      { secrets: { TOKEN: token } },
+    ),
+    // Each letter and digit of the secret goes to the next one. The file says that it wrote it.
+    silent: command(
+      [
+        "sh",
+        "-c",
+        `echo "a line of stdout"; printf %s "$TOKEN" | tr 'a-z0-9' 'b-za1-90'; printf %s "$TOKEN" | tr 'a-z0-9' 'b-za1-90' >&2; ` +
+          `: > /work/jr2-e2e-wrote; until [ -e /work/jr2-e2e-go ]; do sleep 0.2; done; echo "a last line"; exit 3`,
+      ],
+      { secrets: { TOKEN: token }, tail: 0 },
+    ),
     // The author's argv runs the Agent's committed script.
-    leak: command(["sh", "leak.sh"], { env: { TOKEN: token } }),
+    leak: command(["sh", "leak.sh"], { secrets: { TOKEN: token } }),
     // A credentialed command that runs until its state exits: `sleep 7213` is what the step looks
     // for among the processes of its Command pod.
-    linger: command(["sleep", "7213"], { env: { TOKEN: token } }),
+    linger: command(["sleep", "7213"], { secrets: { TOKEN: token } }),
   },
 }).createMachine({
   id: "effected",
@@ -117,15 +143,27 @@ const body = jr2Setup({
     notCut: {
       invoke: { src: "fail", input: ({ context }) => ({ reason: `the Worktree was not cut: ${context.cutOutput}` }) },
     },
+    // A setup command that did not pass ends the run with its own reason, so it is never a later
+    // step that seems wrong.
+    notSetUp: {
+      invoke: { src: "fail", input: ({ context }) => ({ reason: `the setup did not pass: ${context.why}` }) },
+    },
     committing: {
       invoke: {
         src: "commit",
         input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
         onDone: [
+          {
+            guard: ({ event }) => !passed(event.output),
+            target: "notSetUp",
+            actions: assign({ why: ({ event }) => faultOf(event.output) }),
+          },
           { guard: ({ context }) => context.mode === "env", target: "revealing" },
           { guard: ({ context }) => context.mode === "dirty", target: "editing" },
           { guard: ({ context }) => context.mode === "key", target: "leaking" },
           { guard: ({ context }) => context.mode === "stop", target: "lingering" },
+          { guard: ({ context }) => context.mode === "prints", target: "printing" },
+          { guard: ({ context }) => context.mode === "silent", target: "silent" },
           { target: "holding" },
         ],
       },
@@ -134,12 +172,29 @@ const body = jr2Setup({
       invoke: {
         src: "edit",
         input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
-        onDone: "revealing",
+        onDone: [
+          { guard: ({ event }) => passed(event.output), target: "revealing" },
+          { target: "notSetUp", actions: assign({ why: ({ event }) => faultOf(event.output) }) },
+        ],
       },
     },
     revealing: {
       invoke: {
         src: "reveal",
+        input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
+        onDone: { target: "settled", actions: assign({ output: ({ event }) => event.output }) },
+      },
+    },
+    printing: {
+      invoke: {
+        src: "print",
+        input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
+        onDone: { target: "settled", actions: assign({ output: ({ event }) => event.output }) },
+      },
+    },
+    silent: {
+      invoke: {
+        src: "silent",
         input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
         onDone: { target: "settled", actions: assign({ output: ({ event }) => event.output }) },
       },

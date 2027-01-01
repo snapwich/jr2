@@ -21,8 +21,9 @@ package main
 // The Effector of a Sandbox's Custodian makes its key at its first start; the Instance Effector is
 // given its key by `jr2 up`, at the same file. The Instance Effector runs `http` with no Worktree
 // file, `mcp`, `dispatch` and the Hook door's `mac` check. The Effector of a Sandbox's Custodian
-// runs `push`, an `http` whose body is a Worktree file and a credentialed `command`, and reads the
-// Sandbox only through its guest agent; it mounts nothing of the Sandbox. A credentialed command
+// runs `push`, an `http` whose body is a Worktree file, a `command` in a Command pod and the programs of
+// a pinned Script in another (ADR-0090), and reads the
+// Sandbox only through its guest agent; it mounts nothing of the Sandbox. A command
 // runs in its Command pod, whose guest agent connects to the same listener on 7444 with the Command
 // object's value, which the start names (commandkind.PodRunner).
 
@@ -39,6 +40,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -88,8 +90,13 @@ func guardOf(config *secrets.Config) *dialguard.Guard {
 	return g
 }
 
+// memoryLimit is where the garbage collector of Go works harder: below the limit of the container, 1 GiB
+// (ADR-0060), and above the answers that the Effector holds (server.MaxHeld).
+const memoryLimit = 800 << 20
+
 // runCustodian serves the Effector of a Custodian until SIGTERM, then drains.
 func runCustodian(logger *log.Logger, c *identity.Env) error {
+	debug.SetMemoryLimit(memoryLimit)
 	instance := c.Placement == identity.InstancePlacement
 	priv, err := identity.Kept(c.KeyDir, !instance)
 	if err != nil {
@@ -159,13 +166,14 @@ func runCustodian(logger *log.Logger, c *identity.Env) error {
 		if err != nil {
 			return err
 		}
+		runner.HTTP.Scratch = filepath.Join(scratch, "http")
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
 			Sandbox: sandbox, SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
 			PodRoot: commandPodRoot, CloneURL: commandCloneURL, Secrets: held, Scrubber: scrubber}
 	}
-	opts := server.Options{Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
+	opts := server.Options{Runner: runner, Scripts: runner.CommandPod, Scrubber: scrubber, Replica: replica, Log: logger}
 	if runner.Mac != nil {
 		opts.Mac = runner.Mac
 	}

@@ -33,6 +33,8 @@ import {
   mcpRefusals,
   mcpUrlRefusals,
   nodeClassRefusals,
+  functionRefusals,
+  functionViews,
   openPartRefusals,
   partsOf,
   placementWalkOf,
@@ -45,10 +47,12 @@ import {
   type JR2Config,
   type PlacementWalk,
   type ResolvedSize,
+  type CarriedEffect,
   type CarriedSize,
 } from "@jr2/orchestrator/internal";
 import { convergedConfigRefusals } from "./converged.ts";
 import { activity, type Io } from "../output.ts";
+import { functionLines, readyScriptPodsLine } from "./function-lines.ts";
 import { dialedNamesOf, shortServiceNameWarnings } from "./service-names.ts";
 import { tscTypecheck } from "./typecheck.ts";
 
@@ -145,6 +149,8 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // A standing Pool that is not the top Machine of its Workflow (ADR-0017) is in the listing too.
   // A `workspace()` whose Node class the config does not map (ADR-0052) is in the listing too.
   // A Schedule whose `maxLate` is not shorter than `runs.retain` (ADR-0017) is in the listing too.
+  // A Script with no Workspace or no Repo Slot where it needs one, and a function that no address leads to (ADR-0090),
+  // are in the listing too.
   // An Agent's `mcp` list against the config's `mcp` block (ADR-0079) is in the same listing: a
   // server name the block does not declare is refused as an Open part is, with its customize() line,
   // and the door refuses the same lines. The urls are the host's alone (`.env`).
@@ -156,6 +162,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
     ...doorRefusals(workflows),
     ...standingPoolRefusals(workflows),
     ...openPartRefusals(workflows),
+    ...functionRefusals(workflows),
     ...nodeClassRefusals(workflows, config),
     ...scheduleRefusals(workflows, config),
     ...mcpRefusals(workflows, config),
@@ -258,7 +265,8 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
         );
         continue;
       }
-      if (!("argv" in e)) continue;
+      // Below, with the Workspace of a Script and the calls of a Query.
+      if (e.kind === "script" || e.kind === "query") continue;
       if (e.cut) {
         // A cut is a kit program: its argv is the kit's business, and its one choice is `expect`. The Harness runs its
         // git in the Sandbox, through the guest agent (ADR-0075).
@@ -267,15 +275,16 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
         continue;
       }
       const names = e.secrets?.length ? `, secrets ${e.secrets.map((n) => `"${n}"`).join(", ")}` : "";
-      // A command that names an Effect secret runs in a Command pod; one that names none runs in the Sandbox, through
-      // the guest agent (ADR-0068).
-      const seat = e.secrets?.length ? `a Command pod${e.pin ? ", pinned" : ""}` : "the Sandbox";
+      const seat = e.placement === "sandbox" ? commandPodText(e) : "the Sandbox";
       activity(
         io,
         `  ${e.name}${where}: ${e.kind} ${JSON.stringify(e.argv)} — ${e.timeoutMs / 1000}s, in ${seat}${names}`,
       );
     }
+    for (const line of functionLines(functionViews([w], config))) activity(io, `  ${line}`);
   }
+  const ready = readyScriptPodsLine(workflows, config);
+  if (ready !== undefined) activity(io, ready);
   // A short name of a cluster Service in what an Effector dials (ADR-0068, ADR-0071, ADR-0079): the
   // dial guard looks a name up with no search list (ADR-0084), so the call gets no answer. A warning,
   // never a refusal: the cluster's DNS can serve the name as it is.
@@ -398,6 +407,18 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
     }
   }
   return { workflows, carried, placementWalk, sizes, docker, chartFiles, guests };
+}
+
+/** The seat of a `command` that runs in a Command pod (ADR-0068), as the walk's line states it: what the pod runs
+ * on, and that it holds no secret when the command names none. The line itself names each secret. */
+export function commandPodText(
+  effect: Pick<Extract<CarriedEffect, { kind: "command" }>, "secrets" | "pin" | "files" | "worktree">,
+): string {
+  const files = effect.files?.length ? `, files ${effect.files.map((to) => `"${to}"`).join(", ")}` : "";
+  return (
+    `a Command pod${effect.pin ? ", pinned" : ""}${effect.worktree === false ? ", with no Worktree" : ""}${files}` +
+    `${effect.secrets?.length ? "" : ", no secret"}`
+  );
 }
 
 /** Where a composed Machine is under its registered root, for a line that names it. */

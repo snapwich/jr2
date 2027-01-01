@@ -43,6 +43,9 @@ const (
 	OutcomeExited  = "exited"
 	OutcomeTimeout = "timeout"
 	OutcomeKilled  = "killed"
+	// OutcomeNotStarted is a command whose program did not run, with the reason: the Effector's word,
+	// apart from what a program wrote. The Orchestrator gives it to the Machine as `exited` 127.
+	OutcomeNotStarted = "not-started"
 	// A dispatch's outcomes besides `refused` (with the door's status and report), `unreachable`
 	// and `unknown` (ADR-0071): the run was accepted, or — with `wait` — it ended or the wait did.
 	OutcomeStarted = "started"
@@ -56,12 +59,12 @@ const (
 	OutcomeInputRequired = "input-required"
 )
 
-// ErrStopped is the cause a credentialed command's run is cancelled with when the Orchestrator
+// ErrStopped is the cause that a command's run is cancelled with when the Orchestrator
 // sends `DELETE /effects/<id>`: the state that invoked it exited, or the run was cancelled
 // (ADR-0067). The command's process group gets SIGTERM, then SIGKILL past a grace.
 var ErrStopped = errors.New("the Effect was stopped: the state that invoked it exited")
 
-// StoppedBeforeStart is the reason of a credentialed command stopped before its program started
+// StoppedBeforeStart is the reason of a command stopped before its program started
 // (ADR-0067): it settles `unknown`, and it did not run.
 const StoppedBeforeStart = "its state exited before the command started; it did not run"
 
@@ -76,6 +79,8 @@ const (
 	StateRunning = "running"
 	StateSettled = "settled"
 	StateUnknown = "unknown"
+	// StateDropped answers `DELETE /effects/<id>/outcome`: the outcome of an http or an mcp Effect is gone (ADR-0090).
+	StateDropped = "dropped"
 )
 
 // Methods an http Effect may send.
@@ -128,10 +133,32 @@ type Body struct {
 
 // FileRef is a file of a Worktree: the Worktree, relative to the work root (`/work`), and the
 // file, relative to the Worktree. Both are opened beneath, with no symlink (package beneath).
+//
+// SHA256 is the sha256 that the author expects, or nil (null on the wire) when the definition names
+// none. The field is always there: a start without it is malformed, so an expected value that is lost
+// is never "no check". A value that is not 64 lowercase hex characters is no malformed start: an
+// Agent's param can give it, so it is output, `refused` with nothing sent (ADR-0067).
 type FileRef struct {
-	Worktree    string `json:"worktree"`
-	Path        string `json:"path"`
-	ContentType string `json:"contentType,omitempty"`
+	Worktree    string  `json:"worktree"`
+	Path        string  `json:"path"`
+	ContentType string  `json:"contentType,omitempty"`
+	SHA256      *string `json:"sha256"`
+}
+
+// UnmarshalJSON reads a FileRef strictly, and refuses one with no sha256.
+func (f *FileRef) UnmarshalJSON(raw []byte) error {
+	type plain FileRef
+	if err := strict(raw, (*plain)(f)); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if _, ok := fields["sha256"]; !ok {
+		return errors.New("body.file has no sha256: it is null when the definition names none")
+	}
+	return nil
 }
 
 // RepoRef is where one Repo Slot's repositories are in the Sandbox (ADR-0004, ADR-0051): the
@@ -177,29 +204,10 @@ type PushSpec struct {
 	Pairs []Pair `json:"pairs,omitempty"`
 }
 
-// EnvRef is one variable of a credentialed command's env: a secret's value, or its file's path.
+// EnvRef is one variable of a command's `secrets`: a secret's value, or its file's path.
 type EnvRef struct {
 	Secret string `json:"secret"`
 	Path   bool   `json:"path,omitempty"`
-}
-
-// CommandSpec is a credentialed command's part of a start (ADR-0067): argv, run against the
-// pinned commit checked out into the Effect's own scratch, with only the env the author named.
-type CommandSpec struct {
-	Repo RepoRef `json:"repo"`
-	// URL is the Repo Slot's Binding url. The guest agent of a Command pod clones the Repo by its own
-	// https url, which the pair's `proxy` sends to the Instance's cache, as a Sandbox's attach does
-	// (ADR-0068, ADR-0051). The Effector of a Sandbox's Custodian refuses a start with none.
-	URL    string            `json:"url,omitempty"`
-	Branch string            `json:"branch"`
-	Pin    string            `json:"pin,omitempty"`
-	Argv   []string          `json:"argv"`
-	Env    map[string]EnvRef `json:"env"`
-	Tail   int               `json:"tail"`
-	// Value is the random value of the Command object (ADR-0068): the Effector of a Sandbox's
-	// Custodian takes the one guest agent that gives it on 7444 as the Command pod of this command.
-	// That Effector refuses a start with none; it is never a secret's value.
-	Value string `json:"value,omitempty"`
 }
 
 // DispatchedBy is which run starts a run (ADR-0071): the caller's run and slot, its ledger row id
@@ -246,20 +254,22 @@ type McpSpec struct {
 // `workflow`, `input` (the run's body, whole), `dispatchedBy` and `wait`. `keyOnly` in place of
 // `input` makes it a key-only ask: the slot's schema refused the body, so no body is sent.
 type StartRequest struct {
-	Kind         string          `json:"kind"`
-	Method       string          `json:"method,omitempty"`
-	URL          Text            `json:"url,omitempty"`
-	Path         []string        `json:"path,omitempty"`
-	Headers      map[string]Text `json:"headers,omitempty"`
-	Auth         *Auth           `json:"auth,omitempty"`
-	Body         *Body           `json:"body,omitempty"`
-	Push         *PushSpec       `json:"push,omitempty"`
-	Command      *CommandSpec    `json:"command,omitempty"`
-	Mcp          *McpSpec        `json:"mcp,omitempty"`
-	Workflow     string          `json:"workflow,omitempty"`
-	Input        json.RawMessage `json:"input,omitempty"`
-	KeyOnly      bool            `json:"keyOnly,omitempty"`
-	DispatchedBy *DispatchedBy   `json:"dispatchedBy,omitempty"`
+	Kind   string   `json:"kind"`
+	Method string   `json:"method,omitempty"`
+	URL    Text     `json:"url,omitempty"`
+	Path   []string `json:"path,omitempty"`
+	// Query is an http start's query parameters, each key and value as it is, not encoded.
+	Query        map[string]string `json:"query,omitempty"`
+	Headers      map[string]Text   `json:"headers,omitempty"`
+	Auth         *Auth             `json:"auth,omitempty"`
+	Body         *Body             `json:"body,omitempty"`
+	Push         *PushSpec         `json:"push,omitempty"`
+	Command      *CommandPodSpec   `json:"command,omitempty"`
+	Mcp          *McpSpec          `json:"mcp,omitempty"`
+	Workflow     string            `json:"workflow,omitempty"`
+	Input        json.RawMessage   `json:"input,omitempty"`
+	KeyOnly      bool              `json:"keyOnly,omitempty"`
+	DispatchedBy *DispatchedBy     `json:"dispatchedBy,omitempty"`
 	// OnBehalfOf is the first Caller of the calling run's chain (ADR-0071, ADR-0078). A dispatch
 	// sends it as the `jr2-on-behalf-of` header; the door records it and does not check it.
 	OnBehalfOf string `json:"onBehalfOf,omitempty"`
@@ -268,7 +278,9 @@ type StartRequest struct {
 	// TimeoutMs bounds the Effect. An mcp start may leave it out (0): the server's timeout in
 	// effector.json applies (ADR-0079).
 	TimeoutMs int64 `json:"timeoutMs,omitempty"`
-	MaxBody   int   `json:"maxBody,omitempty"`
+	// MaxBody bounds the body of the answer. The Orchestrator always sends it: the place of the
+	// Effect sets its default (ADR-0067). At most MaxHTTPBody for an http start.
+	MaxBody int `json:"maxBody,omitempty"`
 }
 
 // Replica names the pod that holds an Effect, and where to poll it.
@@ -282,7 +294,7 @@ type EffectState struct {
 	Effect  string  `json:"effect"`
 	Replica Replica `json:"replica"`
 	State   string  `json:"state"`
-	// Pinned is the commit a push or a credentialed command runs against, read when it started
+	// Pinned is the commit a push or a command with a clone runs against, read when it started
 	// (the Agent's branch tip, or the pin): the Orchestrator writes it to the ledger's intent row.
 	Pinned string `json:"pinned,omitempty"`
 	// Run is the run a dispatch started, once the door answered and while its wait runs: the
@@ -306,6 +318,8 @@ type Response struct {
 	Size        int64             `json:"size"`
 	Body        *string           `json:"body,omitempty"`
 	Truncated   bool              `json:"truncated,omitempty"`
+	// SHA256 is the sha256 of the bytes of a file body, as the Effector held and sent them (ADR-0067).
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // PushResult is a push's outcome beside its name: `pushed` (published, source, and what the remote
@@ -334,16 +348,6 @@ type PushResult struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// CommandResult is a command's outcome beside its name: how it ended and its stream's tail.
-type CommandResult struct {
-	Code   *int   `json:"code,omitempty"`
-	Signal string `json:"signal,omitempty"`
-	Tail   string `json:"tail"`
-	// Dirty: the Worktree held edits that were not committed when the command started; it ran
-	// against the commit, without them.
-	Dirty bool `json:"dirty,omitempty"`
-}
-
 // McpResult is an mcp Effect's `returned` (ADR-0079): `isError` for a call alone, the text, the
 // structured value when there is one, and whether the Effector cut either.
 type McpResult struct {
@@ -354,7 +358,8 @@ type McpResult struct {
 }
 
 // Output is an Effect's outcome. Every outcome is output (ADR-0067). `response` carries a
-// Response; a push's outcomes a PushResult; a command's a CommandResult; a dispatch's (ADR-0071)
+// Response; a push's outcomes a PushResult; a command's a
+// CommandPodOutput, whose Outcome, OK and Reason the encoder sets; a dispatch's (ADR-0071)
 // Run, Status and Result (the callee Machine's output, raw JSON), or a refusal's HTTPStatus and
 // Report; every other outcome a reason. A dispatch `refused` is told from an http one by its
 // Report: non-nil, it is the door's.
@@ -363,7 +368,7 @@ type Output struct {
 	Response *Response
 	Reason   string
 	Push     *PushResult
-	Command  *CommandResult
+	Command  *CommandPodOutput
 	// Run is the run a dispatch started; Status its status as the door served it (`settled`).
 	Run    string
 	Status string
@@ -417,22 +422,6 @@ type divergedJSON struct {
 	Source    string `json:"source"`
 }
 
-// exitedJSON is `exited`: a code, or — a stopped command's (ADR-0067) — the signal the stop sent
-// last, with the code when the program caught SIGTERM and exited with one.
-type exitedJSON struct {
-	Outcome string `json:"outcome"`
-	Code    *int   `json:"code,omitempty"`
-	Signal  string `json:"signal,omitempty"`
-	Tail    string `json:"tail"`
-	Dirty   bool   `json:"dirty,omitempty"`
-}
-
-type timeoutJSON struct {
-	Outcome string `json:"outcome"`
-	Tail    string `json:"tail"`
-	Dirty   bool   `json:"dirty,omitempty"`
-}
-
 type startedJSON struct {
 	Outcome string `json:"outcome"`
 	Run     string `json:"run"`
@@ -456,65 +445,46 @@ type reportJSON struct {
 	Report  []string `json:"report"`
 }
 
-type killedJSON struct {
-	Outcome string `json:"outcome"`
-	Signal  string `json:"signal"`
-	Tail    string `json:"tail"`
-	Dirty   bool   `json:"dirty,omitempty"`
-}
-
 // MarshalJSON writes one flat object per outcome.
 func (o Output) MarshalJSON() ([]byte, error) {
-	p, c := o.Push, o.Command
+	p := o.Push
 	if p == nil {
 		p = &PushResult{}
-	}
-	if c == nil {
-		c = &CommandResult{}
 	}
 	switch o.Outcome {
 	case OutcomeResponse:
 		if o.Response == nil {
 			return nil, errors.New("wire: a response outcome without its response")
 		}
-		return json.Marshal(responseJSON{Outcome: o.Outcome, Response: *o.Response})
+		return Encode(responseJSON{Outcome: o.Outcome, Response: *o.Response})
 	case OutcomePushed:
-		return json.Marshal(pushedJSON{Outcome: o.Outcome, Published: p.Published, Source: p.Source,
+		return Encode(pushedJSON{Outcome: o.Outcome, Published: p.Published, Source: p.Source,
 			Previous: p.Previous, Via: p.Via, Unchanged: p.Unchanged, NewCommits: p.NewCommits, Squashed: p.Squashed,
 			Bundle: p.Bundle})
 	case OutcomeRejected:
-		return json.Marshal(rejectedJSON{Outcome: o.Outcome, Stage: p.Stage, Reason: o.Reason, Detail: p.Detail})
+		return Encode(rejectedJSON{Outcome: o.Outcome, Stage: p.Stage, Reason: o.Reason, Detail: p.Detail})
 	case OutcomeDiverged:
-		return json.Marshal(divergedJSON{Outcome: o.Outcome, Reason: o.Reason, Published: p.Published,
+		return Encode(divergedJSON{Outcome: o.Outcome, Reason: o.Reason, Published: p.Published,
 			Source: p.Source})
-	case OutcomeExited:
-		code := c.Code
-		if code == nil && c.Signal == "" {
-			code = new(int)
-		}
-		return json.Marshal(exitedJSON{Outcome: o.Outcome, Code: code, Signal: c.Signal, Tail: c.Tail,
-			Dirty: c.Dirty})
-	case OutcomeTimeout:
-		return json.Marshal(timeoutJSON{Outcome: o.Outcome, Tail: c.Tail, Dirty: c.Dirty})
-	case OutcomeKilled:
-		return json.Marshal(killedJSON{Outcome: o.Outcome, Signal: c.Signal, Tail: c.Tail, Dirty: c.Dirty})
+	case OutcomeExited, OutcomeTimeout, OutcomeKilled, OutcomeNotStarted:
+		return o.marshalCommand()
 	case OutcomeStarted:
-		return json.Marshal(startedJSON{Outcome: o.Outcome, Run: o.Run})
+		return Encode(startedJSON{Outcome: o.Outcome, Run: o.Run})
 	case OutcomeSettled:
-		return json.Marshal(settledJSON{Outcome: o.Outcome, Run: o.Run, Status: o.Status, Output: o.Result})
+		return Encode(settledJSON{Outcome: o.Outcome, Run: o.Run, Status: o.Status, Output: o.Result})
 	case OutcomeAbsent:
-		return json.Marshal(absentJSON{Outcome: o.Outcome})
+		return Encode(absentJSON{Outcome: o.Outcome})
 	case OutcomeReturned:
 		if o.Mcp == nil {
 			return nil, errors.New("wire: a returned outcome without its result")
 		}
-		return json.Marshal(returnedJSON{Outcome: o.Outcome, McpResult: *o.Mcp})
+		return Encode(returnedJSON{Outcome: o.Outcome, McpResult: *o.Mcp})
 	case OutcomeRefused:
 		if o.Report != nil {
-			return json.Marshal(reportJSON{Outcome: o.Outcome, Status: o.HTTPStatus, Report: o.Report})
+			return Encode(reportJSON{Outcome: o.Outcome, Status: o.HTTPStatus, Report: o.Report})
 		}
 	}
-	return json.Marshal(reasonJSON{Outcome: o.Outcome, Reason: o.Reason})
+	return Encode(reasonJSON{Outcome: o.Outcome, Reason: o.Reason})
 }
 
 // UnmarshalJSON reads one flat object, strictly.
@@ -527,11 +497,7 @@ func (o *Output) UnmarshalJSON(raw []byte) error {
 	}
 	switch head.Outcome {
 	case OutcomeResponse:
-		var r responseJSON
-		if err := strict(raw, &r); err != nil {
-			return err
-		}
-		*o = Output{Outcome: OutcomeResponse, Response: &r.Response}
+		return o.unmarshalResponse(raw)
 	case OutcomeStarted, OutcomeSettled, OutcomeAbsent:
 		return o.unmarshalDispatch(head.Outcome, raw)
 	case OutcomeRefused:
@@ -586,31 +552,31 @@ func (o *Output) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 		*o = Output{Outcome: r.Outcome, Reason: r.Reason, Push: &PushResult{Published: r.Published, Source: r.Source}}
-	case OutcomeExited:
-		var r exitedJSON
+	case OutcomeExited, OutcomeTimeout, OutcomeKilled, OutcomeNotStarted:
+		var r CommandPodOutput
 		if err := strict(raw, &r); err != nil {
 			return err
 		}
-		if r.Code == nil && r.Signal == "" {
-			return errors.New("wire: an exited outcome with neither a code nor a signal")
-		}
-		*o = Output{Outcome: r.Outcome, Command: &CommandResult{Code: r.Code, Signal: r.Signal, Tail: r.Tail,
-			Dirty: r.Dirty}}
-	case OutcomeTimeout:
-		var r timeoutJSON
-		if err := strict(raw, &r); err != nil {
+		if err := r.Validate(); err != nil {
 			return err
 		}
-		*o = Output{Outcome: r.Outcome, Command: &CommandResult{Tail: r.Tail, Dirty: r.Dirty}}
-	case OutcomeKilled:
-		var r killedJSON
-		if err := strict(raw, &r); err != nil {
-			return err
-		}
-		*o = Output{Outcome: r.Outcome, Command: &CommandResult{Signal: r.Signal, Tail: r.Tail, Dirty: r.Dirty}}
+		*o = Output{Outcome: r.Outcome, Reason: r.Reason, Command: &r}
 	default:
 		return fmt.Errorf("wire: unknown outcome %q", head.Outcome)
 	}
+	return nil
+}
+
+// unmarshalResponse reads an http Effect's `response`.
+func (o *Output) unmarshalResponse(raw []byte) error {
+	var r responseJSON
+	if err := strict(raw, &r); err != nil {
+		return err
+	}
+	if r.SHA256 != "" && !IsSHA256(r.SHA256) {
+		return errors.New("wire: a response outcome whose sha256 is not 64 lowercase hex characters")
+	}
+	*o = Output{Outcome: OutcomeResponse, Response: &r.Response}
 	return nil
 }
 
@@ -753,8 +719,8 @@ func (r *StartRequest) Validate() error {
 }
 
 func (r *StartRequest) httpSet() bool {
-	return r.Method != "" || r.URL != nil || r.Path != nil || r.Headers != nil || r.Auth != nil ||
-		r.Body != nil || r.MaxBody != 0
+	return r.Method != "" || r.URL != nil || r.Path != nil || r.Query != nil || r.Headers != nil ||
+		r.Auth != nil || r.Body != nil || r.MaxBody != 0
 }
 
 func (r *StartRequest) dispatchSet() bool {
@@ -781,8 +747,8 @@ var (
 // keyOnly and no input),
 // and who dispatches it — a foreign caller, so its Instance is named.
 func (r *StartRequest) validateDispatch() error {
-	if r.Push != nil || r.Command != nil || r.Method != "" || r.Path != nil || r.Headers != nil ||
-		r.Body != nil || r.MaxBody != 0 {
+	if r.Push != nil || r.Command != nil || r.Method != "" || r.Path != nil || r.Query != nil ||
+		r.Headers != nil || r.Body != nil || r.MaxBody != 0 {
 		return errors.New("a dispatch start carries http's url and auth alone, and no push or command")
 	}
 	if !WorkflowName.MatchString(r.Workflow) {
@@ -834,14 +800,14 @@ var McpServerName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // server's) and maxBody; a server name; exactly one request, whose arguments are an object.
 func (r *StartRequest) validateMcp() error {
 	if r.Push != nil || r.Command != nil || r.dispatchSet() || r.Method != "" || r.URL != nil || r.Path != nil ||
-		r.Headers != nil || r.Auth != nil || r.Body != nil {
+		r.Query != nil || r.Headers != nil || r.Auth != nil || r.Body != nil {
 		return errors.New("an mcp start carries its mcp part, a timeout and maxBody alone")
 	}
 	if r.TimeoutMs < 0 {
 		return errors.New("timeoutMs is negative")
 	}
-	if r.MaxBody <= 0 {
-		return errors.New("maxBody is not positive")
+	if r.MaxBody <= 0 || r.MaxBody > MaxHTTPBody {
+		return fmt.Errorf("maxBody is not 1 to %d bytes", MaxHTTPBody)
 	}
 	m := r.Mcp
 	if m == nil {
@@ -944,41 +910,7 @@ func (p *PushSpec) validate() error {
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func (c *CommandSpec) validate() error {
-	if err := c.Repo.validate(); err != nil {
-		return err
-	}
-	if !ValidBranch(c.Branch) {
-		return fmt.Errorf("command.branch %q is not a branch name", c.Branch)
-	}
-	if c.Pin != "" && !fullSha.MatchString(c.Pin) {
-		return fmt.Errorf("command.pin %q is not a full commit id", c.Pin)
-	}
-	if len(c.Argv) == 0 || c.Argv[0] == "" {
-		return errors.New("command.argv is empty")
-	}
-	if len(c.Env) == 0 {
-		return errors.New("command.env names no secret: a command with none runs in its Workspace's Sandbox, " +
-			"at the Harness's call, and never in an Effector (ADR-0067)")
-	}
-	for name, ref := range c.Env {
-		if !envName.MatchString(name) || name == "PATH" || name == "HOME" || name == "TMPDIR" {
-			return fmt.Errorf("command.env %q is not a variable the author may set", name)
-		}
-		if !ValidSecretName(ref.Secret) {
-			return fmt.Errorf("command.env.%s names %q, which is no secret name", name, ref.Secret)
-		}
-	}
-	if c.Tail < 0 || c.Tail > MaxCommandTail {
-		return fmt.Errorf("command.tail is not 0 to %d characters", MaxCommandTail)
-	}
-	if c.Value != "" && !commandValue.MatchString(c.Value) {
-		return errors.New("command.value is not 16 to 200 characters of [A-Za-z0-9._~+/=-]")
-	}
-	return nil
-}
-
-// MaxCommandTail is the most characters that a command's tail may keep. The Effector holds the
+// MaxCommandTail is the most characters that a command keeps of each of its two streams. The Effector holds the
 // bytes of the tail in memory while the command runs (4 bytes for each character at most), and the
 // output is the Command pod's, so the bound is the wire's, not the author's alone (ADR-0067). A tail
 // of 0 keeps none: the author's choice for a command whose argv runs a file of the commit, whose
@@ -989,6 +921,15 @@ const MaxCommandTail = 64 << 10
 // commandValue is what a Command object's value may hold: what a guest agent's hello may give
 // (package guest), and long enough that no pod guesses it.
 var commandValue = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{16,200}$`)
+
+// MaxHTTPBody is the most bytes of an answer that an http or an mcp start may ask for: 16 MiB (ADR-0067).
+// effector-wire.ts's MAX_HTTP_BODY_BYTES is the same number.
+const MaxHTTPBody = 16 << 20
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// IsSHA256 says whether s is a sha256 as jr2 writes one: 64 lowercase hex characters.
+func IsSHA256(s string) bool { return sha256Hex.MatchString(s) }
 
 func (r *StartRequest) validateHTTP() error {
 	if !methods[r.Method] {
@@ -1030,8 +971,8 @@ func (r *StartRequest) validateHTTP() error {
 			return fmt.Errorf("body.file.worktree %q is not relative to the work root", f.Worktree)
 		}
 	}
-	if r.MaxBody <= 0 {
-		return errors.New("maxBody is not positive")
+	if r.MaxBody <= 0 || r.MaxBody > MaxHTTPBody {
+		return fmt.Errorf("maxBody is not 1 to %d bytes", MaxHTTPBody)
 	}
 	return nil
 }
@@ -1077,14 +1018,15 @@ func (t Text) validate(at string) error {
 	return nil
 }
 
-// Secrets lists every secret the request names, in order, once each. A push names its
+// Secrets lists every secret the request names, in order, once each: of a command, those of its
+// `secrets` and those in a `text` of its `files`. A push names its
 // credential's files through the Effector's config, not here.
 func (r *StartRequest) Secrets() []string {
 	var names []string
 	seen := map[string]bool{}
 	if r.Command != nil {
-		for _, name := range slices.Sorted(maps.Keys(r.Command.Env)) {
-			if s := r.Command.Env[name].Secret; !seen[s] {
+		for _, name := range slices.Sorted(maps.Keys(r.Command.Secrets)) {
+			if s := r.Command.Secrets[name].Secret; !seen[s] {
 				seen[s] = true
 				names = append(names, s)
 			}
@@ -1095,6 +1037,13 @@ func (r *StartRequest) Secrets() []string {
 			if part.Secret != nil && !seen[*part.Secret] {
 				seen[*part.Secret] = true
 				names = append(names, *part.Secret)
+			}
+		}
+	}
+	if r.Command != nil {
+		for _, file := range r.Command.Files {
+			if file.Text != nil {
+				add(*file.Text)
 			}
 		}
 	}

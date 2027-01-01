@@ -4,6 +4,7 @@
 // key is a `KeyRefusal` of the transport (`forgePolls`). The test settles each Effect by hand,
 // takes a replica down, restarts one (it forgets its Effects), or stops one (it refuses new ones).
 
+import assert from "node:assert/strict";
 import { KeyRefusal, PEER_KEY } from "@jr2/agent-protocol/pinned-tls";
 import {
   type EffectState,
@@ -20,12 +21,17 @@ type FakeReplica = { name: string; address: string; effects: Map<string, Held>; 
 const refused = (address: string): Error =>
   Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED", syscall: "connect" });
 
+/** The routes of a pinned Script, at a transport that serves none. */
+export const noBytes: EffectorTransport["sendBytes"] = async () => assert.fail("no route of a Script is served here");
+
 export class FakeEffector {
   readonly replicas: FakeReplica[] = [];
   /** Every start that started an Effect: id and request, in order. */
   readonly starts: Array<{ id: string; req: StartRequest; replica: string }> = [];
   /** Every Effect a DELETE stopped, by id. */
   readonly stopped: string[] = [];
+  /** Every Effect whose outcome a DELETE dropped, by id. */
+  readonly dropped: string[] = [];
   /** Every request, as method and path. */
   readonly calls: Array<{ method: string; path: string; address: string }> = [];
   /** How long a poll holds before it answers `running`. */
@@ -36,6 +42,8 @@ export class FakeEffector {
   stopsFail = false;
   /** When set, every DELETE answers 404: no replica holds the Effect (its start had not arrived). */
   stopsMissing = false;
+  /** When set, every start gets a 429: the answers that the Effector holds are at their bound (ADR-0068). */
+  full = false;
   /** When set, every start waits for it before a replica takes it: a start still on the wire. */
   startsHeld?: Promise<void>;
   /** Every id a DELETE named that no replica held: as the Effector keeps such a stop, a command
@@ -43,14 +51,14 @@ export class FakeEffector {
   readonly keptStops = new Set<string>();
   /** What a DELETE settles a running command with: `exited` SIGTERM unless set (a stop that came
    * before the program started settles `unknown`). */
-  stopOutcome: unknown = { outcome: "exited", signal: "SIGTERM", tail: "" };
+  stopOutcome: unknown = { outcome: "exited", ok: false, signal: "SIGTERM", stdout: "", stderr: "" };
   /** How many of the next polls (GET) meet a peer that does not prove the Effector's key — another
    * process on a stale address. */
   forgePolls = 0;
   /** When set, every answer's body is not the wire's shape (a jr2 defect). */
   malformed = false;
-  /** The Agent's branch tip a Workspace's Effector reads for a push or a credentialed command that
-   * names no pin: its answer carries it (`pinned`). */
+  /** The Agent's branch tip a Workspace's Effector reads for a push or a command that runs on a
+   * commit and names no pin: its answer carries it (`pinned`). */
   tip = "a".repeat(40);
 
   /** A peer at every address that does not prove the Effector's key: each request is a key
@@ -99,6 +107,14 @@ export class FakeEffector {
 
   transport: EffectorTransport = {
     proven: true,
+    // The one route here with bytes is the stream of a command.
+    sendBytes: async (address, method, path) => {
+      const id = /^\/effects\/([^/]+)\/stream(?:\?offset=\d+)?$/.exec(path)?.[1];
+      assert.ok(method === "GET" && id !== undefined, `${method} ${path} is not served here`);
+      const replica = this.replicas.find((r) => r.address === address);
+      if (!replica || replica.down) throw refused(address);
+      return { status: 404, bytes: Buffer.from(JSON.stringify({ error: "no stream" })) };
+    },
     replicas: async () => this.replicas.filter((r) => !r.down).map((r) => r.address),
     send: async (address, method, path, headers, body, signal) => {
       this.calls.push({ method, path, address });
@@ -121,7 +137,8 @@ export class FakeEffector {
         const text = this.malformed ? JSON.stringify({ not: "the wire" }) : JSON.stringify(value);
         return { status, headers: {}, body: text };
       };
-      const id = decodeURIComponent(path.replace(/^\/effects\//, ""));
+      const ofOutcome = path.endsWith("/outcome");
+      const id = decodeURIComponent(path.replace(/^\/effects\//, "").replace(/\/outcome$/, ""));
       const stateOf = (held: Held | undefined): EffectState => ({
         effect: id,
         replica: { name: replica.name, address: replica.address },
@@ -141,10 +158,15 @@ export class FakeEffector {
         }
         const existing = replica.effects.get(id);
         if (existing) return answer(200, stateOf(existing));
+        if (this.full) return answer(429, { error: "the answers that the Effector holds are at their bound" });
         if (replica.stopping) return answer(503, { error: "stopping", replica: { name: replica.name, address } });
         const req = JSON.parse(body) as StartRequest;
         const pinOf = (r: StartRequest): string | undefined =>
-          "push" in r ? (r.push.pin ?? this.tip) : "command" in r ? (r.command.pin ?? this.tip) : undefined;
+          "push" in r
+            ? (r.push.pin ?? this.tip)
+            : "command" in r && r.command.clone
+              ? (r.command.clone.pin ?? this.tip)
+              : undefined;
         const pinned = pinOf(req);
         const held: Held = { req, ...(pinned ? { pinned } : {}), waiters: new Set() };
         replica.effects.set(id, held);
@@ -156,15 +178,27 @@ export class FakeEffector {
         return answer(202, stateOf(held));
       }
       const held = replica.effects.get(id);
+      if (ofOutcome) {
+        // The drop of an outcome (ADR-0068). It keeps no stop.
+        if (!held) return answer(404, stateOf(undefined));
+        if (!["http", "mcp", "dispatch"].includes(held.req.kind) || !held.output) {
+          return answer(405, {
+            error: "DELETE, which drops the outcome of an http, an mcp or a dispatch that settled",
+          });
+        }
+        replica.effects.delete(id);
+        this.dropped.push(id);
+        return answer(200, { ...stateOf(undefined), state: "dropped" });
+      }
       if (!held) {
         if (method === "DELETE") this.keptStops.add(id);
         return answer(404, stateOf(undefined));
       }
       if (method === "DELETE") {
-        // The stop route: a credentialed command's group is stopped, and a dispatch's wait
-        // (ADR-0071); a push or an http has none.
+        // The stop route: a command's group is stopped, and a dispatch's wait
+        // (ADR-0071); a push, an http or an mcp has none.
         if (held.req.kind !== "command" && held.req.kind !== "dispatch")
-          return answer(405, { error: "POST or GET; DELETE stops a credentialed command or a dispatch's wait" });
+          return answer(405, { error: "POST or GET; DELETE stops a command or a dispatch's wait" });
         if (this.stopsMissing) return answer(404, stateOf(undefined));
         this.stopped.push(id);
         if (!held.output) {

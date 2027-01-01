@@ -103,6 +103,7 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "packages/custodian/cmd/jr2-proxy/main.go": "package main\n",
     "packages/custodian/cmd/jr2-probe/main.go": "package main\n",
     "packages/custodian/cmd/jr2-install/main.go": "package main\n",
+    "packages/custodian/cmd/jr2-launch/main.go": "package main\n",
     "packages/custodian/internal/wire/wire.go": "package wire\n",
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     "packages/harness/src/main.ts": harnessSrc,
@@ -141,7 +142,7 @@ const ALL_KIT_IMAGES = [
 ] as const;
 
 /** The images that build from the Go module `packages/custodian/`. */
-const GO_IMAGES = ["dockerd", "effector", "guest", "harness", "proxy"];
+const GO_IMAGES = ["dockerd", "effector", "guest", "harness", "orchestrator", "proxy"];
 
 /** Which refs an edit moved, by name, sorted. */
 function moved(before: Record<string, string>, after: Record<string, string>): string[] {
@@ -164,6 +165,7 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
     ["packages/custodian/cmd/effector/main.go", GO_IMAGES],
     ["packages/custodian/cmd/jr2-guest/main.go", GO_IMAGES],
     ["packages/custodian/cmd/jr2-install/main.go", GO_IMAGES],
+    ["packages/custodian/cmd/jr2-launch/main.go", GO_IMAGES],
     ["packages/custodian/cmd/a-new-program/main.go", GO_IMAGES],
     // `packages/custodian/bin` is the linter and the local build, which the kit root's .dockerignore drops.
     ["packages/custodian/bin/golangci-lint", []],

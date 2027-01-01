@@ -19,13 +19,13 @@ Feature: jr2 judges a RuntimeClass that it did not install by what its Trials sh
       Then the node with that runtime proves "fence, kernel, node reach, limits, privilege, work", and has those Proofs alone
       And its Proof of "work" is "group", and the report says that it is only for a Workspace with no Repo Slot, because no default ACL works there
       And it is left out for Docker access because the kernel answers for no packet filter
-      And the node with no such runtime is left out, named with the handler that it lacks, and has no Proof
+      And the node with no such runtime is left out, named with the handler that it lacks, and has the Proof of a query pod alone
       And jr2 cluster prove exits with 0, names what that node can serve, and offers no lower Level
 
     @own-instance @alone
     Scenario: with -l, jr2 cluster prove acts on the selected node alone
       When the cluster's admin runs jr2 cluster prove with -l for the node with no such runtime
-      Then no Trial ran, the command exits with 1, and the Proofs of the other node are as they were, with their time
+      Then no Trial of a Sandbox ran, the Trial of a query pod passed, the command exits with 0, and the Proofs of the other node are as they were, with their time
       When the cluster's admin runs jr2 cluster prove with -l for the node with that runtime
       Then the report has that node alone, and its Proofs have a new time
 

@@ -40,8 +40,16 @@
 import { orchestratorLine } from "../lib/log.ts";
 import { boundedText, jsonArrayElements } from "../lib/bounded-read.ts";
 import { checkUsage } from "./usage.ts";
+import { HEAD_AND_BYTES, headAndBytes, readAtMost, readHeadAndBytes } from "@jr2/agent-protocol/head-and-bytes";
 import type { LogPair } from "@jr2/agent-protocol/log-line";
-import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "../lib/dial.ts";
+import {
+  dialFetch,
+  isCallDefect,
+  neverDelivered,
+  routabilityLine,
+  transportCode,
+  transportDetail,
+} from "../lib/dial.ts";
 import { isKeyRefusal } from "@jr2/agent-protocol/pinned-tls";
 import { harnessTransport, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type {
@@ -54,10 +62,13 @@ import type {
 } from "./actor.ts";
 import type { AgentDefinition, ThinkingLevel } from "./agent.ts";
 import { guestHarnessSpecOf } from "./guest-harness.ts";
-import { ExecNotSent, ExecRefused, type ExecPort } from "./exec-port.ts";
+import { ExecBusy, ExecDefect, ExecMalformed, ExecNotSent, ExecRefused, type ExecPort } from "./exec-port.ts";
 import {
   BOOT_ID,
   LIVE_LONG_POLL,
+  MAX_EXEC_HEAD_BYTES,
+  MAX_EXEC_KEPT_CHARACTERS,
+  MAX_EXEC_STREAM_CHARACTERS,
   STREAM_NEXT_OFFSET_HEADER,
   VIEW_HISTORY,
   VIEW_UPDATES,
@@ -66,8 +77,10 @@ import {
   type AdmissionBody,
   type AgentDefinition as AdmittedDefinition,
   type EchoEvent,
+  type ExecOutcome,
   type ExecRead,
   type ExecRequest,
+  type ExecStream,
   type LiveConversation,
   type LiveSetRequest,
   type LiveSetResponse,
@@ -970,12 +983,61 @@ export function createLiveSetPush(
   };
 }
 
+/** The most bytes of an `ExecStream` as JSON: one character is at most the 6 bytes of `\u0000`. */
+const MAX_STREAM_ANSWER = 6 * MAX_EXEC_STREAM_CHARACTERS + 1024;
+
+/** The `ExecStream` that an answer has, or undefined: it goes to the feed and into the next request. */
+function execStreamOf(text: string | undefined): ExecStream | undefined {
+  let read: unknown;
+  try {
+    read = JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(read)) return undefined;
+  const { stream, next, dropped, ended } = read;
+  if (typeof stream !== "string" || stream.length > MAX_EXEC_STREAM_CHARACTERS) return undefined;
+  if (!Number.isSafeInteger(next) || (next as number) < 0 || typeof ended !== "boolean") return undefined;
+  if (dropped !== undefined && (!Number.isSafeInteger(dropped) || (dropped as number) < 0)) return undefined;
+  return { stream, next: next as number, ended, ...(dropped ? { dropped: dropped as number } : {}) };
+}
+
+/** The `ExecRead` that an answer has, with at most `most` characters of stream and `tail` of output, or undefined. */
+function execReadOf(text: string | undefined, most: number, tail: number): ExecRead | undefined {
+  let read: unknown;
+  try {
+    read = JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(read)) return undefined;
+  const { state, stream, next, output } = read;
+  if (typeof stream !== "string" || stream.length > most) return undefined;
+  if (!Number.isSafeInteger(next) || (next as number) < 0) return undefined;
+  if (state === "running") return { state, stream, next: next as number };
+  const ended = execOutcomeOf(output, tail);
+  if (state !== "settled" || ended === undefined) return undefined;
+  return { state, stream, next: next as number, output: ended };
+}
+
+function execOutcomeOf(output: unknown, most: number): ExecOutcome | undefined {
+  if (!isRecord(output)) return undefined;
+  const { outcome, code, signal, tail } = output;
+  if (typeof tail !== "string" || tail.length > most) return undefined;
+  if (outcome === "exited" && Number.isSafeInteger(code)) return { outcome, code: code as number, tail };
+  if (outcome === "timeout") return { outcome, tail };
+  if (outcome === "killed" && typeof signal === "string") return { outcome, signal, tail };
+  return undefined;
+}
+
 /**
- * The Harness's exec (ADR-0067), as a `command` Effect drives it: `POST /exec/:id` to start,
- * `GET /exec/:id` long-polled by offset, `POST /exec/:id/kill` when the Effect's state exits (sent
- * again until the Harness keeps it), `DELETE /exec/:id` once the output is ledgered. A start that
- * never reached the wire rejects `ExecNotSent`, the one start failure sent again: a Harness runs one
- * id once only within its own process, so a start that reached one that then restarted would run
+ * The Harness's exec (ADR-0067). A `worktree()` drives `/exec/:id`: `POST` to start, `GET`
+ * long-polled by offset, `POST /exec/:id/kill` when the Effect's state exits (sent again until the
+ * Harness keeps it), `DELETE` once the output is ledgered. A `command` drives `/exec/:id/calls/1`:
+ * `POST` with a head and its stdin, `GET …/stream` for the feed, `GET` for how it ended, and
+ * `DELETE /exec/:id/calls` when its output is ledgered or its state exits. A Script with no `pin`
+ * drives a call for each of its requests, and `DELETE /exec/:id/calls/:n` forgets one. A start that never reached the
+ * wire rejects `ExecNotSent`, the one start failure sent again: a Harness runs one id once only within its own process, so a start that reached one that then restarted would run
  * twice. A read's transport failure or 5xx rejects, and the Effect asks again; a 404 on a read is
  * an exec the Harness does not know (it restarted); any other 4xx is a jr2 defect, never retried.
  */
@@ -989,39 +1051,102 @@ export function createExecPort(
   const fetchImpl = wire.fetch;
   const headers = { "content-type": "application/json" };
   const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, wire.baseUrl);
-  const call = async (target: URL, init: RequestInit): Promise<Response> =>
-    fetchImpl(target.toString(), { ...init, headers }).catch((err: unknown) => {
+  const defect = (err: unknown): ExecDefect =>
+    new ExecDefect(`jr2 could not make the request of the exec: ${(err as Error)?.message ?? err}`, { cause: err });
+  const call = async (target: URL, init: RequestInit): Promise<Response> => {
+    try {
+      return await fetchImpl(target.toString(), { headers, ...init });
+    } catch (err) {
+      if (isCallDefect(err)) throw defect(err);
       throw new Error(`harness exec ${init.method ?? "GET"} ${target.pathname} failed: ${transportDetail(err)}`, {
         cause: err,
       });
-    });
+    }
+  };
   const refusedOrRetry = async (res: Response, what: string): Promise<never> => {
     const detail = await errorDetail(res);
-    if (res.status >= 400 && res.status < 500)
+    if (res.status >= 400 && res.status < 500) {
+      if (res.status === TOO_MANY_PROGRAMS) throw new ExecBusy(`the Harness has no room: ${detail}`);
       throw new ExecRefused(`harness refused the ${what} (${res.status}): ${detail}`);
+    }
     throw new Error(`harness ${what} failed (${res.status}): ${detail}`);
   };
+  const start = async (make: () => { target: URL; init: RequestInit }, signal: AbortSignal): Promise<void> => {
+    let made: ReturnType<typeof make>;
+    try {
+      made = make();
+    } catch (err) {
+      throw defect(err);
+    }
+    const res = await call(made.target, { ...made.init, signal, method: "POST" }).catch((err: unknown) => {
+      // Only a request that never reached the wire is safe to send again (see `startOnce`).
+      if (!signal.aborted && neverDelivered(err)) throw new ExecNotSent((err as Error).message, { cause: err });
+      throw err;
+    });
+    if (!res.ok) return refusedOrRetry(res, "exec");
+    // The status is the whole answer.
+    await res.body?.cancel();
+  };
+  /** A long poll; undefined for what the Harness does not know. */
+  const poll = async (target: URL, signal: AbortSignal): Promise<Response | undefined> => {
+    target.searchParams.set("live", LIVE_LONG_POLL);
+    const res = await call(target, { method: "GET", signal });
+    if (res.status === 404) {
+      await res.body?.cancel();
+      return undefined;
+    }
+    return res.ok ? res : refusedOrRetry(res, "exec read");
+  };
   return {
-    start: async (id, req: ExecRequest, signal) => {
-      const res = await call(url(id), { method: "POST", body: JSON.stringify(req), signal }).catch((err: unknown) => {
-        // Only a request that never reached the wire is safe to send again (see `startOnce`).
-        if (!signal.aborted && neverDelivered(err)) throw new ExecNotSent((err as Error).message, { cause: err });
-        throw err;
-      });
-      if (!res.ok) return refusedOrRetry(res, "exec");
-      await res.json().catch(() => undefined);
+    start: (id, req: ExecRequest, signal) =>
+      start(() => ({ target: url(id), init: { body: JSON.stringify(req) } }), signal),
+    startCall: (id, n, req, bytes, signal) =>
+      start(
+        () => ({
+          target: url(id, `/calls/${n}`),
+          init: { body: headAndBytes(req, [bytes]), headers: { "content-type": HEAD_AND_BYTES } },
+        }),
+        signal,
+      ),
+    readCall: async (id, n, most, signal) => {
+      const res = await poll(url(id, `/calls/${n}`), signal);
+      if (res === undefined) return undefined;
+      const body = await readAtMost(res.body, 4 + MAX_EXEC_HEAD_BYTES + most);
+      const answer = body === undefined ? { fault: "it is too long" } : readHeadAndBytes(body, MAX_EXEC_HEAD_BYTES);
+      if ("fault" in answer)
+        throw new ExecMalformed(`the Harness's answer for call ${n} is not one of this call: ${answer.fault}`);
+      return answer;
     },
-    read: async (id, offset, signal) => {
+    streamCall: async (id, n, offset, signal) => {
+      const target = url(id, `/calls/${n}/stream`);
+      if (offset !== undefined) target.searchParams.set("offset", String(offset));
+      const res = await poll(target, signal);
+      if (res === undefined) return undefined;
+      const read = execStreamOf(await boundedText(res, MAX_STREAM_ANSWER));
+      if (read === undefined) throw new ExecMalformed(`the Harness's stream of call ${n} is not the wire's shape`);
+      return read;
+    },
+    forgetCall: async (id, n) => {
+      const res = await call(url(id, `/calls/${n}`), { method: "DELETE" });
+      if (!res.ok) return refusedOrRetry(res, "end of a call");
+      await res.body?.cancel();
+    },
+    endCalls: async (id) => {
+      // Not kept until the Harness answers 2xx: the Effect sends it again until then.
+      const res = await call(url(id, "/calls"), { method: "DELETE" });
+      if (!res.ok) return refusedOrRetry(res, "end of the exec");
+      await res.body?.cancel();
+    },
+    read: async (id, offset, tail, signal) => {
       const target = url(id);
       if (offset !== undefined) target.searchParams.set("offset", String(offset));
-      target.searchParams.set("live", LIVE_LONG_POLL);
-      const res = await call(target, { method: "GET", signal });
-      if (res.status === 404) {
-        await res.body?.cancel();
-        return undefined;
-      }
-      if (!res.ok) return refusedOrRetry(res, "exec read");
-      return (await res.json()) as ExecRead;
+      const res = await poll(target, signal);
+      if (res === undefined) return undefined;
+      const stream = Math.max(MAX_EXEC_KEPT_CHARACTERS, tail);
+      const read = execReadOf(await boundedText(res, 6 * (stream + tail) + 1024), stream, tail);
+      if (read === undefined)
+        throw new ExecMalformed("the Harness's answer to the read of an exec is not the wire's shape");
+      return read;
     },
     kill: async (id) => {
       // Not kept until the Harness answers 2xx: the Effect sends it again until then.
@@ -1035,6 +1160,9 @@ export function createExecPort(
     },
   };
 }
+
+/** What the Harness answers the start of a program above the bound of one Effect: nothing started. */
+const TOO_MANY_PROGRAMS = 429;
 
 /** What a draining Harness answers an admission (ADR-0031): refused before anything is queued. */
 const DRAINING = 503;
@@ -1106,10 +1234,17 @@ function cutText(text: string, max: number): string {
   return text.slice(0, end) + CUT_MARK;
 }
 
+/** The most bytes of an error body that are read. */
+const MAX_ERROR_BODY = 64 << 10;
+
 /** Best-effort error body for a non-OK answer (the wire's error shape is `{ error }`). */
 async function errorDetail(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => undefined)) as { error?: unknown } | undefined;
-  return typeof body?.error === "string" ? body.error : res.statusText || "no detail";
+  const text = await boundedText(res, MAX_ERROR_BODY).catch(() => undefined);
+  let body: unknown;
+  try {
+    body = JSON.parse(text ?? "");
+  } catch {}
+  return isRecord(body) && typeof body.error === "string" ? body.error : res.statusText || "no detail";
 }
 
 /**

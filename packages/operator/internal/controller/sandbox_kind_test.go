@@ -7,8 +7,11 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	ws "github.com/snapwich/jr2/packages/operator/internal/workspace"
 )
 
 func discoveryWith(resources ...*metav1.APIResourceList) *fakediscovery.FakeDiscovery {
@@ -74,5 +77,25 @@ func TestSandboxKindWatchEndsWithItsContext(t *testing.T) {
 	cancel()
 	if err := (SandboxKindWatch{Discovery: discoveryWith(), Interval: time.Hour}).Start(ctx); err != nil {
 		t.Fatalf("got %v, want nil", err)
+	}
+}
+
+// The pod cache holds each pod of a pair and of a function, and no pod of a Trial and no pod of another (ADR-0084, ADR-0090).
+func TestThePodSelector(t *testing.T) {
+	for _, tc := range []struct {
+		labels labels.Set
+		want   bool
+	}{
+		{labels.Set{ws.LabelRole: ws.RoleSandbox, ws.LabelPair: "p"}, true},
+		{labels.Set{ws.LabelRole: ws.RoleCustodian, ws.LabelPair: "p"}, true},
+		{labels.Set{ws.LabelRole: ws.RoleCommand, ws.LabelPair: "p"}, true},
+		{labels.Set{ws.LabelRole: ws.RoleScript}, true},
+		{labels.Set{ws.LabelRole: ws.RoleQuery}, true},
+		{labels.Set{ws.LabelRole: ws.RoleQuery, ws.LabelTrial: "t"}, false},
+		{labels.Set{"app": "x"}, false},
+	} {
+		if got := PodSelector().Matches(tc.labels); got != tc.want {
+			t.Errorf("%v: %v", tc.labels, got)
+		}
 	}
 }

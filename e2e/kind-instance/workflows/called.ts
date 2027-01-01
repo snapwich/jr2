@@ -10,6 +10,8 @@
 //            `x-api-key: Key <echo-token>`
 //   slow     POST /slow/<marker>/20 — the echo holds it 20 s, so an Orchestrator restart or an
 //            Effector rollout lands while it runs; the echo counts each request by its marker
+//   climb    POST /item/<marker>/<item> two times: with the item `../../admin`, which leaves the path
+//            that the definition fixed, so nothing is sent (ADR-0067), and then with a plain item
 //
 // The marker is the run's (`m-…`, from the door), so a step can ask the echo how many requests
 // carried it: one send, whatever restarted.
@@ -32,16 +34,19 @@ import {
  * Custodian, and a pod-local echo needs no TLS to prove what comes back. */
 const ECHO = "http://echo.jr2-e2e-seed.svc.cluster.local";
 
-const door = z.object({ mode: z.enum(["bearer", "inpath", "slow"]), marker: z.string().regex(/^m-[a-z0-9]+$/) });
+const door = z.object({
+  mode: z.enum(["bearer", "inpath", "slow", "climb"]),
+  marker: z.string().regex(/^m-[a-z0-9]+$/),
+});
 type Door = z.infer<typeof door>;
-type Context = HostInjectedInput & Door & { output?: HttpOutput };
+type Context = HostInjectedInput & Door & { output?: unknown; climbed?: HttpOutput };
 
 const unused = defineEvent({ name: "noop", input: z.object({}) });
 const token = secret("echo-token");
 const marked = z.object({ marker: z.string() });
 
 export const machine = jr2Setup({
-  types: {} as { context: Context; input: HostInjectedInput & Door; output: HttpOutput | { outcome: "none" } },
+  types: {} as { context: Context; input: HostInjectedInput & Door; output: unknown },
   events: [unused],
   actors: {
     bearer: http({
@@ -67,6 +72,13 @@ export const machine = jr2Setup({
       input: marked,
       request: ({ marker }) => ({ path: [marker, "20"] }),
     }),
+    // The item stands for a param of an Agent: it reaches one path segment (ADR-0067).
+    item: http({
+      method: "POST",
+      url: `${ECHO}/item`,
+      input: marked.extend({ item: z.string() }),
+      request: ({ marker, item }) => ({ path: [marker, item] }),
+    }),
   },
 }).createMachine({
   id: "called",
@@ -79,6 +91,7 @@ export const machine = jr2Setup({
       always: [
         { guard: ({ context }) => context.mode === "bearer", target: "bearer" },
         { guard: ({ context }) => context.mode === "inpath", target: "inpath" },
+        { guard: ({ context }) => context.mode === "climb", target: "climbing" },
         { target: "slow" },
       ],
     },
@@ -103,7 +116,24 @@ export const machine = jr2Setup({
         onDone: { target: "settled", actions: assign({ output: ({ event }) => event.output }) },
       },
     },
+    climbing: {
+      invoke: {
+        src: "item",
+        input: ({ context }) => ({ marker: context.marker, item: "../../admin" }),
+        onDone: { target: "staying", actions: assign({ climbed: ({ event }) => event.output }) },
+      },
+    },
+    staying: {
+      invoke: {
+        src: "item",
+        input: ({ context }) => ({ marker: context.marker, item: "admin" }),
+        onDone: {
+          target: "settled",
+          actions: assign({ output: ({ context, event }) => ({ climbed: context.climbed, stayed: event.output }) }),
+        },
+      },
+    },
     settled: { type: "final" },
   },
-  output: ({ context }) => context.output ?? { outcome: "none" },
+  output: ({ context }: { context: Context }) => context.output ?? { outcome: "none" },
 });

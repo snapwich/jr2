@@ -1,14 +1,14 @@
 # operator
 
-jr2's operator: it composes a Sandbox and its Custodian from a Workspace object, and a Command pod from a Command
-object. The same binary is the Instance's Repo cache (`/manager instance-cache`, its own image
+jr2's operator: it composes a Sandbox and its Custodian from a Workspace object, a Command pod from a Command
+object, and a script pod or a query pod from a Function object. The same binary is the Instance's Repo cache (`/manager instance-cache`, its own image
 `images/repo-cache/Dockerfile`) and `jr2 up`'s two short reads of a Sandbox node (`/manager node-read`,
 `/manager guest-read`). The manager refuses a first argument that is not a flag and not one of these subcommands
 (exit 2), so a stale subcommand never starts a manager. A standalone Go module (kubebuilder / controller-runtime). See
 [ADR-0001](../../docs/adr/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)
 and [ADR-0051](../../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md).
 
-- **Group/Version:** `jr2.dev/v1alpha1`, **Kinds:** `Workspace`, `Command`
+- **Group/Version:** `jr2.dev/v1alpha1`, **Kinds:** `Workspace`, `Command`, `Function`
 - **Module:** `github.com/snapwich/jr2/packages/operator`
 
 A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this module: the operator composes its pod
@@ -33,6 +33,23 @@ time, but for a Sandbox whose pod the container runtime never started, which it 
 `status.replaced`). It judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
 pure code in `internal/workspace/compose.go`.
 
+## The Function object (ADR-0001, ADR-0090)
+
+A `Function` (`functions.jr2.dev`) is the Orchestrator's ask for the pod of one function: a query pod, or a script pod.
+A script pod is ready in the pool, for one selection of the converged ConfigMap, until its object names the Workspace
+object that took it. `FunctionReconciler` (`internal/controller/function_controller.go`) makes the pod one time, writes
+its address and the Levels of its node into the status, and deletes the pod with the object. It dials no such pod.
+
+- **The pool** (`functions.readyScriptPods` in the converged ConfigMap): the operator makes no more ready pods of one
+  selection of one Assembly than its size. An object above the size waits. The Orchestrator writes the objects, and it
+  deletes the ready ones of an old Assembly. The operator watches no node, so it reads the Levels of a ready pod's node
+  again each 30 seconds.
+- **The take:** the operator makes the Workspace object the controller owner of the Function object. It adds the two
+  opt-outs of a voluntary disruption (ADR-0060) to the live pod when the pod has the selection of the Workspace, and its
+  node each Level that the Sandbox of the Workspace needs. If not, it deletes the pod and refuses the object.
+- **The composition** is in `internal/workspace/function.go`. `functionCommand` there is what starts the
+  program, and `queryLaunch` is what a query pod starts it through (ADR-0089).
+
 ## Where a Sandbox lands (ADR-0089)
 
 A Sandbox and a Command pod land only on a node that has each Proof that the Workspace needs, on the RuntimeClass that
@@ -49,7 +66,9 @@ The pod selects the labels, and names each node whose labels are not backed by t
 RuntimeClass is the first one of the record that has a proven node. While none has one, the operator makes no Sandbox:
 `status.unproven` names the Proof that no node has, or the proven node that `jr2 up` left out, and what helps. The operator selects again each 30 s. A
 Command pod has the RuntimeClass of its Sandbox, so it is made, and waits. A record or a node list that the operator
-cannot read is a wait, with the cause in the object's status. The operator runs no Trial, and its one right on nodes is
+cannot read is a wait, with the cause in the object's status. A script pod needs the four Requirements of a Sandbox and
+no function of one (`SelectScriptNodes`). A query pod has no RuntimeClass, and lands on each node with the Proof `query`
+(`SelectQueryNodes`), whose label ends with `query_pod` in place of a RuntimeClass. The operator runs no Trial, and its one right on nodes is
 `list`.
 
 ## The contracts (files)
@@ -63,6 +82,10 @@ cannot read is a wait, with the cause in the object's status. The operator runs 
 - `testdata/pair-policy.json` holds the label keys of a pair and the form of its NetworkPolicies: a contract for a
   controller of another owner (ADR-0089), and what the Trial of the Fence uses. A Go test writes it from the operator's
   own policies, and a test of `packages/cli` reads it.
+- `testdata/function-pods.json` holds the labels of the pods of a function and the fields that decide what such a pod can
+  reach and what it holds, which the operator writes, and the one NetworkPolicy that closes them, which `jr2 up` writes
+  (ADR-0084). A Go test compares the operator's pods with it, and another one gives the policy to a real API server. Tests
+  of `packages/cli` compare it with the pod of the Trial (ADR-0089) and with the policy that `jr2 up` applies.
 - `packages/custodian/testdata/pair-config.composed.json` holds the files that the operator writes into the pair's
   ConfigMap (`proxy.json`, `repos.json` and `effector.json`) for each Workspace of `converged.json`. `proxy` and the
   Effector define these files, and a test of the `custodian` module parses each one with their own readers.
@@ -94,7 +117,7 @@ make test          # envtest-backed controller suite + fast fake-client unit tes
 make test-e2e      # a kind cluster of its own: the manager's image, deployed, running and serving metrics
 ```
 
-- `internal/controller/*_test.go` — envtest: the three steps of a pair, the Command pod, the verdicts.
+- `internal/controller/*_test.go` — envtest: the three steps of a pair, the Command pod, the pod of a function, the verdicts.
 - `internal/workspace/*_test.go` — the composition, with no cluster.
 - `internal/instancecache/*_test.go` — the Instance's Repo cache, with real git.
 

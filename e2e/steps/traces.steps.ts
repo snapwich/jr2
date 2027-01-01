@@ -193,11 +193,18 @@ Then(
   "the collector gets the span {string} under the span {string} of the run",
   async function (this: E2EWorld, name: string, parent: string): Promise<void> {
     const runId = runOf(this);
-    const above = await waitForSpan(this, runId, `span "${parent}"`, (s) => s.name === parent);
-    const span = await waitForSpan(this, runId, `span "${name}"`, (s) => s.name === name);
-    assert.equal(span.parentSpanId, above.spanId, `the parent of "${name}" is "${parent}": ${shown([span, above])}`);
+    // A run can have more than one of each name: a look reads again, and each read is an Effect.
+    const isUnder = (s: CollectedSpan, above: CollectedSpan): boolean =>
+      above.name === parent && above.spanId === s.parentSpanId;
+    const span = await waitForSpan(
+      this,
+      runId,
+      `span "${name}" under a span "${parent}"`,
+      (s, all) => s.name === name && all.some((above) => isUnder(s, above)),
+    );
+    const above = spansOfRun(this, runId).find((s) => isUnder(span, s))!;
     assert.ok(span.start >= above.start && span.end <= above.end, `"${name}" is inside "${parent}"`);
-    assert.equal(span.attributes["jr2.tool.name"], name.slice(name.indexOf(" ") + 1));
+    if (name.startsWith("tool ")) assert.equal(span.attributes["jr2.tool.name"], name.slice("tool ".length));
   },
 );
 

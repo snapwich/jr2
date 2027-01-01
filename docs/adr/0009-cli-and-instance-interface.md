@@ -178,13 +178,13 @@ jr2 kit push <registry>            # mirror the published Kit images into a self
 jr2 version [--local] [--json]     # this jr2, the global that forwarded, the Instance's Kit, and what the cluster runs
 
 # runs / workflows (wrap the HTTP API)
-jr2 run <workflow> [--input <json>] [--detach]
+jr2 run <workflow> [--input <json>] [--detach] [--output]
 jr2 run <workflow> [--drop-held]   # resume a paused standing Pool (ADR-0017)
 jr2 runs [--status <s>] [--workflow <w>] [--since <d>]   # live runs by default; `--status ended|all|<list>`
 jr2 workflows [--json]             # the Workflows a run can start, with their origins and Charts (ADR-0070)
 jr2 status [runId|abbrev]          # bare `status` = the instance's repos (ADR-0051) and the last
                                    # record of its Requirements (ADR-0089)
-jr2 watch <runId|abbrev> [--json]  # the run's status feed, followed to its end
+jr2 watch <runId|abbrev> [--output] [--json]   # the run's status feed, followed to its end
 jr2 logs <runId|abbrev> [agent] [-f]   # the run's conversations, printed as ADR-0023 prints them
 jr2 gates [--workflow <w>]         # the open Gates this Caller may answer, oldest first
 jr2 send <runId|abbrev> --event CANCEL
@@ -348,6 +348,31 @@ exits 0 when it followed the feed to its end, for a failed or a parked run too: 
 `jr2 run`'s is the run's result. On attach, the SSE **replays the run's current status immediately** (so a parked run
 shows where it is) before streaming live deltas; it carries `status` events (auto, per transition) and `emit` events
 (the workflow author's `emit({…})`).
+
+**`--output` prints the output of the run's Effects.** `jr2 watch` and `jr2 run` have this flag, and it is off by
+default: an Effect can write much more than its run does. With it, each complete line of an `output` event of the feed
+([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)) is one line
+`<slot> │ <line>` between the other lines, in the order of the feed.
+
+- **One name for each writer.** The slot alone is the program of a `command`, or what the function of a Script or a
+  Query wrote. A program of a Script is `<slot>[<number>]`, also when it is the only one: nobody knows if a second one
+  comes, and a line of the function then never reads as a line of a program. The number is that of its call of `$`, as
+  in `functions` of the run's status, and a file call has one too. An Effect of a child Machine is `<slot> in <child>`,
+  as `jr2 status` names it, so two workers of a Pool with one slot are apart. The `body` of the run's own Workspace is
+  not named. A run that an Effect started has a feed of its own. A `command` with `tail: 0` has no line, and a
+  `worktree()` has none, because its program is jr2's own: what they write does not go to the feed (ADR-0067).
+- **A line that jr2 says is `<name>: <sentence>`,** with no `│`, so no program can write it: the run that a `dispatch`
+  started, the stop of a command, and lost text.
+- **Lost text has a line.** `dropped` says how much. The CLI attaches again to a feed that ended before its run
+  ([ADR-0022](0022-observation-is-a-level-triggered-feed.md)), and the feed gives no output a second time, so the CLI
+  prints what it holds and then says that output can be lost there.
+- **A line waits for its end,** for each program of each Effect apart. What has no end is printed when the Effect
+  settles or starts its function again, or when the run ends: the feed does not say when one program of a Script ends. A
+  line is cut at 4096 characters. The CLI holds at most 256 lines with no end, each of at most 16384 characters.
+- **What a program writes cannot change the terminal.** The feed has the text as the program wrote it, so the CLI takes
+  out each escape sequence, each control character and each format character.
+- **The flag changes nothing else:** not the exit code, and not what a Machine or an Agent gets. With `--json`, the
+  lines go to stderr with the other activity.
 
 **Terminal runs stay readable.** The final snapshot persists to the store before the run drops from the live registry,
 so `status` / `GET /runs/:runId` **read through to the store** — a completed run reports its terminal status/context

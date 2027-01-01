@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { command, fail, isReady, jr2Setup, workspace, worktree, type Workspaced } from "@jr2/orchestrator";
+import { command, fail, isReady, jr2Setup, passed, workspace, worktree, type Workspaced } from "@jr2/orchestrator";
 
 const runInput = z.object({ branch: z.string() });
 type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
@@ -34,7 +34,7 @@ const body = jr2Setup({
         input: ({ context }) => ({ worktree: testTree(context) }),
         onDone: [
           {
-            guard: ({ event }) => event.output.outcome === "exited" && event.output.code === 0,
+            guard: ({ event }) => passed(event.output),
             target: "passed",
           },
           { target: "failed" },

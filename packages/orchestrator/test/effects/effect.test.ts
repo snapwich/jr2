@@ -1,7 +1,7 @@
 // The `command` Effect (ADR-0067), through the real `jr2Setup` walk and the real `RunHost`: an actor
 // slot whose output the Machine routes on, an intent row on disk before the call, D1 on state exit,
 // and a restore that re-attaches by id or settles `unknown` — never a second run. A fake Harness
-// exec is settled by hand; one test runs real processes through the Harness's own `Execs`.
+// exec is settled by hand; one test runs real processes through the Harness's own `ExecCalls`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,16 +11,18 @@ import { join } from "node:path";
 import { assign } from "xstate";
 import { z } from "zod";
 import { defineEvent } from "../../src/turns/define-event.ts";
-import { Execs } from "@jr2/harness/exec";
+import { ExecCalls } from "@jr2/harness/exec-calls";
 import { testChildren } from "@jr2/harness/test-children";
 import { arg, type CommandOutput, type EffectLogic, type EffectRow } from "../../src/effects/effect.ts";
-import { ExecNotSent, type ExecPortFactory } from "../../src/turns/exec-port.ts";
-import { commandWith, type CommandInput } from "../../src/effects/command-effect.ts";
+import type { ExecCall } from "@jr2/agent-protocol/wire";
+import { ExecBusy, ExecNotSent, type ExecPort, type ExecPortFactory } from "../../src/turns/exec-port.ts";
+import { commandWith } from "../../src/effects/command-effect.ts";
+import type { CommandInput } from "../../src/effects/command-parts.ts";
 import { agentActorWith } from "../../src/turns/actor.ts";
 import { RunHost, type RunFeedEvent, type WorkflowDef } from "../../src/runs/run-host.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
-import { execsPort, fakeWorkspace, FakeHarnessExec, handles } from "../_effects.ts";
+import { callsPort, fakeWorkspace, FakeHarnessExec, handles, instantly, ran } from "../_effects.ts";
 import { placementKey } from "../../src/cluster/placement-key.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
 
@@ -36,17 +38,18 @@ const RUN = "/work/app/run-1";
 type Named = `/work/${string}/${string}` | null;
 const worktreeOf = (named: Named) => (named === null ? {} : { worktree: named });
 
-/** The real exec, in this package's folder. The test host has no `/work`, and that folder is no
- * Worktree, so the start loses its `root`. */
-const hereIn =
-  (execs: Execs): ExecPortFactory =>
-  (endpoint) => {
-    const port = execsPort(execs)(endpoint);
-    return {
-      ...port,
-      start: (id, { root: _root, ...req }, signal) => port.start(id, { ...req, cwd: process.cwd() }, signal),
-    };
+/** The real calls, in this package's folder. The test host has no `/work`, so the start loses its
+ * Worktree. */
+const hereIn = (calls: ExecCalls): ExecPort => {
+  const port = callsPort(calls);
+  return {
+    ...port,
+    startCall: (id, n, { worktree: _worktree, ...req }, bytes, signal) =>
+      port.startCall(id, n, req as ExecCall, bytes, signal),
   };
+};
+const callsIn = (work?: string) =>
+  new ExecCalls({ children: testChildren(work ? { work } : {}), workRoot: process.cwd() });
 
 function machineWith(factory: ExecPortFactory, repos?: Record<string, string>, named: Named = RUN) {
   const tests = commandWith(factory, ["pnpm", "test", "--filter", arg("filter")], { timeout: "90s", tail: 100 });
@@ -132,20 +135,46 @@ test("a command runs in its Workspace's Harness: argv filled by name, one argume
   await waitFor(() => fake.starts.length === 1);
   const [exec] = fake.starts;
   assert.deepEqual(exec!.req, {
+    call: "program",
     argv: ["pnpm", "test", "--filter", "unit; rm -rf /"],
-    cwd: RUN,
-    root: true,
+    worktree: RUN,
     timeoutMs: 90_000,
-    tail: 100,
+    // The last half of it holds a tail of 100 characters.
+    maxOutput: 608,
   });
   assert.equal(exec!.endpoint, "http://harness.invalid", "the Workspace's Harness");
   fake.write("ok 1\n");
-  fake.settle({ outcome: "exited", code: 1, tail: "ok 1\nnot ok 2\n" });
+  fake.settle({ outcome: "exited", code: 1, stdout: "ok 1\nnot ok 2\n", stderr: "1 failed\n" });
   await waitFor(() => valueOf(rig) === "done");
-  assert.deepEqual(contextOf(rig).result, { outcome: "exited", code: 1, tail: "ok 1\nnot ok 2\n" });
+  assert.deepEqual(contextOf(rig).result, ran(1, "ok 1\nnot ok 2\n", "1 failed\n"));
   // The feed carries the start, the stream, and the output.
   const lines = rig.feed.filter((e) => e.kind === "effect").map((e) => (e as { stage: string }).stage);
   assert.deepEqual(lines, ["started", "output", "settled"]);
+});
+
+test("a command whose Harness has no room for its output waits and starts one time (ADR-0067)", async () => {
+  const fake = new FakeHarnessExec();
+  let refused = 0;
+  const factory: ExecPortFactory = (endpoint) => {
+    const port = fake.port(endpoint);
+    const startCall: typeof port.startCall = async (...call) => {
+      if (refused++ < 3) throw new ExecBusy("no room; nothing started");
+      return port.startCall(...call);
+    };
+    return { ...port, startCall };
+  };
+  const rig = await started(factory);
+  const waiting = () => rig.host.status(rig.runId)!.waiting;
+  await waitFor(() => waiting().length === 1);
+  const [wait] = waiting();
+  assert.ok(wait!.on === "effect");
+  assert.deepEqual([wait!.child, wait!.message], ["", "no room; nothing started"]);
+  await waitFor(() => fake.starts.length === 1);
+  assert.deepEqual(waiting(), []);
+  fake.settle({ outcome: "exited", code: 0, stdout: "ok\n", stderr: "" });
+  await waitFor(() => valueOf(rig) === "done");
+  assert.deepEqual(contextOf(rig).result, ran(0, "ok\n", ""));
+  assert.deepEqual([refused, fake.starts.length], [4, 1]);
 });
 
 test("a command goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
@@ -198,11 +227,11 @@ test("write-ahead: the intent row is on disk, with the snapshot that holds the E
     const port = fake.port(endpoint);
     return {
       ...port,
-      start: async (id, req, signal) => {
+      startCall: async (id, n, req, bytes, signal) => {
         const [row] = await store.live();
         const blob = row!.snapshot as { effects?: Record<string, EffectRow>; snapshot: unknown };
         seen.push({ row: blob.effects?.[id], child: JSON.stringify(blob.snapshot).includes(id) });
-        return port.start(id, req, signal);
+        return port.startCall(id, n, req, bytes, signal);
       },
     };
   };
@@ -223,7 +252,7 @@ test("write-ahead: the intent row is on disk, with the snapshot that holds the E
   const rows = Object.values(await ledger(store, rig.runId));
   assert.deepEqual(
     rows.map((r) => [r.state, r.slot, (r as { output?: unknown }).output]),
-    [["settled", "tests", { outcome: "exited", code: 0, tail: "" }]],
+    [["settled", "tests", ran(0, "")]],
     "and it holds the settled row",
   );
 });
@@ -287,11 +316,7 @@ test("park is not an exit: the exec runs on, and the restored run re-attaches by
   fake.settle({ outcome: "exited", code: 0, tail: "half\nall\n" });
   await waitFor(() => host.status(rig.runId)?.value === "done");
   assert.equal(fake.starts.length, 1, "started once, across the restart");
-  assert.deepEqual((host.status(rig.runId)?.context as Ctx).result, {
-    outcome: "exited",
-    code: 0,
-    tail: "half\nall\n",
-  });
+  assert.deepEqual((host.status(rig.runId)?.context as Ctx).result, ran(0, "half\nall\n"));
 });
 
 test("restore after the Harness lost it: output `unknown`, routed by the Machine — never run again", async () => {
@@ -322,7 +347,7 @@ test("restore of a settled row whose transition was not saved: the output is del
   stored.effects[id!] = {
     ...stored.effects[id!]!,
     state: "settled",
-    output: { outcome: "exited", code: 0, tail: "" },
+    output: ran(0, ""),
   } as EffectRow;
   await rig.store.save(rig.runId, stored);
 
@@ -367,24 +392,23 @@ test("refused outside a Workspace, and under Repo Slots with no Worktree named: 
 
   await started(fake.factory, undefined, two, "/work/docs/b");
   await waitFor(() => fake.starts.length === 1);
-  assert.equal(fake.starts[0]!.req.cwd, "/work/docs/b");
+  assert.equal(fake.starts[0]!.req.worktree, "/work/docs/b");
 });
 
 test("a command in a Workspace with no Repo Slot runs in /work, named, never the image's WORKDIR (ADR-0051)", async () => {
   const fake = new FakeHarnessExec();
   await started(fake.factory, undefined, {}, null);
   await waitFor(() => fake.starts.length === 1);
-  assert.equal(fake.starts[0]!.req.cwd, "/work", "the folder the Workspace's steps share");
+  const { req } = fake.starts[0]!;
+  assert.deepEqual([req.worktree, req.cwd], [undefined, undefined], "a call with neither runs in the work root");
 });
 
 test("real processes through the Harness's own exec: a metacharacter stays inside its one argument", async () => {
-  const execs = new Execs({ children: testChildren() });
-  const echo = commandWith(hereIn(execs), [
-    process.execPath,
-    "-e",
-    "console.log(JSON.stringify(process.argv.slice(1)))",
-    arg("filter"),
-  ]);
+  const calls = callsIn();
+  const echo = commandWith(
+    () => hereIn(calls),
+    [process.execPath, "-e", "console.log(JSON.stringify(process.argv.slice(1)))", arg("filter")],
+  );
   const machine = jr2Setup({
     types: {} as { context: Ctx },
     events: [go],
@@ -416,24 +440,14 @@ test("real processes through the Harness's own exec: a metacharacter stays insid
   await waitFor(() => host.status(runId)?.value === "done");
   const result = (host.status(runId)?.context as Ctx).result!;
   assert.equal(result.outcome, "exited");
-  assert.deepEqual(JSON.parse((result as { tail: string }).tail), ["a; echo pwned $(id) | cat"]);
+  assert.deepEqual(JSON.parse((result as { stdout: string }).stdout), ["a; echo pwned $(id) | cat"]);
 });
 
 test("the ledger keeps every row, and drops each output tail once its transition is saved: a loop does not grow the blob by its tails", async () => {
   // Each pass settles at once, with a large tail, then re-enters the state that runs it.
   const tail = "x".repeat(50_000);
-  const instant: ExecPortFactory = () => ({
-    start: async () => {},
-    read: async () => ({
-      state: "settled",
-      stream: tail,
-      next: tail.length,
-      output: { outcome: "exited", code: 0, tail },
-    }),
-    kill: async () => {},
-    forget: async () => {},
-  });
-  const loop = commandWith(instant, ["make"]);
+  const instant: ExecPortFactory = () => instantly(tail);
+  const loop = commandWith(instant, ["make"], { tail: tail.length });
   const machine = jr2Setup({
     types: {} as { context: { n: number } },
     events: [begin],
@@ -472,7 +486,7 @@ test("the ledger keeps every row, and drops each output tail once its transition
   // still has its tail on disk: the save that carries its transition is the run's last.
   assert.deepEqual(
     rows.slice(0, 4).map((r) => [r.state, r.kind, r.slot, (r as { output?: unknown }).output]),
-    Array.from({ length: 4 }, () => ["settled", "command", "loop", { outcome: "exited", code: 0 }]),
+    Array.from({ length: 4 }, () => ["settled", "command", "loop", { outcome: "exited", ok: true, code: 0 }]),
   );
   // No save carries more than one tail: the tail of the pass that settles, never the passes before.
   const tails = saved.map((rows) => Object.values(rows).filter((r) => JSON.stringify(r).includes(tail)).length);
@@ -484,17 +498,7 @@ test("a loop below the Agent's state grows the blob by its tails only while the 
   // outstanding, each pass's output rides the hold's chain whole — an `answer` action may read it
   // after a restore. Once answered, no save carries the chain: one tail stays, the answer's.
   const tail = "y".repeat(20_000);
-  const instant: ExecPortFactory = () => ({
-    start: async () => {},
-    read: async () => ({
-      state: "settled",
-      stream: tail,
-      next: tail.length,
-      output: { outcome: "exited", code: 0, tail },
-    }),
-    kill: async () => {},
-    forget: async () => {},
-  });
+  const instant: ExecPortFactory = () => instantly(tail);
   const coder = new MockFlueClient();
   const machine = jr2Setup({
     types: {} as { context: { n: number } },
@@ -502,7 +506,7 @@ test("a loop below the Agent's state grows the blob by its tails only while the 
     actors: {
       ws: fakeWorkspace(handles()),
       coder: agentActorWith(() => coder, coderDefinition),
-      make: commandWith(instant, ["make"]),
+      make: commandWith(instant, ["make"], { tail: tail.length }),
     },
   }).createMachine({
     on: { "agent.fault": {} },
@@ -546,7 +550,7 @@ test("a loop below the Agent's state grows the blob by its tails only while the 
   const picked = host.sendToAgent(iid, { type: "build" });
   assert.equal(picked.outstanding, true);
   const answered = await host.awaitDelivery(iid, picked.deliveryId!);
-  assert.deepEqual(answered?.answer, { kind: "output", actor: "make", output: { outcome: "exited", code: 0, tail } });
+  assert.deepEqual(answered?.answer, { kind: "output", actor: "make", output: ran(0, tail) });
   assert.equal((host.status(runId)?.context as { n: number }).n, 2, "three passes");
   // While outstanding: the chain grew by one whole link per pass. The third pass's link is read in
   // the save that answers, so no save holds three.
@@ -562,23 +566,23 @@ test("a loop below the Agent's state grows the blob by its tails only while the 
 
 test("D1 holds a fast exit through the real exec: a kill that overtakes its start keeps it from running", async () => {
   const dir = mkdtempSync(join(tmpdir(), "jr2-effect-"));
-  const execs = new Execs({ children: testChildren({ work: dir }) });
+  const execs = callsIn(dir);
   const marker = join(dir, "ran");
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   let kills = 0;
   // The start is on the wire, held; the state exits and the kill reaches the Harness first.
-  const racing: ExecPortFactory = (endpoint) => {
-    const port = hereIn(execs)(endpoint);
+  const racing: ExecPortFactory = () => {
+    const port = hereIn(execs);
     return {
       ...port,
-      start: async (id, req, signal) => {
+      startCall: async (id, n, req, bytes, signal) => {
         await held;
-        return port.start(id, req, signal);
+        return port.startCall(id, n, req, bytes, signal);
       },
-      kill: async (id) => {
+      endCalls: async (id) => {
         kills++;
-        return port.kill(id);
+        return port.endCalls(id);
       },
     };
   };
@@ -629,10 +633,10 @@ test("D1: a kill lost to a transport fault is sent again until the Harness keeps
     const port = fake.port(endpoint);
     return {
       ...port,
-      kill: async (id) => {
+      endCalls: async (id) => {
         attempts++;
         if (attempts < 3) throw new Error("harness exec POST /exec/x/kill failed: ECONNRESET");
-        return port.kill(id);
+        return port.endCalls(id);
       },
     };
   };
@@ -730,60 +734,64 @@ async function runOnce(id: string, logic: EffectLogic<CommandInput<[]>, CommandO
 }
 
 /** argv that appends one "x" to `file` each time it runs. */
-const appendsTo = (file: string) => [
+const appendsTo = (file: string): [string, string, string] => [
   process.execPath,
   "-e",
   `require("node:fs").appendFileSync(${JSON.stringify(file)}, "x")`,
 ];
 
-test("no second fire: a start that reached a Harness which then restarted is never sent again — `unknown`, one run", async () => {
-  const work = mkdtempSync(join(tmpdir(), "jr2-effect-"));
-  const marks = join(work, "marks");
-  const children = testChildren({ work });
-  let execs = new Execs({ children });
-  let starts = 0;
-  // The first start runs the command, then the Harness restarts before it answers.
-  const restarting: ExecPortFactory = (endpoint) => {
-    const live = () => hereIn(execs)(endpoint);
-    return {
-      start: async (id, req, signal) => {
-        starts++;
-        await live().start(id, req, signal);
-        await waitFor(() => existsSync(marks), PROCESS_WAIT_MS);
-        execs = new Execs({ children });
-        throw new Error("harness exec POST /exec/x failed: ECONNRESET");
-      },
-      read: (id, offset, signal) => live().read(id, offset, signal),
-      kill: (id) => live().kill(id),
-      forget: (id) => live().forget(id),
+for (const [name, options] of [
+  ["", {}],
+  [" with `tail: 0`", { tail: 0 }],
+] as const)
+  test(`no second fire: a start that reached a Harness which then restarted is never sent again${name} — "unknown", one run`, async () => {
+    const work = mkdtempSync(join(tmpdir(), "jr2-effect-"));
+    const marks = join(work, "marks");
+    let execs = callsIn(work);
+    let starts = 0;
+    // The first start runs the command, then the Harness restarts before it answers.
+    const restarting: ExecPortFactory = () => {
+      const live = () => hereIn(execs);
+      return {
+        ...live(),
+        startCall: async (id, n, req, bytes, signal) => {
+          starts++;
+          await live().startCall(id, n, req, bytes, signal);
+          await waitFor(() => existsSync(marks), PROCESS_WAIT_MS);
+          execs = callsIn(work);
+          throw new Error("harness exec POST /exec/x failed: ECONNRESET");
+        },
+        streamCall: (id, n, offset, signal) => live().streamCall(id, n, offset, signal),
+        readCall: (id, n, most, signal) => live().readCall(id, n, most, signal),
+        endCalls: (id) => live().endCalls(id),
+      };
     };
-  };
-  const result = await runOnce("restarting", commandWith(restarting, appendsTo(marks)));
-  assert.equal(result.outcome, "unknown");
-  assert.match((result as { reason: string }).reason, /may have reached the Harness.*not run again/);
-  assert.equal(starts, 1, "the start was not sent again");
-  await new Promise((r) => setTimeout(r, 200));
-  assert.equal(readFileSync(marks, "utf8"), "x", "the command ran once");
-});
+    const result = await runOnce("restarting", commandWith(restarting, appendsTo(marks), options));
+    assert.equal(result.outcome, "unknown");
+    assert.match((result as { reason: string }).reason, /may have reached the Harness.*not run again/);
+    assert.equal(starts, 1, "the start was not sent again");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(readFileSync(marks, "utf8"), "x", "the command ran once");
+  });
 
 test("a start whose answer was lost while its Harness lives on: it is read by id and followed — one run, its real output", async () => {
   const work = mkdtempSync(join(tmpdir(), "jr2-effect-"));
   const marks = join(work, "marks");
-  const execs = new Execs({ children: testChildren({ work }) });
+  const execs = callsIn(work);
   let starts = 0;
-  const lossy: ExecPortFactory = (endpoint) => {
-    const port = hereIn(execs)(endpoint);
+  const lossy: ExecPortFactory = () => {
+    const port = hereIn(execs);
     return {
       ...port,
-      start: async (id, req, signal) => {
+      startCall: async (id, n, req, bytes, signal) => {
         starts++;
-        await port.start(id, req, signal);
+        await port.startCall(id, n, req, bytes, signal);
         throw new Error("harness exec POST /exec/x failed: ECONNRESET");
       },
     };
   };
   const result = await runOnce("lossy", commandWith(lossy, appendsTo(marks)));
-  assert.deepEqual(result, { outcome: "exited", code: 0, tail: "" });
+  assert.deepEqual(result, ran(0, ""));
   assert.equal(starts, 1);
   assert.equal(readFileSync(marks, "utf8"), "x");
 });
@@ -791,21 +799,21 @@ test("a start whose answer was lost while its Harness lives on: it is read by id
 test("a start that never left (the connection was refused) is sent again until it lands — one run", async () => {
   const work = mkdtempSync(join(tmpdir(), "jr2-effect-"));
   const marks = join(work, "marks");
-  const execs = new Execs({ children: testChildren({ work }) });
+  const execs = callsIn(work);
   let starts = 0;
-  const refusing: ExecPortFactory = (endpoint) => {
-    const port = hereIn(execs)(endpoint);
+  const refusing: ExecPortFactory = () => {
+    const port = hereIn(execs);
     return {
       ...port,
-      start: async (id, req, signal) => {
+      startCall: async (id, n, req, bytes, signal) => {
         starts++;
         if (starts === 1) throw new ExecNotSent("connect ECONNREFUSED");
-        return port.start(id, req, signal);
+        return port.startCall(id, n, req, bytes, signal);
       },
     };
   };
   const result = await runOnce("refusing", commandWith(refusing, appendsTo(marks)));
-  assert.deepEqual(result, { outcome: "exited", code: 0, tail: "" });
+  assert.deepEqual(result, ran(0, ""));
   assert.equal(starts, 2, "sent again after the refused connection");
   assert.equal(readFileSync(marks, "utf8"), "x");
 });

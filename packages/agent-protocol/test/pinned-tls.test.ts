@@ -7,11 +7,26 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { spawn } from "node:child_process";
 import { sign } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
 import { connect as tcpConnect, type AddressInfo } from "node:net";
 import { connect, createServer, type ConnectionOptions, type TLSSocket, type TlsOptions } from "node:tls";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { anchorFor, makeKeyCert, type KeyCert } from "../src/key-cert.ts";
-import { dialPinned, KeyRefusal, PEER_KEY, peerProved, pinnedServerOptions } from "../src/pinned-tls.ts";
+import {
+  dialPinned,
+  dialUnproven,
+  isKeyRefusal,
+  KEY_REFUSED,
+  KeyRefusal,
+  PEER_KEY,
+  peerProved,
+  pinnedFetch,
+  pinnedServerOptions,
+} from "../src/pinned-tls.ts";
 
 /** The certificate of `carried`, signed by `signer`: the anchor of `signer`'s key accepts it, and it carries another key. */
 function signedByAnother(carried: KeyCert, signer: KeyCert): KeyCert {
@@ -57,16 +72,21 @@ async function serve(t: TestContext, options: TlsOptions, peerKey: string) {
   return { seen, port: (server.address() as AddressInfo).port };
 }
 
-/** Connect with no check of the server, read to the end, and give the session that the server sent. */
-async function visit(port: number, options: ConnectionOptions): Promise<{ session?: Buffer; error?: Error }> {
+/** Connect with no check of the server, read to the end, and give what came and the session that the server sent. */
+async function visit(
+  port: number,
+  { write, ...options }: ConnectionOptions & { write?: string },
+): Promise<{ session?: Buffer; error?: Error; got: string }> {
   const client: TLSSocket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false, ...options });
   let session: Buffer | undefined;
   let error: Error | undefined;
+  let got = "";
+  client.on("data", (d: Buffer) => (got += d.toString("latin1")));
+  if (write !== undefined) client.write(write);
   client.on("session", (s) => (session = s));
   client.on("error", (err) => (error = err));
-  client.resume();
   await new Promise((resolve) => client.once("close", resolve));
-  return { ...(session ? { session } : {}), ...(error ? { error } : {}) };
+  return { got, ...(session ? { session } : {}), ...(error ? { error } : {}) };
 }
 
 const identity = (kc: KeyCert) => ({ key: kc.keyPem, cert: kc.certPem });
@@ -140,15 +160,144 @@ test("the client refuses a server that has TLS 1.2 alone", async (t) => {
   assert.deepEqual(seen, []);
 });
 
-test("the server refuses a client that resumes a session, though the session was of the pinned key", async (t) => {
+test("a dialer with a kept session and no key gets no answer: the handshake never ends", async (t) => {
   const own = makeKeyCert();
   const pinned = makeKeyCert();
   const { seen, port } = await serve(t, pinnedServerOptions(own, pinned.publicKey), pinned.publicKey);
   const { session } = await visit(port, identity(pinned));
-  assert.ok(session, "the server sent a ticket");
+  const { error, got } = await visit(port, { session: session ?? assert.fail("node sends its ticket messages") });
+  assert.equal(got, "", "no byte of an answer");
+  assert.match((error as NodeJS.ErrnoException | undefined)?.code ?? "", /ALERT_CERTIFICATE_REQUIRED/);
+  // The kept session opens nothing, so the dialer with the key makes a full handshake and proves it.
   await visit(port, { ...identity(pinned), session });
+  const good = { proved: true, authorized: true, reused: false, protocol: "TLSv1.3" };
+  assert.deepEqual(seen, [good, good], "the connection with no key never came to the gate");
+});
+
+test("the gate refuses a resumed session also on a server that keeps sessions", async (t) => {
+  const own = makeKeyCert();
+  const pinned = makeKeyCert();
+  const keeps = { ...pinnedServerOptions(own, pinned.publicKey), secureOptions: 0 };
+  const { seen, port } = await serve(t, keeps, pinned.publicKey);
+  const { session } = await visit(port, identity(pinned));
+  assert.ok(session, "the server sent a ticket");
+  await visit(port, { session });
   assert.deepEqual(seen, [
     { proved: true, authorized: true, reused: false, protocol: "TLSv1.3" },
     { proved: false, authorized: true, reused: true, protocol: "TLSv1.3" },
   ]);
+});
+
+test("a dialer sends no session to a server that gives one", async (t) => {
+  const own = makeKeyCert();
+  const pinned = makeKeyCert();
+  const keeps = { ...pinnedServerOptions(pinned, own.publicKey), secureOptions: 0 };
+  const { seen, port } = await serve(t, keeps, own.publicKey);
+  for (let i = 0; i < 2; i++) {
+    const socket = await dialPinned(tcpConnect({ host: "127.0.0.1", port }), { own, peerKey: pinned.publicKey });
+    socket.resume();
+    await once(socket, "close");
+  }
+  assert.deepEqual(
+    seen.map(({ proved, reused }) => ({ proved, reused })),
+    [
+      { proved: true, reused: false },
+      { proved: true, reused: false },
+    ],
+  );
+});
+
+// The Effector is a Go server, which sends no ticket message. Node can be told so only by the
+// configuration of OpenSSL, which it reads at its start, so this server is a process of its own.
+const SILENT_SERVER = `
+import { createServer } from "node:tls";
+import { pinnedServerOptions } from ${JSON.stringify(new URL("../src/pinned-tls.ts", import.meta.url).href)};
+const { own, peerKey } = JSON.parse(process.env.SERVER);
+// It takes the key, reads the request and dies with no answer.
+const server = createServer(pinnedServerOptions(own, peerKey), (s) => { s.on("error", () => {}); s.once("data", () => s.destroy()); });
+server.on("tlsClientError", (_e, s) => s.destroy());
+server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+`;
+
+test("a server that sends no ticket: its alert is a key refusal, and a server that dies with no alert is not", async (t) => {
+  const own = makeKeyCert();
+  const pinned = makeKeyCert();
+  const dir = mkdtempSync(join(tmpdir(), "jr2-no-ticket-"));
+  const conf = join(dir, "openssl.cnf");
+  writeFileSync(conf, "nodejs_conf = a\n[a]\nssl_conf = b\n[b]\nsystem_default = c\n[c]\nNumTickets = 0\n");
+  const child = spawn(
+    process.execPath,
+    [`--openssl-config=${conf}`, "--input-type=module-typescript", "-e", SILENT_SERVER],
+    {
+      env: { ...process.env, SERVER: JSON.stringify({ own: pinned, peerKey: own.publicKey }) },
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
+  t.after(() => {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const port = Number(String((await once(child.stdout, "data"))[0]));
+  // The premise: this server gives no session.
+  assert.equal((await visit(port, { ...identity(own), write: "x" })).session, undefined);
+  const post = (kc: KeyCert) =>
+    pinnedFetch({ own: kc, peerKey: pinned.publicKey, noTicket: true })(`https://127.0.0.1:${port}/x`, {
+      method: "POST",
+      body: "{}",
+    });
+  await assert.rejects(post(own), (err) => {
+    assert.equal(isKeyRefusal(err), false, `the server took the key and died: ${String((err as Error).cause)}`);
+    return true;
+  });
+  // A Go server says a refusal of each key with an alert. Node says it with an alert only to a
+  // client that shows no certificate, so this client shows none.
+  await assert.rejects(post({ ...own, keyPem: undefined!, certPem: undefined! }), (err) => {
+    assert.equal((err as { cause?: { code?: string } }).cause?.code, KEY_REFUSED);
+    return true;
+  });
+});
+
+test("a body is a string, bytes or a stream, and each one arrives as it was given", async (t) => {
+  const own = makeKeyCert();
+  const pinned = makeKeyCert();
+  const got: Array<{ length?: string; body: Buffer }> = [];
+  const server = createHttpsServer(pinnedServerOptions(pinned, own.publicKey), async (req, res) => {
+    const parts: Buffer[] = [];
+    for await (const part of req) parts.push(part as Buffer);
+    got.push({ length: req.headers["content-length"], body: Buffer.concat(parts) });
+    res.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  const post = async (body: RequestInit["body"]): Promise<void> => {
+    const fetch = pinnedFetch({ own, peerKey: pinned.publicKey });
+    await (await fetch(`https://127.0.0.1:${port}/x`, { method: "POST", body: body! })).arrayBuffer();
+  };
+  // Bytes that are no UTF-8, in a view that does not start at the start of its buffer.
+  const bytes = Uint8Array.of(1, 0x00, 0xff, 0xfe, 0x80).subarray(1);
+  await post("\u00e9");
+  await post(bytes);
+  await post(new Uint8Array(0));
+  await post(new Blob([bytes]).stream());
+  assert.deepEqual(got, [
+    { length: "2", body: Buffer.from("\u00e9") },
+    { length: "4", body: Buffer.from(bytes) },
+    { length: "0", body: Buffer.alloc(0) },
+    { length: undefined, body: Buffer.from(bytes) },
+  ]);
+  await assert.rejects(post(new URLSearchParams("a=b")), /string, bytes or a ReadableStream/);
+});
+
+test("dialUnproven takes a peer with any key, proves its own, and offers no session to the next connection (ADR-0058)", async (t) => {
+  const own = makeKeyCert();
+  const { port, seen } = await serve(t, pinnedServerOptions(makeKeyCert(), own.publicKey), own.publicKey);
+  for (let n = 0; n < 2; n++) {
+    const socket = await dialUnproven(tcpConnect(port, "127.0.0.1"), { own });
+    t.after(() => socket.destroy());
+    socket.write("x");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(seen, Array(2).fill({ proved: true, authorized: true, reused: false, protocol: "TLSv1.3" }));
 });

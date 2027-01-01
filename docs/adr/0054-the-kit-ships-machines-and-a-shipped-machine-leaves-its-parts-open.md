@@ -35,17 +35,20 @@ the one part ADR-0049/0051 left a package unable to leave unsaid: **the model.**
   its `http` Effect calls, the program its `command` runs, the MCP server and tool its `mcp` Effect calls
   ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)), or the secret its
   composer spends, so it may leave each Open: `http({ method, url: open, auth, input, request })`,
-  `http({ method: "PUT", url: open, body: file(path) })`, `command(open, { env, pin })`,
+  `http({ method: "PUT", url: open, body: file(path) })`, `command(open, { secrets, pin })`,
   `mcp.call(open, open, { input })`, and `secret(open)` in place of a secret's name. The url, the argv, an `mcp`
   Effect's server and tool, and the secret's name are the Open parts of an Effect that exist; everything else the
   definition says is the package's as written — the method, the headers, the auth and the secrets they name, the input,
-  `request`, the env, `pin` — and is checked when the Machine is built. `secret(open)` is taken by `bearer`, `basic`
-  (the user or the password), a header's value, and a command's env, as its value or its `.path`; in a url it is refused
-  when the Machine is built ("leave the whole url Open"), since a url that carries a secret is left Open whole (below).
-  An Effect takes one Open secret: a second `secret(open)` in one definition is refused when the Machine is built ("an
-  Effect takes one Open secret"); the one `secret(open)` may stand in several places, a value and its `.path`. An Effect
-  that names an Open secret is placed as one that names a secret is — a credentialed command in a Command pod, an `http`
-  where its body places it — before the name is known. The composer binds the parts with
+  `request`, the env, `secrets`, `pin` — and is checked when the Machine is built. `secret(open)` is taken by `bearer`,
+  `basic` (the user or the password), a header's value, and a command's `secrets`, as its value or its `.path`; in a url
+  it is refused when the Machine is built ("leave the whole url Open"), since a url that carries a secret is left Open
+  whole (below). The text of a `{ to, text }` file of a command does not take it in this version. The `uses` of a Query
+  takes no definition with an Open part
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). An Effect takes one Open
+  secret: a second `secret(open)` in one definition is refused when the Machine is built ("an Effect takes one Open
+  secret"); the one `secret(open)` may stand in several places, a value and its `.path`. An Effect that names an Open
+  secret is placed as one that names a secret is — a credentialed command in a Command pod, an `http` where its body
+  places it — before the name is known. The composer binds the parts with
   `customize(machine, { effects: { <slot>: { url } } })`, `{ argv }`, `{ secret }`, `{ server }` or `{ tool }`, and an
   Effect with two Open parts takes one object with both keys (`{ url, secret }`, `{ argv, secret }`,
   `{ server, tool }`): a url is a string or a `text` with a secret in its path, an argv is the usual list, and a secret

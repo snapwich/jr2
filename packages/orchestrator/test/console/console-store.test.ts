@@ -11,6 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  lookLine,
   emptyStore,
   applyFrame,
   failureReason,
@@ -501,7 +502,7 @@ test("selectedRunGates follows the selected run — the pin is a view over facts
 // the scheduler's or the quota's own words — so it rides the same `GET /runs/:id` re-fetch as the
 // gates, folded under the same rules.
 
-const wait = (child = "F-1", on: WaitingLine["on"] = "node"): WaitingLine => ({
+const wait = (child = "F-1", on: "node" | "quota" | "replacement" = "node"): WaitingLine => ({
   child,
   on,
   message: "0/3 nodes are available: 3 Insufficient memory.",
@@ -1725,4 +1726,18 @@ test("the page reads an ended run again only while its record waits for a late f
   // No selection, or no record known (no credential, or a record with none of it).
   assert.equal(rereadSelected(applyFrame(waits, { kind: "selectRun", runId: null }), 0), false);
   assert.equal(rereadSelected(applyFrame(waits, { kind: "token", state: "invalid" }), 0), false);
+});
+
+test("a card says the last read of its Gate's look: when it failed, why, and how many in a row, and why a read waits (ADR-0011, ADR-0090)", () => {
+  assert.equal(lookLine(undefined), undefined);
+  assert.equal(lookLine({ failed: 0 }), undefined, "no read ended yet");
+  const last = { at: "2026-12-31T00:00:00Z", cause: "timer" };
+  assert.match(lookLine({ last: { ...last, outcome: "passed" }, failed: 0 })!, /^looked at \S/);
+  const failed = { ...last, outcome: "failed" as const, reason: "status 502" };
+  assert.match(lookLine({ last: failed, failed: 1 })!, /^look failed at .*: status 502$/);
+  const waits = { message: "2 query pods of the Instance exist", since: last.at };
+  assert.match(
+    lookLine({ last: failed, failed: 3, waits })!,
+    /: status 502, 3 reads in a row failed · the look waits: 2 query pods of the Instance exist$/,
+  );
 });

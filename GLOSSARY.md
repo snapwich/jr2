@@ -197,11 +197,26 @@ automatic status. It is never control: nothing consumes an Emit, and an Emit can
 _Avoid_: event (what a Gate or an Agent delivers), log (not a diagnostic)
 
 **Effect**:
-Work that a Machine does outside itself: it runs a command, calls a URL, calls an MCP server, pushes a branch
-or starts a run. A run that an Effect started is **dispatched by** the run that started it, and the two are independent:
+Work that a Machine does outside itself: it runs a command, a Script or a Query, calls a URL, calls an MCP server,
+pushes a branch or starts a run. A run that an Effect started is **dispatched by** the run that started it, and the two are independent:
 an in-run child is a nested Machine, never a dispatched run.
 _Avoid_: action (xstate's word), side effect, job, task, step, operation, errand, tool; sub-run, child run, nested run,
 spawned run (a dispatched run is a run of its own)
+
+**Script**:
+An Effect whose work is a function of the Workflow, written beside the Machine, that starts programs in the Sandbox,
+reads what they give, decides and returns one value. It holds no secret and makes no call with a right. Its function is
+not Workspace code, and each program that it starts is. A **pinned** Script runs its programs on a clean clone of one
+commit, apart from the live Sandbox.
+_Avoid_: run, run script, step, job, task, shell script (it starts programs, and it is not a shell), Chart (a Machine as
+data)
+
+**Query**:
+An Effect whose work is a function of the Workflow that makes calls which read, combines their answers and returns one
+value. It starts no program and needs no Workspace. It names its calls, and each one changes nothing outside; a write is
+a state of the Machine, also when it is safe to repeat. A Gate's look and a Source can read with one.
+_Avoid_: probe, check, fetch, read (a Script reads files, and a look has a read), request, GraphQL query (one kind of
+call that a Query can make)
 
 **Open**:
 A part that a Machine declares but does not bind, so that its composer binds it: for example, a Repo Slot with no url,
@@ -228,7 +243,8 @@ A Machine written as data alone, with no code of its own, that a run supplies to
 document. Its author is an Agent whose pick carries it; a Chart kept under a name is the same text, kept. Its states, transitions, events and
 Agents are its own; every other part is one that the Open body lends it, named by its slot. It carries no url and names
 no Turn's placement: the Open body places the Turns its Chart starts.
-_Avoid_: dynamic workflow (a Chart under a name IS a Workflow), plan, script, template, body (the slot, not what fills it)
+_Avoid_: dynamic workflow (a Chart under a name IS a Workflow), plan, script (a Script is an Effect), template, body (the
+slot, not what fills it)
 
 **Reference**:
 A path lookup a Chart writes in place of data, `{{context.ticket.title}}` or `{ "$ref" = "event.summary" }`, that jr2
@@ -495,10 +511,11 @@ _Avoid_: placeholder (an Open part's word), dummy key, fake key, token, mask
 
 **Workspace code**:
 Each process whose program or input comes from the Workspace's shared files: what an Agent's Working tools run, tests
-and builds, git and what a repository's own config makes it run, a stdio MCP server, a command that a Machine runs, in
-the Sandbox or in a Command pod, and each container that a Docker daemon of the Sandbox starts for them. Any Agent can
+and builds, git and what a repository's own config makes it run, a stdio MCP server, a command that a Machine runs and a program that a Script starts, in the Sandbox or in a Command
+pod, and each container that a Docker daemon of the Sandbox starts for them. Any Agent can
 run what another Agent wrote, so jr2 trusts none of it, and no credential that acts for an Agent is where Workspace code
-runs. The one exception is a guest harness: while its Turn is open, Workspace code can do what the guest harness can.
+runs. The one exception is a guest harness: while its Turn is open, Workspace code can do what the guest harness can. The
+function of a Script reads what these processes give and is not one of them: it runs in a script pod.
 _Avoid_: agent code (any Agent can run another's), user code, untrusted code (unqualified), tool process
 
 **Check pod**:
@@ -515,9 +532,9 @@ _Avoid_: probe, probe pod, preflight pod, test pod, Harness (it runs none)
 The container of a Custodian where jr2's own process holds the Effect secrets, which the Orchestrator must not hold, and
 makes the calls to the outside that jr2 makes for a Machine or a Hook: the Effector of a Sandbox's Custodian, or the
 Instance Effector. No Workspace code runs in it. It serves a Machine's Effects and, as the Instance Effector, the Hook
-door, and it knows no Hook kind or service. Every Effect runs in it except a command, which runs beside the Agent when
-it names no secret and in a Command pod when it names one, and a dispatch that names no target, which runs in the
-Orchestrator's own process.
+door, and it knows no Hook kind or service. Every Effect runs in it except four: a command, which runs beside the Agent or in a Command pod; a Script, whose
+function runs in a script pod; a Query, whose function runs in a query pod and whose calls run in the Instance
+Effector; and a dispatch that names no target, which runs in the Orchestrator's own process.
 _Avoid_: Courier, Actuator, Clerk, machine container, tool image, Sandbox Effector (no Effector is in a Sandbox)
 
 **Instance Effector**:
@@ -527,10 +544,20 @@ it checks an HMAC with a Hook's secret, which the Orchestrator never holds, and 
 _Avoid_: sidecar, worker, runner
 
 **Command pod**:
-The one-shot pod in which a command that names an Effect secret runs. It holds a clone of the commit that the command
-pins, never the live Worktree, and the secrets that the command names. It is behind a Fence, it reaches out only through
-the Custodian of its Workspace's Sandbox, and it ends with the command.
+The one-shot pod in which a command runs apart from the Sandbox: one that names an Effect secret, one that pins a
+commit, or one that names files. It also runs the programs of a pinned Script. It holds what the command states, and never the live Worktree: a clone of the pinned commit or of the tip of a branch, the named files, or an empty folder; and the secrets that the command names. It is behind a Fence, it reaches out only through the Custodian of its Workspace's Sandbox, and it ends with the command or with the Script.
 _Avoid_: Sandbox Effector, job, runner, worker, sidecar
+
+**script pod**:
+The pod in which the function of a Script runs. It is jr2's own, with no secret and no network, on a kernel of its own,
+and it reaches the Sandbox only through the Orchestrator. One serves the Scripts of one Workspace of one run, and a
+pinned Script gets one that no other function used.
+_Avoid_: runner, worker, sidecar, Sandbox (no Agent and no Worktree is in it), binding
+
+**query pod**:
+The one-shot pod in which the function of one Query runs. It is jr2's own, with no secret and no network, on the node's
+kernel with a seccomp filter of jr2's own, and it ends with the Query.
+_Avoid_: runner, worker, sidecar, script pod (a kernel of its own, and it lives longer)
 
 **Effect secret**:
 A secret as an Effect uses it: an Effector holds its real value, and the Command pod of a command that names it holds it
@@ -540,8 +567,9 @@ _Avoid_: secret (unqualified), injected secret
 
 **Sandbox Image**:
 The user-owned image that a Sandbox runs: the tools that the Agent's Working tools can reach, the program of each stdio
-MCP server, and the shell that a human gets in the Sandbox. A Workspace names it as a fact of its Machine, built by
-`jr2 up` or brought from a registry, and it carries no part of jr2.
+MCP server, and the shell that a human gets in the Sandbox. It supplies tools and holds no logic of a Workflow: that logic is in the
+Instance, in the Machine, a Script or a Query. A Workspace names it as a fact of its Machine, built by `jr2 up` or
+brought from a registry, and it carries no part of jr2.
 _Avoid_: workspace image (a Workspace is a Machine; the image is the pod's), agent image, harness image (the kit's own),
 toolchain
 
@@ -560,9 +588,10 @@ _Avoid_: class (unqualified), node pool, placement, Size (how much, not where); 
 template for the nodes that Karpenter starts
 
 **Requirement**:
-What a Sandbox needs of its cluster to be a security boundary, such as the Fence or a kernel of its own. jr2 states each
+What a Sandbox, or another pod of jr2's that needs a boundary, needs of its cluster, such as the Fence or a kernel of
+its own. jr2 states each
 one and proves it with a Trial, and the cluster gives it by the means that its admin chose. The ones that an Instance
-needs follow from what its Machines ask for: Docker access adds one.
+needs follow from what its Machines ask for: Docker access adds one, and so does a Query.
 _Avoid_: property, guarantee, capability (a Linux capability), policy, mechanism (what a cluster uses to meet one)
 
 **Trial**:

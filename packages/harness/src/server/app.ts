@@ -27,6 +27,7 @@ import { handoffRequestFault } from "../handoff/handoff-bundle.ts";
 import { landIdFault, type Landing } from "../handoff/handoff-land.ts";
 import { Conversation, type RunSubmission, type UpdatesView } from "../turn/conversation.ts";
 import { Execs } from "../guest/exec.ts";
+import type { ExecCalls } from "../guest/exec-calls.ts";
 import { KEPT_KILLS, killId, PodKills } from "../guest/pod-kills.ts";
 import { renderEchoEvent, type PrinterOut } from "../turn/printer.ts";
 import {
@@ -44,6 +45,7 @@ import {
   type McpToolsSeat,
   type RecordedConversation,
 } from "../engine/record.ts";
+import { callNumberOf, execCallFault } from "../wire/exec-call.ts";
 import { definitionFault, frameFault, resolveDefinition, type ResolvedDefinition } from "../wire/spec.ts";
 import {
   type AgentDefinition,
@@ -65,7 +67,13 @@ import {
   type HandoffStarted,
   HANDOFF_CONTENT_TYPE,
   type AttachResponse,
+  MAX_EXEC_CALLS,
+  MAX_EXEC_HEAD_BYTES,
+  MAX_EXEC_OUTPUT_BYTES,
+  MAX_EXEC_PROGRAMS,
+  type ExecCall,
   type ExecRequest,
+  type ExecStream,
   type HistoryMessage,
   type KillCause,
   type LiveConversation,
@@ -79,6 +87,7 @@ import { harnessBoot } from "./workspace-report.ts";
 import { noticesOf, steeringOf } from "../wire/notices.ts";
 import { ConversationKeeper, type KeepSend } from "../turn/keep.ts";
 import { logLine } from "@jr2/agent-protocol/log-line";
+import { HEAD_AND_BYTES, headAndBytes, readAtMost, readHeadAndBytes } from "@jr2/agent-protocol/head-and-bytes";
 
 /** One conversation's identity and stream seam, as the app hands it to the turn factory. */
 export type ConversationSeat = {
@@ -153,9 +162,12 @@ export type HarnessAppDeps = {
   /** Land the files of a Handoff for the cut whose Effect id is `id` (ADR-0080) —
    * `handoff-land.ts`'s `landHandoff()` in production. Omitted, `PUT /handoffs/<id>` answers 501. */
   land?: (id: string, body: ReadableStream<Uint8Array> | null) => Promise<Landing>;
-  /** The execs a `command` Effect runs as (ADR-0067) — one `Execs` per process in production.
-   * Omitted, `/exec/*` answers 501: this Harness runs no command. */
+  /** The execs a `worktree()` runs as (ADR-0067) — one `Execs` per process in production. Omitted,
+   * `/exec/<id>` answers 501. */
   execs?: Execs;
+  /** What a `command` Effect and a Script run (ADR-0067, ADR-0090) — one `ExecCalls` per process in
+   * production. Omitted, `/exec/<id>/calls` answers 501. */
+  calls?: ExecCalls;
   /** Hear the memory guard's kills (ADR-0061, layer 4) — the guest agent's, `GuestKills.onKill` in
    * production (ADR-0084): its own, with a `peak`, and the kernel's that it counted, with `processes`; `at` when the kill is older than its report. Each
    * lands on the stream of every conversation whose Submission is running, where the Orchestrator
@@ -365,16 +377,18 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
 
   const app = new Hono();
 
-  /** The process's execs, or the refusal a Harness that runs none answers. */
-  const execsOrRefusal = (c: Context): Execs | Response => {
+  /** What this process runs for an Effect, or the refusal a Harness that runs nothing answers. */
+  const runsOrRefusal = <T>(c: Context, runs: T | undefined): T | Response => {
     if (deps.menuOnly) {
       return c.json(
         { error: "this is the Instance Harness, which holds no Workspace — no command runs here (ADR-0031)" },
         403,
       );
     }
-    return deps.execs ?? c.json({ error: "this Harness runs no command (ADR-0067)" }, 501);
+    return runs ?? c.json({ error: "this Harness runs no command (ADR-0067)" }, 501);
   };
+  const execsOrRefusal = (c: Context): Execs | Response => runsOrRefusal(c, deps.execs);
+  const callsOrRefusal = (c: Context): ExecCalls | Response => runsOrRefusal(c, deps.calls);
 
   // Readiness (ADR-0063): the probe asks THIS route, not the port. A pod has one network
   // namespace, so another container that takes the Harness's port answers a socket probe and
@@ -688,10 +702,10 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     return c.json({ error: landed.fault }, 500);
   });
 
-  // The exec (ADR-0067): a Machine's `command` Effect, run in the Sandbox through the guest agent —
-  // the Agent's user and its Stand-ins, never a shell. Named by the Effect's id, so a second start of a
-  // known id runs nothing; read by offset, long-polled like a stream; killed with its process group
-  // when its state exits. The Instance Harness holds no Workspace, so it runs none (ADR-0031).
+  // The exec of a `worktree()` (ADR-0067, ADR-0075): the cut, a step of this Harness, whose git runs in
+  // the Sandbox through the guest agent. Named by the Effect's id, so a second start of a known id runs
+  // nothing; read by offset, long-polled like a stream; stopped when its state exits. The Instance
+  // Harness holds no Workspace, so it runs none (ADR-0031).
   app.post("/exec/:id", async (c) => {
     const execs = execsOrRefusal(c);
     if (!(execs instanceof Execs)) return execs;
@@ -706,11 +720,8 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   app.get("/exec/:id", async (c) => {
     const execs = execsOrRefusal(c);
     if (!(execs instanceof Execs)) return execs;
-    const raw = c.req.query("offset");
-    const offset = raw === undefined ? undefined : Number(raw);
-    if (offset !== undefined && !(Number.isInteger(offset) && offset >= 0)) {
-      return c.json({ error: `offset must be a whole number, got ${raw}` }, 400);
-    }
+    const offset = offsetOf(c.req.query("offset"));
+    if (offset === null) return c.json({ error: badOffset(c.req.query("offset")) }, 400);
     const read = await execs.read(c.req.param("id"), {
       ...(offset !== undefined ? { offset } : {}),
       waitMs: c.req.query("live") === LIVE_LONG_POLL ? longPollMs : 0,
@@ -727,6 +738,71 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     const execs = execsOrRefusal(c);
     if (!(execs instanceof Execs)) return execs;
     execs.forget(c.req.param("id"));
+    return c.body(null, 204);
+  });
+
+  // The calls of an exec (ADR-0067, ADR-0090): the program of a `command` Effect, and each program and
+  // each file call of a Script with no `pin`, in the Sandbox. wire.ts of `@jr2/agent-protocol` has the
+  // routes. A body is a head and bytes, so no output is a part of a JSON text.
+  app.post("/exec/:id/calls/:n", async (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    const n = callNumberOf(c.req.param("n"));
+    if (n === undefined) return c.json({ error: noCallNumber }, 400);
+    const body = await readAtMost(c.req.raw.body, 4 + MAX_EXEC_HEAD_BYTES + MAX_EXEC_OUTPUT_BYTES);
+    const read = body === undefined ? { fault: "the body is too large" } : readHeadAndBytes(body, MAX_EXEC_HEAD_BYTES);
+    if ("fault" in read) return c.json({ error: read.fault }, body === undefined ? 413 : 400);
+    const fault = execCallFault(read.head) ?? callBytesFault(read.head as ExecCall, read.bytes);
+    if (fault) return c.json({ error: fault }, 400);
+    const started = calls.start(c.req.param("id"), n, read.head as ExecCall, read.bytes);
+    if (started === "busy") {
+      const why = `${MAX_EXEC_PROGRAMS} programs of this Effect run now, or the outputs that the Harness holds leave no room`;
+      return c.json({ error: `${why}; nothing started` }, 429);
+    }
+    return c.json({ id: c.req.param("id"), call: n }, started === "started" ? 201 : 200);
+  });
+  app.get("/exec/:id/calls/:n", async (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    const n = callNumberOf(c.req.param("n"));
+    if (n === undefined) return c.json({ error: noCallNumber }, 400);
+    const read = await calls.read(c.req.param("id"), n, c.req.query("live") === LIVE_LONG_POLL ? longPollMs : 0);
+    if (read === undefined) return c.json({ error: "no such call" }, 404);
+    return c.body(headAndBytes(read.state, read.bytes), 200, { "content-type": HEAD_AND_BYTES });
+  });
+  app.get("/exec/:id/calls/:n/stream", async (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    const n = callNumberOf(c.req.param("n"));
+    if (n === undefined) return c.json({ error: noCallNumber }, 400);
+    const offset = offsetOf(c.req.query("offset"));
+    if (offset === null) return c.json({ error: badOffset(c.req.query("offset")) }, 400);
+    const stream = await calls.stream(c.req.param("id"), n, {
+      ...(offset !== undefined ? { offset } : {}),
+      waitMs: c.req.query("live") === LIVE_LONG_POLL ? longPollMs : 0,
+    });
+    return stream === undefined ? c.json({ error: "no such call" }, 404) : c.json<ExecStream>(stream);
+  });
+  app.post("/exec/:id/calls/:n/kill", (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    const n = callNumberOf(c.req.param("n"));
+    if (n === undefined) return c.json({ error: noCallNumber }, 400);
+    // Never 404: a call not seen yet is killed before its start, so a kill is always kept.
+    return c.json({ killed: calls.kill(c.req.param("id"), n) });
+  });
+  app.delete("/exec/:id/calls/:n", (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    const n = callNumberOf(c.req.param("n"));
+    if (n === undefined) return c.json({ error: noCallNumber }, 400);
+    calls.forget(c.req.param("id"), n);
+    return c.body(null, 204);
+  });
+  app.delete("/exec/:id/calls", (c) => {
+    const calls = callsOrRefusal(c);
+    if (calls instanceof Response) return calls;
+    calls.forgetAll(c.req.param("id"));
     return c.body(null, 204);
   });
 
@@ -847,6 +923,23 @@ function admissionRequest(body: unknown, definition: AgentDefinition): Admission
     ...steeringOf(sent.steering),
   };
 }
+
+const noCallNumber = `the number of a call is 1 to ${MAX_EXEC_CALLS}`;
+
+/** Why these bytes do not go with this call, or undefined: only a program's stdin and a write have some. */
+function callBytesFault(call: ExecCall, bytes: Uint8Array): string | undefined {
+  if (bytes.length > MAX_EXEC_OUTPUT_BYTES) return `the bytes are over the bound of ${MAX_EXEC_OUTPUT_BYTES}`;
+  const takes = call.call === "write" || (call.call === "program" && call.stdin === true);
+  return bytes.length > 0 && !takes ? "this call has no bytes" : undefined;
+}
+
+/** A read's `offset`: undefined with none, null when it is no whole number. */
+function offsetOf(raw: string | undefined): number | undefined | null {
+  if (raw === undefined) return undefined;
+  const offset = Number(raw);
+  return Number.isInteger(offset) && offset >= 0 ? offset : null;
+}
+const badOffset = (raw: string | undefined): string => `offset must be a whole number, got ${raw}`;
 
 /** Why a body is not an `ExecRequest`, or undefined. argv is a non-empty list of strings — never a
  * string, which a shell would read; a `cwd` is absolute, as a Turn's Frame is (ADR-0057). */

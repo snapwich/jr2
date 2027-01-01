@@ -172,12 +172,16 @@ func newValue() string {
 
 func (r *podRig) start(value string, timeout time.Duration, argv ...string) *wire.StartRequest {
 	r.t.Helper()
-	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: timeout.Milliseconds(), Command: &wire.CommandSpec{
-		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1"},
-		URL:    "https://github.com/ourorg/app.git",
-		Branch: branch, Argv: argv, Tail: 4096, Value: value,
-		Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}, "TOKEN_FILE": {Secret: "token", Path: true}},
-	}}
+	return r.check(&wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: timeout.Milliseconds(),
+		Command: &wire.CommandPodSpec{
+			Clone: r.clone(""), Argv: words(argv...), Tail: 4096, Value: value,
+			Secrets: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}, "TOKEN_FILE": {Secret: "token", Path: true}},
+		}})
+}
+
+// check fails the test when the wire or the runner refuses req, and gives req.
+func (r *podRig) check(req *wire.StartRequest) *wire.StartRequest {
+	r.t.Helper()
 	if err := req.Validate(); err != nil {
 		r.t.Fatal(err)
 	}
@@ -187,12 +191,39 @@ func (r *podRig) start(value string, timeout time.Duration, argv ...string) *wir
 	return req
 }
 
+func (r *podRig) clone(pin string) *wire.CommandClone {
+	return &wire.CommandClone{Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1"},
+		URL: "https://github.com/ourorg/app.git", Branch: branch, Pin: pin}
+}
+
+func words(argv ...string) []wire.PlainOrFile {
+	out := make([]wire.PlainOrFile, 0, len(argv))
+	for _, a := range argv {
+		out = append(out, wire.PlainOrFile{Plain: a})
+	}
+	return out
+}
+
 func (r *podRig) run(req *wire.StartRequest) wire.Output {
 	r.t.Helper()
-	if pin := r.runner.Pin(req); pin == "" {
-		r.t.Fatal("no pin")
+	if pin := r.runner.Pin(req); (pin == "") != (req.Command.Clone == nil) {
+		r.t.Fatalf("the pin is %q", pin)
 	}
 	return r.runner.Run(context.Background(), req)
+}
+
+func stdout(out wire.Output) string {
+	if out.Command == nil || out.Command.Stdout == nil {
+		return "(no stdout)"
+	}
+	return *out.Command.Stdout
+}
+
+func stderr(out wire.Output) string {
+	if out.Command == nil || out.Command.Stderr == nil {
+		return "(no stderr)"
+	}
+	return *out.Command.Stderr
 }
 
 func code(out wire.Output) int {
@@ -223,7 +254,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
-	tail := out.Command.Tail
+	tail := stdout(out)
 	for _, want := range []string{"token=[secret:token]\n", "file=[secret:token]\n", sha + "\n", "committed\n",
 		filepath.Join(r.podDir, "checkout") + "\n", "home=" + filepath.Join(r.podDir, "home")} {
 		if !strings.Contains(tail, want) {
@@ -233,7 +264,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	if strings.Contains(tail, tokenValue) || strings.Contains(tail, "uncommitted") {
 		t.Fatalf("the tail holds the secret or the uncommitted edit: %q", tail)
 	}
-	if !out.Command.Dirty {
+	if out.Command.Dirty == nil || !*out.Command.Dirty {
 		t.Fatal("the Worktree held an uncommitted edit, and dirty is false")
 	}
 	// The bundle and its git folder are gone from the pod, and nothing was written into the
@@ -261,7 +292,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
 		t.Fatalf("env: %+v %+v", out, out.Command)
 	}
-	lines := strings.Split(strings.TrimSpace(out.Command.Tail), "\n")
+	lines := strings.Split(strings.TrimSpace(stdout(out)), "\n")
 	names := make([]string, 0, len(lines))
 	for _, line := range lines {
 		name, _, _ := strings.Cut(line, "=")
@@ -287,7 +318,7 @@ func TestASHA256CommitRunsInItsCommandPod(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(out.Command.Tail, sha+"\ncommitted\n") {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(stdout(out), sha+"\ncommitted\n") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 }
@@ -297,8 +328,8 @@ func TestACommandWhosePodNeverConnectsCouldNotStart(t *testing.T) {
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 	started := time.Now()
 	out := r.run(r.start(newValue(), 2*time.Second, "true"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "did not connect") || !strings.Contains(out.Command.Tail, "it did not run") {
+	if out.Outcome != wire.OutcomeNotStarted ||
+		!strings.Contains(out.Reason, "did not connect") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if took := time.Since(started); took > 10*time.Second {
@@ -313,8 +344,8 @@ func TestACommandWithTheSandboxsValueCouldNotStart(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 	out := r.run(r.start(sandboxValue, 20*time.Second, "sh", "-c", "touch ran"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "expects already") || !strings.Contains(out.Command.Tail, "it did not run") {
+	if out.Outcome != wire.OutcomeNotStarted ||
+		!strings.Contains(out.Reason, "expects already") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	for _, p := range []string{filepath.Join(r.podDir, "checkout"), filepath.Join(r.pod.Tree, "ran")} {
@@ -354,11 +385,11 @@ func TestTwoCommandsWithOneValue(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	second := r.run(r.start(value, 10*time.Second, "sh", "-c", "echo second"))
-	if second.Outcome != wire.OutcomeExited || code(second) != 127 || !strings.Contains(second.Command.Tail, "expects already") {
+	if second.Outcome != wire.OutcomeNotStarted || !strings.Contains(second.Reason, "expects already") {
 		t.Fatalf("second: %+v %+v", second, second.Command)
 	}
 	out := <-done
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(out.Command.Tail, "first-done") {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(stdout(out), "first-done") {
 		t.Fatalf("first: %+v %+v", out, out.Command)
 	}
 }
@@ -371,7 +402,7 @@ func TestAGuestAgentWithAWrongValueIsNotTheCommandPod(t *testing.T) {
 	// A guest agent with another value; the Sandbox's own connection, with its value, is live too.
 	r.startCommandPod(r.addr, newValue())
 	out := r.run(r.start(newValue(), 3*time.Second, "sh", "-c", "touch ran"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "did not connect") {
+	if out.Outcome != wire.OutcomeNotStarted || !strings.Contains(out.Reason, "did not connect") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if !strings.Contains(r.logs.all(), "not of a pod that this Effector expects") {
@@ -407,8 +438,8 @@ func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "the Sandbox's bundle does not hold commit") {
+	if out.Outcome != wire.OutcomeNotStarted ||
+		!strings.Contains(out.Reason, "the Sandbox's bundle does not hold commit") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
@@ -427,7 +458,7 @@ func TestABundlePastTheBoundIsNotCarried(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "true"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "more than 4096 bytes") {
+	if out.Outcome != wire.OutcomeNotStarted || !strings.Contains(out.Reason, "more than 4096 bytes") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 }
@@ -446,7 +477,7 @@ func TestOutputPastTheBoundIsCutToItsTail(t *testing.T) {
 	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
-	tail := out.Command.Tail
+	tail := stdout(out)
 	if len([]rune(tail)) > 200 || !strings.HasSuffix(tail, "[secret:token]\nEND\n") {
 		t.Fatalf("the tail is %d characters: %q", len([]rune(tail)), tail)
 	}
@@ -460,7 +491,7 @@ func TestATimeoutKillsTheCommandsGroup(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, 4*time.Second, "sh", "-c", `sleep 60 & echo $! > child; echo started; wait`))
-	if out.Outcome != wire.OutcomeTimeout || !strings.Contains(out.Command.Tail, "started") {
+	if out.Outcome != wire.OutcomeTimeout || !strings.Contains(stdout(out), "started") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	waitGone(t, filepath.Join(r.podDir, "checkout", "child"))
@@ -628,8 +659,8 @@ func TestOnlyTheCommitsThatTheCacheDoesNotHoldCrossTheEffector(t *testing.T) {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	want := sha + "\ncommitted\nfile://" + r.pod.Cache + "\ntrue\nblob:limit=1048576\n"
-	if !strings.HasPrefix(out.Command.Tail, want) {
-		t.Fatalf("the tail is %q, not %q and the size of h0.txt", out.Command.Tail, want)
+	if !strings.HasPrefix(stdout(out), want) {
+		t.Fatalf("the tail is %q, not %q and the size of h0.txt", stdout(out), want)
 	}
 }
 
@@ -678,7 +709,7 @@ func TestOnlyTheNewCommitsCrossTheEffectorWhenTheCacheIsAhead(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != sha+"\ncommitted\n" {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || stdout(out) != sha+"\ncommitted\n" {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 }
@@ -721,7 +752,7 @@ func TestThePackOfAPartialSandboxFetchesNothingIntoTheSandbox(t *testing.T) {
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; git hash-object big.bin"))
 	want := commit + "\n" + gittest.Git(t, r.pod.Cache, "rev-parse", "main:big.bin") + "\n"
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != want {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || stdout(out) != want {
 		t.Fatalf("got %+v %+v, want the tail %q", out, out.Command, want)
 	}
 	if after := snapshot(t, filepath.Join(r.pod.GitDir, "objects")); after != before {
@@ -752,7 +783,7 @@ func TestAPinThatTheCacheHoldsCarriesNothing(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != sha+"\npublished\n" {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || stdout(out) != sha+"\npublished\n" {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	ran, _ := os.ReadFile(calls)
@@ -776,7 +807,7 @@ func TestALargeBlobThatTheNewCommitsDidNotChangeComesFromTheCache(t *testing.T) 
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "git hash-object big.bin; cat a.txt"))
 	want := gittest.Git(t, r.pod.Tree, "rev-parse", "HEAD:big.bin") + "\nsmall change\n"
-	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != want {
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || stdout(out) != want {
 		t.Fatalf("got %+v %+v, want the tail %q", out, out.Command, want)
 	}
 }
@@ -805,8 +836,8 @@ func TestASandboxThatNamesAPrerequisiteThatThePodLacksIsRefused(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "the Sandbox's git named commit "+sha+", which the Effector did not ask about") {
+	if out.Outcome != wire.OutcomeNotStarted ||
+		!strings.Contains(out.Reason, "the Sandbox's git named commit "+sha+", which the Effector did not ask about") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
@@ -830,10 +861,9 @@ func TestACloneThatTheCacheRefusesCouldNotStart(t *testing.T) {
 	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
-	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "the Command pod could not clone the Repo from the Repo cache") ||
-		!strings.Contains(out.Command.Tail, "the capability does not name this Repo") ||
-		!strings.Contains(out.Command.Tail, "it did not run") {
+	if out.Outcome != wire.OutcomeNotStarted ||
+		!strings.Contains(out.Reason, "the Command pod could not clone the Repo from the Repo cache") ||
+		!strings.Contains(out.Reason, "the capability does not name this Repo") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
@@ -849,9 +879,10 @@ func TestACloneThatTheCacheRefusesCouldNotStart(t *testing.T) {
 func TestACommandWithNoRepoURLIsADefect(t *testing.T) {
 	runner := &PodRunner{Secrets: map[string]string{"token": tokenValue}}
 	for _, url := range []string{"", "file:///srv/app.git", "https://10.0.0.1/app.git"} {
-		req := &wire.StartRequest{Kind: wire.KindCommand, Command: &wire.CommandSpec{URL: url, Value: newValue(),
-			Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}}}}
-		if m := runner.Missing(req); !strings.Contains(m, "command.url") {
+		req := &wire.StartRequest{Kind: wire.KindCommand, Command: &wire.CommandPodSpec{
+			Clone: &wire.CommandClone{URL: url}, Value: newValue(),
+			Secrets: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}}}}
+		if m := runner.Missing(req); !strings.Contains(m, "command.clone.url") {
 			t.Errorf("%q: Missing is %q", url, m)
 		}
 	}

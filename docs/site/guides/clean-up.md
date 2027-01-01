@@ -68,6 +68,11 @@ kept 2 tag(s) — their image id also carries a tag a live root names: ghcr.io/s
 
 - Each Workspace object whose shutdown time is in the past.
 - Each Command object whose Workspace object is gone, released or past its shutdown time.
+- Each Function object that no run can use, with its pod: a [script pod](../reference/glossary.md#script-pod) or a
+  [query pod](../reference/glossary.md#query-pod). A script pod that a Workspace uses goes when the object of that
+  Workspace is gone, released or past its shutdown time. A ready script pod and a query pod go when nothing holds their
+  Assembly. When the Orchestrator does not answer, `jr2 gc` removes each ready script pod, because it ran no Script, and
+  keeps the query pods, and says why. An Orchestrator that runs again makes new ready script pods.
 - The converged facts (a ConfigMap) of each [Assembly](../reference/glossary.md#assembly) that nothing holds: not the
   current Assembly, not one that a live run holds, not one that a Workspace object that stays names, and not one that
   `jr2 up` made in the last hour. When the [Orchestrator](../reference/glossary.md#orchestrator) does not answer,
@@ -76,7 +81,7 @@ kept 2 tag(s) — their image id also carries a tag a live root names: ghcr.io/s
   [Custodian](../reference/glossary.md#custodian) asked for in the last 7 days.
 
 The line of an Instance gives the count of each kind of object. A dry run also gives each object on a line of its own:
-`workspace <name>`, `command <name>`, `configmap <name>` or `repo <identity> (<url>)`.
+`workspace <name>`, `command <name>`, `function <name>`, `configmap <name>` or `repo <identity> (<url>)`.
 
 `--repo-ttl` changes the time limit of the Repo cache. For example, `--repo-ttl 12h` removes a Repo that no held
 Assembly binds and that no Custodian asked for in the last 12 hours. `--repo-ttl 0` removes each Repo that no held
@@ -136,9 +141,11 @@ run `jr2 down --all` in place of `jr2 down`:
 jr2 down --all
 ```
 
+<!-- output: not run -->
+
 ```text
 …
-remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator with its CRDs workspaces.jr2.dev and commands.jr2.dev, which deletes each Workspace and Command object of the cluster; the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and the admission policy of the operator jr2-operator-boundary with its binding. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them. The namespace jr2-system goes with the operator. Before all of that, jr2 deletes the cluster's record (the names of its RuntimeClasses and each lower Level that its admin accepted), and then each Proof on each node, so each node needs its Trials again (ADR-0089))? [y/N] y
+remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator with its CRDs workspaces.jr2.dev, commands.jr2.dev and functions.jr2.dev, which deletes each Workspace, Command and Function object of the cluster; the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and the admission policy of the operator jr2-operator-boundary with its binding. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them. The namespace jr2-system goes with the operator. Before all of that, jr2 deletes the cluster's record (the names of its RuntimeClasses and each lower Level that its admin accepted), and then each Proof on each node, so each node needs its Trials again (ADR-0089))? [y/N] y
 deleting the cluster's record (jr2-system/jr2-cluster)
 taking each Proof off each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
@@ -161,8 +168,13 @@ case. When it cannot delete one of them, it writes
 [Proof](../reference/glossary.md#proof) off each node, which needs the right to `patch` nodes. When it cannot write a
 node, it exits with the code 1 and removes nothing else:
 `The cluster's record is deleted, a node can still have a Proof, and nothing else was removed. Fix the cause, then run jr2 down --all again (ADR-0089).`
-Before the next Instance with a Sandbox, run [`jr2 cluster init`](../reference/cli.md#cluster-init) again, and accept
-each lower Level again.
+When the namespace `jr2-system` is gone, `jr2 down --all` takes the Proof of a query pod off each node again, because a
+jr2 command that ran at the same time can write it back. When it cannot do that, it exits with the code 1, and the
+warning gives the command that takes the Proof off:
+`warning: jr2 could not make sure that the Proof of a query pod is off each node: <reason>`. Then run
+`kubectl label nodes --all query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod-`. Before the next Instance with
+a Sandbox or a [Query](../reference/glossary.md#query), run [`jr2 cluster init`](../reference/cli.md#cluster-init)
+again, and accept each lower Level again.
 
 `jr2 down --all` removes no Kata Containers. Kata belongs to the cluster, not to an Instance: `jr2 cluster init`
 installed it. To remove it, run [`jr2 cluster remove`](../reference/cli.md#cluster-remove) after the last Instance is
@@ -218,9 +230,9 @@ agent-sandbox: the definition and the controller. Without the controller, such a
 writes a warning that names those Sandboxes, and gives the commands that remove agent-sandbox when nothing uses it. It
 does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did not install stays.
 
-`--all` deletes the Workspace and Command resource types, the Sandbox resource type of the agent-sandbox that jr2
-installed, and the admission policies that each Instance needs. So `jr2 down --all` refuses while another namespace of
-the cluster has an Instance, and changes nothing. It names each namespace and its Instance:
+`--all` deletes the Workspace, Command and Function resource types, the Sandbox resource type of the agent-sandbox that
+jr2 installed, and the admission policies that each Instance needs. So `jr2 down --all` refuses while another namespace
+of the cluster has an Instance, and changes nothing. It names each namespace and its Instance:
 
 ```text
 refusing: jr2 down --all removes the operator, its CRDs and jr2's admission policies, which each jr2 Instance on kind-jr2 needs, and another Instance is there: namespace "other" (instance "other"). Remove each of them first with jr2 down in its folder, then run jr2 down --all again. To remove this Instance alone, run jr2 down with no --all. Nothing was changed.

@@ -49,10 +49,16 @@ const (
 	// LabelCommand is the name of the Command object of a Command pod (ADR-0068).
 	LabelCommand = "jr2.dev/command"
 
-	// RoleSandbox, RoleCustodian and RoleCommand are the values of LabelRole.
+	// LabelFunction is the name of the Function object of a script pod or a query pod (ADR-0090).
+	LabelFunction = "jr2.dev/function"
+
+	// RoleSandbox, RoleCustodian, RoleCommand, RoleScript and RoleQuery are the values of LabelRole. The last two are the
+	// kinds of a Function object, and the one policy that closes the pods of a function selects by them (ADR-0084).
 	RoleSandbox   = "sandbox"
 	RoleCustodian = "custodian"
 	RoleCommand   = "command"
+	RoleScript    = "script"
+	RoleQuery     = "query"
 )
 
 // NoDisrupt are the voluntary-disruption opt-outs of each pod of a pair (ADR-0060).
@@ -74,6 +80,7 @@ const (
 	PortHarnessKeys      = 8080
 	PortProxyKeys        = 8081
 	PortEffectorKeys     = 8082
+	PortFunction         = 8445
 	DefaultWorkGroup     = 2000
 	CustodianUID         = 65532
 	FallbackUID          = 1000
@@ -105,6 +112,9 @@ func CommandPolicyName(pair string) string   { return "jr2-commands-" + pair }
 // CommandPodName is the name of the pod of the Command object whose UID is uid: an id made from
 // the UID as a pair's id is, so no Command object can choose the name of a pod (ADR-0001).
 func CommandPodName(uid string) string { return "jr2-command-" + PairID(uid) }
+
+// FunctionPodName is the name of the pod of the Function object whose UID is uid, as CommandPodName is.
+func FunctionPodName(uid string) string { return "jr2-function-" + PairID(uid) }
 
 const pairAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 

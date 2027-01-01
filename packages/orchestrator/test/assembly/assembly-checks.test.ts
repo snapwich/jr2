@@ -300,7 +300,7 @@ function mcpWorkflow(
     actors: {
       coder: agent({ model: "vllm/qwen", instructions: "i", mcp: coder }),
       triage: agent({ model: "vllm/qwen", instructions: "i", workspace: "none", mcp: triage }),
-      ...(opts.command ? { deploy: command(["deploy"], { env: { T: secret(opts.command) } }) } : {}),
+      ...(opts.command ? { deploy: command(["deploy"], { secrets: { T: secret(opts.command) } }) } : {}),
     },
   }).createMachine({
     on: { "workspace.lost": {}, "agent.fault": {} },

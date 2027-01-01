@@ -69,12 +69,16 @@ test("secret(open) is taken by bearer, basic, a header value, and a command's en
       }),
       "sandbox",
     ],
-    ["a command's env value", commandWith(execs.factory, ["deploy"], { env: { TOKEN: secret(open) } }), "sandbox"],
-    ["a command's env .path", commandWith(execs.factory, ["deploy"], { env: { FILE: secret(open).path } }), "sandbox"],
+    ["a command's env value", commandWith(execs.factory, ["deploy"], { secrets: { TOKEN: secret(open) } }), "sandbox"],
+    [
+      "a command's env .path",
+      commandWith(execs.factory, ["deploy"], { secrets: { FILE: secret(open).path } }),
+      "sandbox",
+    ],
   ];
   for (const [where, logic, placement] of cases) {
     const parts = effectOf(logic);
-    assert.equal(parts.kind === "push" ? undefined : parts.openSecret, true, `${where}: the Open secret is carried`);
+    assert.equal("openSecret" in parts && parts.openSecret, true, `${where}: the Open secret is carried`);
     assert.deepEqual(parts.secrets ?? [], [], `${where}: it names no secret until it is bound`);
     // A command that names an Open secret is a credentialed command already: its placement is known.
     assert.equal(placementOf(parts), placement, `${where}: placed by what it is, before the name is known`);
@@ -110,12 +114,12 @@ test("an Effect takes one Open secret: a second is refused at build; one used in
   );
   assert.throws(() => httpWith(ports, { method: "POST", url, auth: basic(secret(open), secret(open)) }), second);
   assert.throws(
-    () => commandWith(execs.factory, ["deploy"], { env: { A: secret(open), B: secret(open).path } }),
+    () => commandWith(execs.factory, ["deploy"], { secrets: { A: secret(open), B: secret(open).path } }),
     second,
   );
   // One secret(open), named in two places — its value and its file — is one Open secret.
   const token = secret(open);
-  const one = commandWith(execs.factory, ["deploy"], { env: { TOKEN: token, TOKEN_FILE: token.path } });
+  const one = commandWith(execs.factory, ["deploy"], { secrets: { TOKEN: token, TOKEN_FILE: token.path } });
   assert.equal((effectOf(one) as { openSecret?: true }).openSecret, true);
 });
 
@@ -136,7 +140,7 @@ function notifier() {
         request: ({ body }) => ({ json: { body } }),
       }),
       page: httpWith(ports, { method: "POST", url: open, headers: { "x-api-key": text`${secret(open)}` } }),
-      release: commandWith(execs.factory, open, { env: { TOKEN: token, TOKEN_FILE: token.path } }),
+      release: commandWith(execs.factory, open, { secrets: { TOKEN: token, TOKEN_FILE: token.path } }),
     },
   }).createMachine({ id: "notifier", initial: "idle", states: { idle: {} } });
 }
@@ -166,7 +170,7 @@ test("customize() binds an Open secret alone, beside a url, and beside an argv �
   const notify = effectOf(slotAt(bound, "notify"));
   assert.deepEqual(notify.kind === "http" && notify.auth, { bearer: { secret: "team-a-hook" } });
   const release = effectOf(slotAt(bound, "release"));
-  assert.deepEqual(release.kind === "command" && release.env, {
+  assert.deepEqual(release.kind === "command" && release.secretEnv, {
     TOKEN: { secret: "team-a-release" },
     TOKEN_FILE: { secret: "team-a-release", path: true },
   });
@@ -223,7 +227,7 @@ test("the bound Effect is the one a definition written with that name gives: its
   const bound = customize(notifier(), { effects: { notify: { secret: "team-a-hook" } } });
   assert.deepEqual(effectOf(slotAt(bound, "notify")), effectOf(written));
   const writtenCommand = commandWith(execs.factory, ["./release.sh"], {
-    env: { TOKEN: secret("rel-token"), TOKEN_FILE: secret("rel-token").path },
+    secrets: { TOKEN: secret("rel-token"), TOKEN_FILE: secret("rel-token").path },
   });
   const boundCommand = customize(notifier(), { effects: { release: { argv: ["./release.sh"], secret: "rel-token" } } });
   assert.deepEqual(effectOf(slotAt(boundCommand, "release")), effectOf(writtenCommand));
@@ -242,9 +246,11 @@ test("a header or env key named bearer, basic or secret is the author's name, ne
       }),
       hSecret: httpWith(ports, { method: "POST", url, headers: { secret: "literal", "x-key": text`${secret(open)}` } }),
       hBasic: httpWith(ports, { method: "POST", url, headers: { basic: text`k ${secret(open)}` } }),
-      eBearer: commandWith(execs.factory, ["deploy"], { env: { bearer: secret("fixed-one"), TOKEN: secret(open) } }),
-      eBasic: commandWith(execs.factory, ["deploy"], { env: { basic: secret(open).path } }),
-      eSecret: commandWith(execs.factory, ["deploy"], { env: { secret: secret(open) } }),
+      eBearer: commandWith(execs.factory, ["deploy"], {
+        secrets: { bearer: secret("fixed-one"), TOKEN: secret(open) },
+      }),
+      eBasic: commandWith(execs.factory, ["deploy"], { secrets: { basic: secret(open).path } }),
+      eSecret: commandWith(execs.factory, ["deploy"], { secrets: { secret: secret(open) } }),
     },
   }).createMachine({ id: "keys", initial: "idle", states: { idle: {} } });
   const bound = customize(machine, {
@@ -278,7 +284,7 @@ test("a header or env key named bearer, basic or secret is the author's name, ne
   const envOf = (slot: string) => {
     const parts = effectOf(slotAt(bound, slot));
     assert.equal(parts.kind, "command");
-    return parts.kind === "command" ? { env: parts.env, secrets: [...(parts.secrets ?? [])].sort() } : undefined;
+    return parts.kind === "command" ? { env: parts.secretEnv, secrets: [...(parts.secrets ?? [])].sort() } : undefined;
   };
   assert.deepEqual(envOf("eBearer"), {
     env: { bearer: { secret: "fixed-one" }, TOKEN: { secret: "team-key" } },
@@ -332,7 +338,7 @@ test("the bound secret is placed as a named secret is: in that Effect's Effector
     events: [],
     actors: {
       notify: httpWith(ports, { method: "POST", url: "https://hooks.example.com", auth: bearer(secret(open)) }),
-      release: commandWith(execs.factory, ["./release.sh"], { env: { TOKEN: secret(open) } }),
+      release: commandWith(execs.factory, ["./release.sh"], { secrets: { TOKEN: secret(open) } }),
     },
   }).createMachine({ on: { "workspace.lost": {} }, id: "body", initial: "idle", states: { idle: {} } });
   const bound = customize(workspace(body, { repos }), {

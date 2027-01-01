@@ -107,7 +107,7 @@ read the Stand-in of the token that it holds. Thus only a call of the Harness ge
 Workspace code in the Agent's Sandbox can spend the token in three cases. In each case, jr2 takes only `tools: "*"`:
 
 - The [`workspace()`](../reference/authoring-surface/workspace.md) of the Sandbox lists the secret under `secrets`.
-- A `command` Effect of that Workspace names the secret in its `env`. Its
+- A `command` Effect of that Workspace names the secret in its `secrets`, or in the text of a file. Its
   [Command pod](../reference/glossary.md#command-pod) holds the value.
 - An `http` Effect of that Workspace sends a file of a Worktree with the secret.
 

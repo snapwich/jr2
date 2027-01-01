@@ -129,23 +129,26 @@ second approval in the Harness would be a state that the Machine cannot see.
   server's `timeout` for that Effect. Outputs: `returned { isError, text, structured?, truncated? }` for a call
   (`{ text, structured?, truncated? }` for a read and a prompt), `refused`, `unreachable`, `input-required` and
   `unknown`. A call's `structuredContent` is `structured`, typed `unknown`; a read's `structured` is its `contents`
-  list, and a prompt's is its `messages` list. An `output:` schema is Later. The Effector bounds `text` and `structured`
-  as it bounds an `http` body, and sets `truncated` when it cuts one. It cuts a JSON-RPC error's message in a reason at
-  1 KiB, with a jr2 marker at the cut. The client speaks the revisions `2025-11-25`, `2025-06-18` and `2025-03-26`; a
-  server that answers `initialize` with another revision is `unreachable`. When a server closes the event stream of the
-  request before its answer, after an event id, the client opens the stream again with a GET and `Last-Event-ID` (within
-  the timeout, and at most five times in a row that bring no new event). It does not send the request again. `refused`
-  means that the request did not run: an HTTP 3xx or 4xx at any step (a 401 or a 403 included), a refused handshake, or
-  one of the JSON-RPC errors `-32700`, `-32600`, `-32601` and `-32602`, or `-32002` (resource not found) for a read,
-  which does not act. Another JSON-RPC error, or a 5xx, after the request was sent is `unknown`, because the tool may
-  have acted. `input-required` is a server that asked for input: the error `-32042` (URL elicitation required), before
-  the tool ran, or an `elicitation/create` request, which the client declared no capability for. That request comes
-  while the tool runs, so the tool may have begun. jr2 does not send the request again. It is a named outcome that the
-  Machine can route. The client reads an event stream whose lines end with CRLF, LF or a lone CR. It scrubs a server's
-  words in a reason before it cuts them, so that no part of a secret stays at the cut. ADR-0067 states each outcome. An
-  `mcp` Effect runs at most once unless the author marks it `idempotent` (ADR-0067). The server's `idempotentHint` is
-  ignored: the server is not the author. In v1 an `mcp` Effect calls a remote server only, from the Instance Effector. A
-  stdio server for an Effect is Later.
+  list, and a prompt's is its `messages` list. A call and a read take an `output` schema, which gives a typed `value` in
+  place of `text` and `structured`; a prompt takes none. For a call the schema reads `structured` when it is there, else
+  the `text` as JSON. For a read it reads the `text` as JSON, never `structured`. An answer that the schema refuses, or
+  one that was cut, is `invalid` (ADR-0067). The Effector bounds `text` and `structured` as it bounds an `http` body,
+  and sets `truncated` when it cuts one. It cuts a JSON-RPC error's message in a reason at 1 KiB, with a jr2 marker at
+  the cut. The client speaks the revisions `2025-11-25`, `2025-06-18` and `2025-03-26`; a server that answers
+  `initialize` with another revision is `unreachable`. When a server closes the event stream of the request before its
+  answer, after an event id, the client opens the stream again with a GET and `Last-Event-ID` (within the timeout, and
+  at most five times in a row that bring no new event). It does not send the request again. `refused` means that the
+  request did not run: an HTTP 3xx or 4xx at any step (a 401 or a 403 included), a refused handshake, or one of the
+  JSON-RPC errors `-32700`, `-32600`, `-32601` and `-32602`, or `-32002` (resource not found) for a read, which does not
+  act. Another JSON-RPC error, or a 5xx, after the request was sent is `unknown`, because the tool may have acted.
+  `input-required` is a server that asked for input: the error `-32042` (URL elicitation required), before the tool ran,
+  or an `elicitation/create` request, which the client declared no capability for. That request comes while the tool
+  runs, so the tool may have begun. jr2 does not send the request again. It is a named outcome that the Machine can
+  route. The client reads an event stream whose lines end with CRLF, LF or a lone CR. It scrubs a server's words in a
+  reason before it cuts them, so that no part of a secret stays at the cut. ADR-0067 states each outcome. An `mcp`
+  Effect runs at most once unless the author marks it `idempotent` (ADR-0067). The server's `idempotentHint` is ignored:
+  the server is not the author. In v1 an `mcp` Effect calls a remote server only, from the Instance Effector. A stdio
+  server for an Effect is Later.
 - **Two clients, one protocol.** The Harness uses `@earendil-works/pi-mcp` behind a jr2 interface, with a jr2 stdio
   transport over the guest agent. The interface does not depend on the engine, so another engine keeps the MCP tools.
   The Effector has a small MCP client of its own in Go, with the standard library only, over Streamable HTTP. Both speak

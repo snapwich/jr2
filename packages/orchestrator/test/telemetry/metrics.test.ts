@@ -243,11 +243,16 @@ test("the zeros of a Workflow: each counter whose labels are workflow and at mos
       others.every((label) => def.words?.[label])
     );
   };
+  // Most Workflows have no Pool and no Script.
+  const parts = ["jr2_script_programs_ended", "jr2_pools_ended"];
   assert.deepEqual(
-    ZEROED_FOR_WORKFLOW,
-    table.filter(qualifies).map((d) => d.name),
+    [...ZEROED_FOR_WORKFLOW, ...parts].sort(),
+    table
+      .filter(qualifies)
+      .map((d) => d.name)
+      .sort(),
   );
-  // jr2_effects_ended has two labels of fixed words: 5 kinds x 15 outcomes = 75 series a Workflow.
+  // jr2_effects_ended has two labels of fixed words, and most of their pairs never happen.
   const effects = table.find((d) => d.name === "jr2_effects_ended")!;
   assert.ok(!ZEROED_FOR_WORKFLOW.includes("jr2_effects_ended") && effects.labels.length === 3);
   // The series of one Workflow: 1 + 6 statuses + 1 + 8 Incident kinds + 3 refusal reasons = 19.

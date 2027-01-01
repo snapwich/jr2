@@ -1092,7 +1092,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("refuses a converged ConfigMap that it cannot read", func() {
 		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
-		converged(func(s string) string { return strings.Replace(s, `"version": 3`, `"version": 3, "extra": 1`, 1) })
+		converged(func(s string) string { return strings.Replace(s, `"version": 4`, `"version": 4, "extra": 1`, 1) })
 		const name = "ws-bad-converged"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		w := settle(name)

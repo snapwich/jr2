@@ -1,0 +1,90 @@
+{
+  "about": "The pods of a function, a script pod and a query pod (ADR-0005, ADR-0084, ADR-0089, ADR-0090): their labels, the fields that decide what such a pod can reach and what it holds, and the one NetworkPolicy that closes them. The operator makes these pods, so it owns the file: it writes `labels.role` on each one, with the value of `roles` for `spec.kind` of its Function object, and it writes no policy for it. `labels.trial` marks a pod of a Trial that stands for one: no live pod has it, and the operator takes no such pod for its own. `port` is the port of the wire (`FUNCTION_PORT` of packages/orchestrator/src/effects/function-wire.ts). `launch` holds the words before the program in the command of the container: a query pod starts it through jr2-launch, which puts jr2's own seccomp filter on the pod (packages/custodian/cmd/jr2-launch). `spec` holds fields of the pod's spec, `container` fields of its one container, and `tmp` is the mount path of its one volume, an emptyDir, which `fsGroup` gives to the group of the container: on jr2's Kata an emptyDir is of root, and only that group can write it. The Trial of the Requirement \"A query pod is closed\" makes its pod from the same fields (packages/cli/src/converge/query-trial.ts), so it proves the pod that the operator makes. A script pod adds its RuntimeClass, and the env of the two is the operator's. `jr2 up` writes `policy` in the namespace of the Instance before the first such pod: no egress, and ingress from the pods of the Instance's Orchestrator alone, on the port of the wire. Tests of packages/operator and of packages/cli read this file.",
+  "labels": {
+    "role": "jr2.dev/role",
+    "trial": "jr2.dev/trial"
+  },
+  "roles": {
+    "script": "script",
+    "query": "query"
+  },
+  "port": 8445,
+  "launch": {
+    "script": [],
+    "query": [
+      "/usr/local/bin/jr2-launch"
+    ]
+  },
+  "spec": {
+    "restartPolicy": "Never",
+    "automountServiceAccountToken": false,
+    "enableServiceLinks": false,
+    "shareProcessNamespace": false,
+    "securityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 65532,
+      "runAsGroup": 65532,
+      "fsGroup": 65532,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    }
+  },
+  "container": {
+    "securityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {
+        "drop": [
+          "ALL"
+        ]
+      },
+      "runAsNonRoot": true,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    }
+  },
+  "tmp": "/tmp",
+  "policy": {
+    "name": "jr2-close-function-pods",
+    "spec": {
+      "podSelector": {
+        "matchExpressions": [
+          {
+            "key": "jr2.dev/role",
+            "operator": "In",
+            "values": [
+              "script",
+              "query"
+            ]
+          }
+        ]
+      },
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {
+                "matchLabels": {
+                  "app": "jr2-orchestrator"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "protocol": "TCP",
+              "port": 8445
+            }
+          ]
+        }
+      ],
+      "egress": []
+    }
+  }
+}

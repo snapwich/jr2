@@ -32,9 +32,16 @@ const LABEL_DOMAIN = ".proof.jr2.dev.node-restriction.kubernetes.io/";
 /** The functions that a Sandbox needs and that are no Requirement (ADR-0089): `/work` works, and with Docker access the
  * kernel's overlay works on the folder of Docker's data and a privileged container starts. */
 export const FUNCTIONS = ["work", "docker"] as const;
-/** What a Proof is of: a Requirement or a function, in the order of a report. */
+/** What a Proof for a RuntimeClass is of: a Requirement or a function, in the order of a report. */
 export const PROOF_KEYS = [...REQUIREMENTS, ...FUNCTIONS] as const;
-export type ProofKey = (typeof PROOF_KEYS)[number];
+/** The Proof of "A query pod is closed" (ADR-0089), the one Requirement that is of no Sandbox. */
+export const QUERY_PROOF = "query";
+/** What that Proof has in the place of a RuntimeClass: a query pod runs on the node's kernel, and names none. It is no
+ * RuntimeClass and no entry of the cluster's record, so a change of the record takes no such Proof away. */
+export const QUERY_POD = "query_pod";
+/** What a Proof is of. Each one of {@link PROOF_KEYS} is for a RuntimeClass, and {@link QUERY_PROOF} for
+ * {@link QUERY_POD} alone. */
+export type ProofKey = (typeof PROOF_KEYS)[number] | typeof QUERY_PROOF;
 
 /** The Levels that a Trial can prove, by Requirement, the full one first. `full` is the one Level of a Requirement that
  * has no lower one. */
@@ -44,7 +51,8 @@ export const PROVEN_LEVELS = {
   "node-reach": ["isolated", "no-listeners"],
   limits: ["full"],
   privilege: ["full"],
-} as const satisfies Record<(typeof REQUIREMENTS)[number], readonly string[]>;
+  [QUERY_PROOF]: ["full"],
+} as const satisfies Record<(typeof REQUIREMENTS)[number] | typeof QUERY_PROOF, readonly string[]>;
 /** The values of the Proof of a function, the one that serves each Workspace first. They are no Levels: no admin accepts
  * one. `work` is `full` where a default ACL works on `/work`, and `group` where only the pod's `fsGroup` shares it.
  * {@link workspaceKindOf} says which Workspace `group` serves. */
@@ -60,13 +68,13 @@ export type ProofValue = ProvenLevel | FunctionValue;
 /** Each Level: what a Trial proves, and what the cluster's admin can accept. */
 export type Level = ProvenLevel | LowerLevel;
 
-/** The label key of a Proof. `runtimeClass` is the name of a RuntimeClass, or `no_runtime_class`. */
+/** The label key of a Proof. `runtimeClass` is the name of a RuntimeClass, `no_runtime_class`, or {@link QUERY_POD}. */
 export const proofLabel = (requirement: ProofKey, runtimeClass: string): string =>
   `${requirement}${LABEL_DOMAIN}${runtimeClass}`;
 
 /** One Proof: its value, and the time of its Trial (RFC 3339, in UTC). */
 export type Proof = { level: ProofValue; at: string };
-/** The Proofs of a node: by RuntimeClass, then by what each one is of. */
+/** The Proofs of a node: by RuntimeClass (or {@link QUERY_POD}), then by what each one is of. */
 export type NodeProofs = Map<string, Map<ProofKey, Proof>>;
 
 /** What a read of the Proofs needs of a node. */
@@ -86,7 +94,14 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
 /** Whether `v` is an object with exactly these keys. */
 const hasKeys = (v: unknown, keys: readonly string[]): v is Json =>
   isObject(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
-const isProofKey = (v: string): v is ProofKey => (PROOF_KEYS as readonly string[]).includes(v);
+const isProofKey = (v: string): v is ProofKey => v === QUERY_PROOF || (PROOF_KEYS as readonly string[]).includes(v);
+/** Why no Proof of `requirement` can be for `runtimeClass`, or undefined when one can. */
+const pairFault = (requirement: string, runtimeClass: string): string | undefined =>
+  (requirement === QUERY_PROOF) === (runtimeClass === QUERY_POD)
+    ? undefined
+    : `${requirement} is no Proof for ${runtimeClass}`;
+const classFault = (runtimeClass: string): string | undefined =>
+  runtimeClass === QUERY_POD ? undefined : runtimeClassFault(runtimeClass);
 
 const UTC_TIME = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?Z$/;
 const isTime = (v: unknown): v is string => typeof v === "string" && isDay(UTC_TIME.exec(v)?.[1] ?? "");
@@ -106,10 +121,11 @@ function parseProofs(text: string | undefined): { uid: string; kernel: string; p
   if (typeof v.uid !== "string" || typeof v.kernel !== "string" || !isObject(v.proofs)) return undefined;
   const proofs: NodeProofs = new Map();
   for (const [runtimeClass, entries] of Object.entries(v.proofs)) {
-    if (runtimeClassFault(runtimeClass) !== undefined || !isObject(entries)) return undefined;
+    if (classFault(runtimeClass) !== undefined || !isObject(entries)) return undefined;
     const of = new Map<ProofKey, Proof>();
     for (const [requirement, e] of Object.entries(entries)) {
-      if (!isProofKey(requirement) || !hasKeys(e, ["level", "at"])) return undefined;
+      if (!isProofKey(requirement) || pairFault(requirement, runtimeClass) !== undefined) return undefined;
+      if (!hasKeys(e, ["level", "at"])) return undefined;
       if (!isProven(requirement, e.level) || !isTime(e.at)) return undefined;
       of.set(requirement, { level: e.level, at: e.at });
     }
@@ -133,7 +149,7 @@ export function proofsOf(node: ProofNode): NodeProofs {
   return out;
 }
 
-/** One Proof that a Sandbox needs, with the values that meet it. */
+/** One Proof that a Sandbox or a query pod needs, with the values that meet it. */
 export type Need = { requirement: ProofKey; levels: readonly ProofValue[] };
 
 /** What a Workspace asks of a node, more than each one asks. */
@@ -174,6 +190,9 @@ export function needsOf(record: ClusterRecord, { docker = false, noAcl = false }
   return needs;
 }
 
+/** The Proof that a query pod needs of its node. */
+export const QUERY_NEEDS: readonly Need[] = [{ requirement: QUERY_PROOF, levels: ["full"] }];
+
 /** The needs that `proofs` (of one node and one RuntimeClass) do not meet. */
 export const unmetNeeds = (needs: readonly Need[], proofs: ReadonlyMap<ProofKey, Proof> | undefined): Need[] =>
   needs.filter((n) => {
@@ -212,24 +231,35 @@ export async function writeProofs(
   });
 }
 
+/** Each Proof of the node, but the one of a query pod, for a RuntimeClass that `kept` does not name. */
+export const proofsNotOf = (
+  node: ProofNode,
+  kept: readonly string[],
+): Array<{ runtimeClass: string; requirement: ProofKey }> =>
+  [...proofsOf(node).keys()]
+    .filter((c) => c !== QUERY_POD && !kept.includes(c))
+    .flatMap((runtimeClass) => PROOF_KEYS.map((requirement) => ({ runtimeClass, requirement })));
+
 /** The RuntimeClasses that some label of a Proof on the node names, also one that does not count: the admission policy
  * `jr2-sandbox-privileged` and the kubelet read the label alone. */
-export const labelledClasses = (node: ProofNode): string[] => [
-  ...new Set(
-    Object.keys(node.metadata.labels ?? {}).flatMap((key) =>
-      key.includes(LABEL_DOMAIN) ? [key.slice(key.indexOf(LABEL_DOMAIN) + LABEL_DOMAIN.length)] : [],
+export const labelledClasses = (node: ProofNode): string[] =>
+  [
+    ...new Set(
+      Object.keys(node.metadata.labels ?? {}).flatMap((key) =>
+        key.includes(LABEL_DOMAIN) ? [key.slice(key.indexOf(LABEL_DOMAIN) + LABEL_DOMAIN.length)] : [],
+      ),
     ),
-  ),
-];
+  ].filter((name) => name !== QUERY_POD);
 
 /**
  * Take off one node each Proof of a RuntimeClass that `kept` does not name, and with it each Proof label that no entry
  * backs. It is a removal, so it does not ask which kernel the node has. The write is on the version of its read, as
- * {@link writeProofs} is. `gone`: no such node now.
+ * {@link writeProofs} is. The Proof of a query pod is of no RuntimeClass, so it stays unless `queryPod` asks for it too.
+ * `gone`: no such node now.
  */
 export async function dropProofs(
   kube: Pick<KubeAdmin, "listJson" | "patchMeta">,
-  opts: { node: string; kept: readonly string[]; context?: string },
+  opts: { node: string; kept: readonly string[]; queryPod?: boolean; context?: string },
 ): Promise<"written" | "gone"> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
   const done = await patchProofs(kube, opts.node, ctx, (node) => ({
@@ -237,9 +267,10 @@ export async function dropProofs(
     uid: node.metadata.uid ?? "",
     kernel: node.status?.nodeInfo?.kernelVersion ?? "",
     proven: [],
-    taken: [...proofsOf(node).keys()]
-      .filter((c) => !opts.kept.includes(c))
-      .flatMap((runtimeClass) => PROOF_KEYS.map((requirement) => ({ runtimeClass, requirement }))),
+    taken: [
+      ...proofsNotOf(node, opts.kept),
+      ...(opts.queryPod === true ? [{ runtimeClass: QUERY_POD, requirement: QUERY_PROOF } as const] : []),
+    ],
   }));
   return done === "gone" ? "gone" : "written";
 }
@@ -314,7 +345,7 @@ function proofMeta(
   }
   for (const t of change.taken) proofs.get(t.runtimeClass)?.delete(t.requirement);
   for (const p of change.proven) {
-    const fault = runtimeClassFault(p.runtimeClass);
+    const fault = classFault(p.runtimeClass) ?? pairFault(p.requirement, p.runtimeClass);
     if (fault !== undefined || !isProven(p.requirement, p.level) || !isTime(p.at)) {
       throw new Error(`no Proof of ${p.requirement} has this form (${fault ?? `${p.level}, ${p.at}`}) — a jr2 defect`);
     }

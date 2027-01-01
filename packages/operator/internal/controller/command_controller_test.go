@@ -39,6 +39,12 @@ import (
 	ws "github.com/snapwich/jr2/packages/operator/internal/workspace"
 )
 
+// The ids of the commands of testdata/converged.json: `deploy` of the Workspace coder, and `lint` of review.
+const (
+	deployID = "cmd-208cccb5dad21a62"
+	lintID   = "cmd-c789a9d24beb2cee"
+)
+
 var _ = Describe("Command Controller", func() {
 	const assembly = "0123456789ab"
 	ctx := context.Background()
@@ -197,10 +203,10 @@ var _ = Describe("Command Controller", func() {
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
 		return w
 	}
-	newCommand := func(name, workspace, slot string) *jr2v1alpha1.Command {
+	newCommand := func(name, workspace, command string) *jr2v1alpha1.Command {
 		return &jr2v1alpha1.Command{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec:       jr2v1alpha1.CommandSpec{Workspace: workspace, Slot: slot, Value: "value-cmd-0123456789abcdef"},
+			Spec:       jr2v1alpha1.CommandSpec{Workspace: workspace, Command: command, Value: "value-cmd-0123456789abcdef"},
 		}
 	}
 	commandPods := func() []corev1.Pod {
@@ -225,7 +231,7 @@ var _ = Describe("Command Controller", func() {
 		nsObj.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		nsObj.Labels["pod-security.kubernetes.io/enforce-version"] = "latest"
 		Expect(k8sClient.Update(ctx, &nsObj)).To(Succeed())
-		Expect(k8sClient.Create(ctx, newCommand("cmd-psa", "ws-cmd-psa", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-psa", "ws-cmd-psa", deployID))).To(Succeed())
 		c := settle("cmd-psa")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandPending), c.Status.Message)
 		Expect(commandPods()).To(HaveLen(1), "the API server admitted the Command pod")
@@ -233,7 +239,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("refuses a Command while the RuntimeClass of its Sandbox is gone, and runs no pod on another runtime in its place", func() {
 		readyWS("ws-cmd-class")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-class", "ws-cmd-class", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-class", "ws-cmd-class", deployID))).To(Succeed())
 		settle("cmd-class")
 		pods := commandPods()
 		Expect(pods).To(HaveLen(1))
@@ -241,7 +247,7 @@ var _ = Describe("Command Controller", func() {
 
 		By("the RuntimeClass is gone: the next Command is refused, and no pod runs on another runtime in its place")
 		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: kataClass}})).To(Succeed())
-		Expect(k8sClient.Create(ctx, newCommand("cmd-class-2", "ws-cmd-class", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-class-2", "ws-cmd-class", deployID))).To(Succeed())
 		c := settle("cmd-class-2")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
 		Expect(c.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass kata-jr2"))
@@ -255,7 +261,7 @@ var _ = Describe("Command Controller", func() {
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, acmeVM)).To(Succeed()) })
 		setNode("node-acme-vm", "acme-vm", allProofs())
 		setRecord(map[string]string{"version": "1", "runtimeClasses": "acme-vm\nkata-jr2"})
-		Expect(k8sClient.Create(ctx, newCommand("cmd-same", "ws-cmd-same", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same", "ws-cmd-same", deployID))).To(Succeed())
 		settle("cmd-same")
 		pods := commandPods()
 		Expect(pods).To(HaveLen(1))
@@ -269,14 +275,14 @@ var _ = Describe("Command Controller", func() {
 
 		By("a record that no longer names the Sandbox's RuntimeClass gives no Command pod")
 		setRecord(map[string]string{"version": "1", "runtimeClasses": "acme-vm"})
-		Expect(k8sClient.Create(ctx, newCommand("cmd-same-2", "ws-cmd-same", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same-2", "ws-cmd-same", deployID))).To(Succeed())
 		c := settle("cmd-same-2")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
 		Expect(c.Status.Message).To(ContainSubstring("does not name it"))
 
 		By("a record that is not valid is a wait")
 		setRecord(map[string]string{"version": "2"})
-		Expect(k8sClient.Create(ctx, newCommand("cmd-same-3", "ws-cmd-same", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-same-3", "ws-cmd-same", deployID))).To(Succeed())
 		c = settle("cmd-same-3")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandPending))
 		Expect(c.Status.Message).To(ContainSubstring("version"))
@@ -290,7 +296,7 @@ var _ = Describe("Command Controller", func() {
 			live := getWS(name)
 			live.Spec.Repos = repos
 			in := &ws.Input{WS: live, F: &ws.WorkspaceFacts{}}
-			_, stop, err := r.nodes(ctx, newCommand("cmd-"+name, name, "deploy"), live, in)
+			_, stop, err := r.nodes(ctx, newCommand("cmd-"+name, name, deployID), live, in)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(stop).To(BeFalse())
 			var values []string
@@ -309,7 +315,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("tells which Proof no node has while a Command pod waits for it (ADR-0052)", func() {
 		readyWS("ws-cmd-unproven")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-unproven", "ws-cmd-unproven", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-unproven", "ws-cmd-unproven", deployID))).To(Succeed())
 		settle("cmd-unproven")
 		pods := commandPods()
 		Expect(pods).To(HaveLen(1))
@@ -329,7 +335,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("makes one Command pod from the converged ConfigMap, behind the Fence of its Workspace, and copies its state", func() {
 		w := readyWS("ws-cmd")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-deploy", "ws-cmd", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-deploy", "ws-cmd", deployID))).To(Succeed())
 		c := settle("cmd-deploy")
 
 		By("the Command object is tied to its Workspace object, so a release takes it")
@@ -444,7 +450,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("judges a pod that failed Failed, with its reason", func() {
 		readyWS("ws-fail")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-fail", "ws-fail", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-fail", "ws-fail", deployID))).To(Succeed())
 		c := settle("cmd-fail")
 		p := pod(c.Status.Pod.Name)
 		setStatus(p, corev1.PodFailed, false, "", func(st *corev1.PodStatus) {
@@ -458,7 +464,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("makes one pod only: a pod that is gone is Lost, and no second pod is made", func() {
 		readyWS("ws-once")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-once", "ws-once", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-once", "ws-once", deployID))).To(Succeed())
 		c := settle("cmd-once")
 		for range 5 {
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "cmd-once"}})
@@ -476,7 +482,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("makes one pod only after a failed status write loses the record of the first", func() {
 		readyWS("ws-lossy")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-lossy", "ws-lossy", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-lossy", "ws-lossy", deployID))).To(Succeed())
 		armed := false
 		wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
@@ -513,7 +519,7 @@ var _ = Describe("Command Controller", func() {
 		Expect(c.Status.Pod.UID).To(Equal(string(commandPods()[0].UID)))
 
 		By("the same, when the pod is gone before the pass")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-lossy2", "ws-lossy", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-lossy2", "ws-lossy", deployID))).To(Succeed())
 		armed = false
 		for i := 0; len(commandPods()) < 2; i++ {
 			Expect(i).To(BeNumerically("<", 20))
@@ -537,27 +543,27 @@ var _ = Describe("Command Controller", func() {
 			cmd  *jr2v1alpha1.Command
 			want string
 		}{
-			"cmd-no-ws":      {newCommand("cmd-no-ws", "ws-absent", "deploy"), `"ws-absent" is not in the namespace`},
-			"cmd-not-ready":  {newCommand("cmd-not-ready", "ws-pending", "deploy"), "is not Ready"},
-			"cmd-no-slot":    {newCommand("cmd-no-slot", "ws-ref", "nope"), `no command at the slot "nope"`},
-			"cmd-other-slot": {newCommand("cmd-other-slot", "ws-ref", "lint"), `no command at the slot "lint"`},
+			"cmd-no-ws":     {newCommand("cmd-no-ws", "ws-absent", deployID), `"ws-absent" is not in the namespace`},
+			"cmd-not-ready": {newCommand("cmd-not-ready", "ws-pending", deployID), "is not Ready"},
+			"cmd-no-id":     {newCommand("cmd-no-id", "ws-ref", "cmd-0000000000000000"), "has no command cmd-0000000000000000"},
+			"cmd-other-ws":  {newCommand("cmd-other-ws", "ws-ref", lintID), "has no command " + lintID},
 			"cmd-ws-value": {func() *jr2v1alpha1.Command {
-				c := newCommand("cmd-ws-value", "ws-ref", "deploy")
+				c := newCommand("cmd-ws-value", "ws-ref", deployID)
 				c.Spec.Value = wsValue
 				return c
 			}(), "is the value of the Workspace object"},
 			"cmd-effector-value": {func() *jr2v1alpha1.Command {
-				c := newCommand("cmd-effector-value", "ws-ref", "deploy")
+				c := newCommand("cmd-effector-value", "ws-ref", deployID)
 				_, c.Spec.Value = ws.GuestValues(wsValue)
 				return c
 			}(), "is a value of the Custodian of the Workspace object"},
 			"cmd-harness-value": {func() *jr2v1alpha1.Command {
-				c := newCommand("cmd-harness-value", "ws-ref", "deploy")
+				c := newCommand("cmd-harness-value", "ws-ref", deployID)
 				c.Spec.Value, _ = ws.GuestValues(wsValue)
 				return c
 			}(), "is a value of the Custodian of the Workspace object"},
 			"cmd-foreign-owner": {func() *jr2v1alpha1.Command {
-				c := newCommand("cmd-foreign-owner", "ws-ref", "deploy")
+				c := newCommand("cmd-foreign-owner", "ws-ref", deployID)
 				c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u", Controller: ptr.To(true)}}
 				return c
 			}(), "has the controller ConfigMap x"},
@@ -675,7 +681,7 @@ var _ = Describe("Command Controller", func() {
 			keys.mu.Lock()
 			reads := keys.calls
 			keys.mu.Unlock()
-			Expect(k8sClient.Create(ctx, newCommand(cmdName, wsName, "deploy"))).To(Succeed(), tc.name)
+			Expect(k8sClient.Create(ctx, newCommand(cmdName, wsName, deployID))).To(Succeed(), tc.name)
 			if tc.created != nil {
 				tc.created(getCmd(cmdName))
 			}
@@ -704,7 +710,7 @@ var _ = Describe("Command Controller", func() {
 		w := readyWS("ws-forged")
 		w.Status.Custodian.Keys.Effector = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))
 		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
-		Expect(k8sClient.Create(ctx, newCommand("cmd-forged", "ws-forged", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-forged", "ws-forged", deployID))).To(Succeed())
 		c := settle("cmd-forged")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
 		Expect(c.Status.Message).To(ContainSubstring("does not publish"))
@@ -713,7 +719,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("refuses a forged status pod of a Command object", func() {
 		readyWS("ws-forged-pod")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-forged-pod", "ws-forged-pod", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-forged-pod", "ws-forged-pod", deployID))).To(Succeed())
 		c := getCmd("cmd-forged-pod")
 		c.Status.Pod = &jr2v1alpha1.PodState{Name: "ws-forged-pod"} // the Sandbox's pod
 		Expect(k8sClient.Status().Update(ctx, c)).To(Succeed())
@@ -727,7 +733,7 @@ var _ = Describe("Command Controller", func() {
 		readyWS("ws-many")
 		for i := range MaxCommandPods + 1 {
 			name := fmt.Sprintf("cmd-many-%d", i)
-			Expect(k8sClient.Create(ctx, newCommand(name, "ws-many", "deploy"))).To(Succeed())
+			Expect(k8sClient.Create(ctx, newCommand(name, "ws-many", deployID))).To(Succeed())
 			settle(name)
 		}
 		Expect(commandPods()).To(HaveLen(MaxCommandPods))
@@ -744,7 +750,7 @@ var _ = Describe("Command Controller", func() {
 
 	It("lets the release of its Workspace take its Command pods", func() {
 		w := readyWS("ws-release")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-release", "ws-release", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-release", "ws-release", deployID))).To(Succeed())
 		c := settle("cmd-release")
 		Expect(pod(c.Status.Pod.Name)).NotTo(BeNil())
 		Expect(k8sClient.Delete(ctx, w)).To(Succeed())
@@ -767,15 +773,15 @@ var _ = Describe("Command Controller", func() {
 		bad := map[string]func(*jr2v1alpha1.Command){
 			"another namespace's Workspace": func(c *jr2v1alpha1.Command) { c.Spec.Workspace = "other-ns/ws" },
 			"no workspace":                  func(c *jr2v1alpha1.Command) { c.Spec.Workspace = "" },
-			"no slot":                       func(c *jr2v1alpha1.Command) { c.Spec.Slot = "" },
-			"a slot with a newline":         func(c *jr2v1alpha1.Command) { c.Spec.Slot = "a\nb" },
+			"no command":                    func(c *jr2v1alpha1.Command) { c.Spec.Command = "" },
+			"a slot in place of the id":     func(c *jr2v1alpha1.Command) { c.Spec.Command = "deploy" },
 			"a short value":                 func(c *jr2v1alpha1.Command) { c.Spec.Value = "short" },
 			"a value with a space":          func(c *jr2v1alpha1.Command) { c.Spec.Value = "value 0123456789abcdef" },
 			"a name with a dot":             func(c *jr2v1alpha1.Command) { c.Name = "a.b" },
 			"a name above 63":               func(c *jr2v1alpha1.Command) { c.Name = strings.Repeat("a", 64) },
 		}
 		for what, edit := range bad {
-			c := newCommand("cmd-bad", "ws", "deploy")
+			c := newCommand("cmd-bad", "ws", deployID)
 			edit(c)
 			Expect(k8sClient.Create(ctx, c)).NotTo(Succeed(), what)
 		}
@@ -784,7 +790,7 @@ var _ = Describe("Command Controller", func() {
 		u := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "jr2.dev/v1alpha1", "kind": "Command",
 			"metadata": map[string]any{"name": "cmd-image", "namespace": ns},
-			"spec": map[string]any{"workspace": "ws", "slot": "deploy", "value": "value-cmd-0123456789abcdef",
+			"spec": map[string]any{"workspace": "ws", "command": deployID, "value": "value-cmd-0123456789abcdef",
 				"image": "evil/image", "secrets": []any{"jr2-git-push-acme"}, "size": map[string]any{"cpu": "64"}},
 		}}
 		err := k8sClient.Create(ctx, u, client.FieldValidation("Strict"))
@@ -796,11 +802,11 @@ var _ = Describe("Command Controller", func() {
 		Expect(string(raw)).NotTo(ContainSubstring("evil"), "the API server prunes a field that the schema does not hold")
 
 		By("a change of a field that is fixed at create")
-		c := newCommand("cmd-fixed", "ws", "deploy")
+		c := newCommand("cmd-fixed", "ws", deployID)
 		Expect(k8sClient.Create(ctx, c)).To(Succeed())
 		for what, edit := range map[string]func(*jr2v1alpha1.Command){
 			"workspace": func(c *jr2v1alpha1.Command) { c.Spec.Workspace = "ws2" },
-			"slot":      func(c *jr2v1alpha1.Command) { c.Spec.Slot = "lint" },
+			"command":   func(c *jr2v1alpha1.Command) { c.Spec.Command = lintID },
 			"value":     func(c *jr2v1alpha1.Command) { c.Spec.Value = "value-cmd-ffffffffffffffff" },
 		} {
 			c := getCmd("cmd-fixed")
@@ -823,7 +829,7 @@ var _ = Describe("Command Controller", func() {
 		go func() { defer GinkgoRecover(); Expect(mgr.Start(mctx)).To(Succeed()) }()
 
 		readyWS("ws-live-cmd")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-live", "ws-live-cmd", "deploy"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-live", "ws-live-cmd", deployID))).To(Succeed())
 		Eventually(func() int { return len(commandPods()) }, 20*time.Second, 100*time.Millisecond).Should(Equal(1))
 		p := commandPods()[0]
 		setStatus(&p, corev1.PodRunning, true, "10.244.0.9", nil)

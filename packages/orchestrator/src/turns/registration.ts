@@ -36,6 +36,7 @@ import {
 import { SENDER_KEY, type EventDef, type Sender } from "./define-event.ts";
 import type { AgentAdmission, SweptReads } from "./actor.ts";
 import type { CallerRecord } from "../config/callers.ts";
+import type { PlacementRoute } from "../config/held-secrets.ts";
 import type { AnyHandler, GateSlotParts } from "../authoring/gate.ts";
 import type { EffectMarker, EffectRow } from "../effects/effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "../effects/effector-wire.ts";
@@ -48,8 +49,11 @@ import { invokingMachine, vocabularyOf } from "./vocabulary.ts";
 import { notTaken, senderText, takesNow, type NotTakenWriting } from "./party.ts";
 import { restOf } from "./rest.ts";
 import type { RunStatus } from "../runs/run-host.ts";
-import type { RunTapEvent, TurnLabels } from "./tap.ts";
+import type { ReadCause, RunTapEvent, TurnLabels } from "./tap.ts";
 import type { CommandPods } from "../effects/command-pods.ts";
+import type { FunctionDefinition } from "../effects/function-effect.ts";
+import type { FunctionService } from "../effects/function-service.ts";
+import type { FunctionAddress } from "../effects/function-wire.ts";
 
 /** xstate doesn't export its internal AnyActorSystem; this matches what actors receive. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -152,6 +156,30 @@ export type Registration = {
    * other Gate and on an Agent.
    */
   source?: SourceSeat;
+  /** The look of a Gate slot that has one (ADR-0011): what the Hook's door makes read again, and what the Gate inbox shows. */
+  look?: LookSeat;
+};
+
+/** Why a look read (ADR-0087): the Gate opened or the Orchestrator started (`start`), its `every` passed (`timer`), or a
+ * Hook's handler gave `relook()`. */
+export type LookCause = Exclude<ReadCause, "settled">;
+
+/** What a look read since its Gate opened, or since the Orchestrator started. */
+export type LookView = {
+  /** The last read that ended: when (ISO-8601), why the look read, and how it ended. `reason` says why it failed, on one
+   * line of at most 1001 characters. Absent before the end of the first read. */
+  last?: { at: string; cause: LookCause; outcome: "passed" | "failed"; reason?: string };
+  /** How many reads in a row failed, up to the last one. */
+  failed: number;
+};
+
+/** The look of an open Gate. */
+export type LookSeat = {
+  view(): LookView;
+  /** The id of the Effect that reads now. Undefined between two reads, and for a promise. */
+  effect(): string | undefined;
+  /** Read again now, or one time more after the read that runs. It gives the reason when the look reads no more. */
+  relook(): string | undefined;
 };
 
 /** One Hook delivery as a Source's handler hears it (ADR-0017): the Hook, its kind and event key,
@@ -671,6 +699,21 @@ export type RunBinding = {
   /** The Command pods (ADR-0068): a credentialed command writes a Command object for each start,
    * and deletes it when it has read the outcome. Absent, a credentialed command faults. */
   commandPods?: CommandPods;
+  /** The functions of the Instance (ADR-0090): the pods, the bounds and the trees that a Script and a Query run with.
+   * Absent, a Script and a Query fault. */
+  functions?: FunctionService;
+  /** The address of a Script or of a Query in the Machine of the run, by its definition, or undefined: a function that was
+   * made at run time has none, and no pod could find it (ADR-0090). */
+  functionAddress?: (definition: FunctionDefinition) => FunctionAddress | undefined;
+  /** Say why a Script or a Query waits ({@link FunctionPodWait}), or with undefined that it waits no more (ADR-0090): `RunStatus.waiting`
+   * shows it. Not persisted: after a restart the function says it again. */
+  functionWaits?: (effectId: string, wait: FunctionPodWait | undefined) => void;
+  /** The same for each other Effect that waits before it runs: for room in the Harness or in the Effector, or for its
+   * Command pod (ADR-0068). */
+  effectWaits?: (effectId: string, wait: EffectWait | undefined) => void;
+  /** The placement route from the run's root to a Machine of the run (`actorRoute`): with an Effect's slot there, it
+   * names the facts of a Command pod (ADR-0068). It throws for a Machine that no walk can see. */
+  placementRoute?: (machine: AnyActorRef | undefined) => PlacementRoute;
   /**
    * Record an Agent invocation's durable admission in the host ledger (ADR-0016): persisted
    * beside the snapshot in the same RunBlob save, keyed by iid (globally unique, so the map is
@@ -911,6 +954,12 @@ export type RunBinding = {
   /** Every row of the run's Effect ledger, by Effect id — what a push reads its pairs from (each
    * push of its Workspace and Repo Slot that published, ADR-0067). */
   effectRows?: () => Readonly<Record<string, EffectRow>>;
+  /** Drop the row of an ended read of a look (ADR-0067): a look reads for the life of its Gate, and no restore reads its
+   * rows. The next save carries it. */
+  forgetEffect?: (effectId: string) => void;
+  /** This Effect is a read of the look of the Gate at the place `look`: each row of it says so (`EffectRow.look`). The look
+   * calls it before the read starts, because the Effect itself does not know who reads with it. */
+  readsForLook?: (effectId: string, look: string) => void;
   /**
    * The Effect ledger's WRITE half (ADR-0067), in the same RunBlob as the snapshot. `"now"` (the
    * default) saves AT THE WRITE — so an intent row is on disk, with the snapshot that holds its
@@ -918,8 +967,11 @@ export type RunBinding = {
    * abort, D1): it is kept in memory for the save that carries that transition — a save now would
    * read the Machine before its route — and saved after the transition if nothing else saves it.
    * Optional: a bare binding keeps no ledger, and nothing it runs is durable.
+   *
+   * It gives true when a save with the row is on the disk. Then, and never before, the Effector can drop the outcome
+   * (ADR-0068). False, or no promise: nobody knows that.
    */
-  recordEffect?: (effectId: string, row: EffectRow, save?: "now" | "with-transition") => void;
+  recordEffect?: (effectId: string, row: EffectRow, save?: "now" | "with-transition") => Promise<boolean> | void;
   /**
    * iid → the abort still in flight for it (ADR-0024). The Agent's Actor fills this on the way out and
    * waits on it before admitting, so an abort can never overtake the next turn on the same
@@ -982,6 +1034,13 @@ export type PlacingWait = { on: "node" | "quota"; message: string };
  * so it rides where a {@link PlacingWait}'s does.
  */
 export type ReplacementWait = { on: "replacement"; message: string };
+
+/** An Effect that waits, and why (ADR-0064, ADR-0090). `child`: the actor path of the Machine that invokes it. `message`: the
+ * words of the scheduler, the API server, the operator, the Effector or the bound. `since`: when it began. */
+export type EffectWait = { child: string; slot: string; message: string; since: string };
+
+/** A Script or a Query that waits. `kind` is the label of `jr2_functions_waiting` (ADR-0087). */
+export type FunctionPodWait = EffectWait & { kind: "script" | "query" };
 
 /**
  * ADR-0064's two feed lines per wait for capacity: a Workspace's Sandbox has no node — `placing`,

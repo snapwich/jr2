@@ -7,8 +7,11 @@
   "state": "settled",
   "output": {
     "outcome": "exited",
+    "ok": true,
     "code": 0,
-    "tail": "Apply complete! [secret:aws]\n",
+    "cut": false,
+    "stdout": "Apply complete! [secret:aws]\n",
+    "stderr": "",
     "dirty": true
   }
 }

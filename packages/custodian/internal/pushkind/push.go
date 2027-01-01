@@ -1145,7 +1145,7 @@ func (c *call) startAgent(ctx context.Context, home string) error {
 
 // stopAgent ends the gpg-agent this call started — SIGTERM to its process group, which removes its
 // sockets, then SIGKILL if it is still running after a while — and waits until it has exited
-// (ADR-0068): only then may a credentialed command's child run beside this Effector again. The
+// (ADR-0068): only then may a command's child run beside this Effector again. The
 // Effect's settle reaps it.
 func (c *call) stopAgent() {
 	if c.agentGroup == 0 {

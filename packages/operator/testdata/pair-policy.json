@@ -1,5 +1,5 @@
 {
-  "about": "The label keys of a pair and the form of its NetworkPolicies (ADR-0084, ADR-0089): what a controller of another owner can build on, and what the Trial of the Fence uses, so that the Trial and a live pair cannot drift apart. The operator owns the form: a test of packages/operator writes this file from the policies that it makes for a Workspace with an empty Egress list, no Held secret and no Repo, whose pair has the id `pair` (go test ./internal/workspace -run PairPolicy -args -update). A Workspace with more of these adds TCP ports to each rule that has port 443, and changes nothing else. `labels.trial` marks each object of the Trial, which the operator then does not read as a pair's; no object of a live pair has it. A test of packages/cli reads this file.",
+  "about": "The label keys of a pair and the form of its NetworkPolicies (ADR-0084, ADR-0089): what a controller of another owner can build on, and what the Trial of the Fence uses, so that the Trial and a live pair cannot drift apart. The operator owns the form: a test of packages/operator writes this file from the policies that it makes for a Workspace with an empty Egress list, no Held secret and no Repo, whose pair has the id `pair` (go test ./internal/workspace -run PairPolicy -args -update). A Workspace with more of these adds TCP ports to each rule that has port 443, and changes nothing else. `labels.trial` marks each object of the Trial, which the operator then does not read as a pair's; no object of a live pair has it. `roles.script` and `roles.query` are the pods of a function, which are of no pair: the one policy of the namespace that closes them selects these two (ADR-0084). A test of packages/cli reads this file.",
   "labels": {
     "pair": "jr2.dev/pair",
     "role": "jr2.dev/role",
@@ -8,7 +8,9 @@
   "roles": {
     "sandbox": "sandbox",
     "command": "command",
-    "custodian": "custodian"
+    "custodian": "custodian",
+    "script": "script",
+    "query": "query"
   },
   "pair": "abcdefghijkl",
   "orchestrator": {

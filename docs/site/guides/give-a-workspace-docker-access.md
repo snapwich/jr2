@@ -209,8 +209,9 @@ cluster that keeps pod-level resources. On a cluster that does not keep them, `j
 
 ## Limits
 
-- A `command` that names an Effect secret runs in a [Command pod](../reference/glossary.md#command-pod), not in the
-  Sandbox. A Command pod has no Docker access. Thus `docker` in such a command does not find a daemon.
+- A `command` with an Effect secret, a `pin` or `files` runs in a [Command pod](../reference/glossary.md#command-pod),
+  not in the Sandbox. The programs of a [Script](../reference/glossary.md#script) with a `pin` do too. A Command pod has
+  no Docker access. Thus `docker` there does not find a daemon.
 - The admin of a cluster can accept a lower [Level](../reference/glossary.md#level) of `node-reach`. There, a container
   that Docker starts with `--privileged` or with no seccomp profile can connect to a vsock listener of the node. The
   Fence does not see vsock. See

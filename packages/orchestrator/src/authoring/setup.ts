@@ -48,6 +48,7 @@ import { eventMap, type EventDef, type EventFrom, type Sender } from "../turns/d
 import type { AgentRunInput, AgentTurnInput, FaultTelemetry, AnyFramePath } from "../turns/actor.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isEffect } from "../effects/effect.ts";
+import type { QueryParts } from "../effects/query-effect.ts";
 import type { FramePath, WorktreePath, WorktreeReady } from "../effects/worktree.ts";
 import { effectChecks, refuseUnroutedOutcome } from "./effect-checks.ts";
 import { isGateInvoke, markAuthoredGateInput } from "../turns/gate-brand.ts";
@@ -154,9 +155,12 @@ type PathIn<W, S> = S extends string ? (`/work/${S}/x` extends NonNullable<W> ? 
  * @internal */
 type BindArm<I, S> = I extends object
   ? "worktree" extends keyof I
-    ? [S] extends [never]
-      ? Omit<I, "worktree"> & { worktree?: never }
-      : Omit<I, "worktree"> & { worktree: PathIn<I["worktree"], S> }
+    ? // A command with `worktree: false` names none, under each body.
+      [NonNullable<I["worktree"]>] extends [never]
+      ? I
+      : [S] extends [never]
+        ? Omit<I, "worktree"> & { worktree?: never }
+        : Omit<I, "worktree"> & { worktree: PathIn<I["worktree"], S> }
     : "cwd" extends keyof I
       ? [NonNullable<I["cwd"]>] extends [AnyFramePath]
         ? [S] extends [never]
@@ -169,8 +173,14 @@ type BindArm<I, S> = I extends object
           : Omit<I, "path"> & { path: PathIn<I["path"], S> }
         : I
   : I;
-/** Does this input name a Worktree? @internal */
-type NamesWorktree<I> = I extends object ? ("worktree" extends keyof I ? true : never) : never;
+/** Does this input name a Worktree? The one of a command with `worktree: false` does not. @internal */
+type NamesWorktree<I> = I extends object
+  ? "worktree" extends keyof I
+    ? [NonNullable<I["worktree"]>] extends [never]
+      ? never
+      : true
+    : never
+  : never;
 /** @internal */
 type BindInput<I, S> = [NamesWorktree<I>] extends [never]
   ? BindArm<I, S>
@@ -190,7 +200,8 @@ type BindLogic<L extends UnknownActorLogic, S> = L extends AnyStateMachine
   ? L
   : ([S] extends [never] ? false : [S] extends [NoHandles] ? true : false) extends true
     ? L
-    : L extends { readonly definition: { readonly workspace: "none" } }
+    : // A Query works in no Workspace, so each key of its input is the author's own, a `path` too.
+      L extends { readonly definition: { readonly workspace: "none" } } | { readonly effect: QueryParts }
       ? L
       : L extends ActorLogic<infer Snap, infer Ev, infer I, infer Sys, infer Em>
         ? BindSnapshot<Snap, S> extends infer B extends Snapshot<unknown>
@@ -368,8 +379,8 @@ export function jr2Setup<
      * listed, if it is not a jr2 or xstate event (an event with a `.` in its name). */
     events?: TDefs;
     /** The actors the states invoke by name, as in `setup()`: Agent slots (`agent(…)`), Effects
-     * (`command(…)`, `http(…)`, `push(…)`), Gate slots (`gate({ … })`), child Machines, `workspace(…)`
-     * and plain xstate logic.
+     * (`command(…)`, `http(…)`, `push(…)`, `script(…)`, `query(…)`), Gate slots (`gate({ … })`), child
+     * Machines, `workspace(…)` and plain xstate logic.
      * The key is the slot's name. An actor named `gate` replaces jr2's Gate. */
     actors?: TActors;
     /** Named actions, as in `setup()`. Their `event` has the type of this Machine's events. */

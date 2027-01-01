@@ -54,6 +54,8 @@ const NOT_WORKFLOWS: Record<string, string> = {
     "a package that exports a Machine; label.ts is the Workflow that registers it",
   "guides/write-a-tool-as-an-mcp-server/images/default/semver-mcp.ts":
     "an MCP server that runs in the Sandbox Image, not a Machine",
+  "guides/run-a-script/lib/scripts.ts": "Scripts of lib/, which a workflow file imports",
+  "guides/read-with-a-query/lib/tracker.ts": "Queries of lib/, which a workflow file imports",
   "guides/write-a-hook-kind/hooks/stripe.ts": "a Hook kind, which jr2.config.ts imports",
   "shared/alerts/hooks/sentry.ts": "a Hook kind, which jr2.config.ts imports",
 };
@@ -65,12 +67,32 @@ const ALSO: Record<
   { why: string; secrets?: string[]; workflows?: string[]; packages?: Record<string, string> }
 > = {
   "concepts/effects": {
-    why: "concepts/effects.md: the jira Effect secret must be in the secrets list",
-    secrets: ["jira"],
+    why: "concepts/effects.md: the Effect secrets jira and tracker-token must be in the secrets list",
+    secrets: ["jira", "tracker-token"],
   },
   "concepts/workspaces": {
     why: "concepts/workspaces.md: the Effect upload names the Effect secret files",
     secrets: ["files"],
+  },
+  "guides/run-a-command-or-call-a-url": {
+    why: "guides/run-a-command-or-call-a-url.md: release.ts and find-a-duplicate.ts name these Effect secrets",
+    secrets: ["npm-token", "github-token", "files-token", "tracker-token"],
+  },
+  "guides/run-a-script": {
+    why: "guides/run-a-script.md: publish.ts names these Effect secrets",
+    secrets: ["npm-token", "github-token"],
+  },
+  "guides/read-with-a-query": {
+    why: "guides/read-with-a-query.md: stale-issues.ts names these Effect secrets",
+    secrets: ["tracker-token", "chat-token"],
+  },
+  "guides/run-one-worker-per-item": {
+    why: "guides/run-one-worker-per-item.md: reminders.ts names this Effect secret",
+    secrets: ["tracker-token"],
+  },
+  "guides/let-an-agent-write-a-chart/functions": {
+    why: "guides/let-an-agent-write-a-chart.md: repo-chart.ts names this Effect secret",
+    secrets: ["tracker-token"],
   },
   "guides/start-a-run-from-a-run": {
     why: "guides/start-a-run-from-a-run.md: the Instance must also have workflows/triage.ts",

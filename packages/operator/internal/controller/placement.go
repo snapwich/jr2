@@ -81,13 +81,34 @@ func sandboxNodes(ctx context.Context, reader client.Reader, f *ws.WorkspaceFact
 	if err != nil {
 		return nil, "", err
 	}
-	on, why, err := ws.SelectNodes(rec, f, repos, class, func(sel labels.Selector) ([]corev1.Node, error) {
+	on, why, err := ws.SelectNodes(rec, f, repos, class, nodeLister(ctx, reader))
+	return usableNodes(ctx, reader, on, why, err)
+}
+
+// scriptNodes is sandboxNodes for a script pod with this placement (ADR-0052). docker: it is made for a Workspace with
+// Docker access.
+func scriptNodes(ctx context.Context, reader client.Reader, docker bool, place *ws.Placement) (*ws.SandboxNodes, string, error) {
+	rec, err := clusterRecord(ctx, reader)
+	if err != nil {
+		return nil, "", err
+	}
+	on, why, err := ws.SelectScriptNodes(rec, docker, place, nodeLister(ctx, reader))
+	return usableNodes(ctx, reader, on, why, err)
+}
+
+// nodeLister lists the nodes past the cache.
+func nodeLister(ctx context.Context, reader client.Reader) ws.NodeLister {
+	return func(sel labels.Selector) ([]corev1.Node, error) {
 		var nodes corev1.NodeList
 		if err := reader.List(ctx, &nodes, client.MatchingLabelsSelector{Selector: sel}); err != nil {
 			return nil, fmt.Errorf("reading the Proofs of the nodes (the operator needs `list` of nodes): %w", err)
 		}
 		return nodes.Items, nil
-	})
+	}
+}
+
+// usableNodes gives the answer of a selection of nodes, when the cluster has the RuntimeClass that it names.
+func usableNodes(ctx context.Context, reader client.Reader, on *ws.SandboxNodes, why string, err error) (*ws.SandboxNodes, string, error) {
 	if err != nil || why != "" {
 		return nil, why, err
 	}

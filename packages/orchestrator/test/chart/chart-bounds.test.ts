@@ -12,8 +12,10 @@ import { admitChart, ChartRefusal, MAX_REPORT_LINE, MAX_REPORT_LINES } from "../
 import {
   ChartSizeFault,
   jsonOver,
+  MAX_CONTEXT_DEPTH,
   MAX_CONTEXT_SIZE,
   MAX_PATH_INDEX,
+  nestsDeeper,
   resolveReferences,
 } from "../../src/chart/references.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
@@ -100,7 +102,9 @@ test("rule 6: copies of one always edge are one step of the cycle check: one lin
   // Edge by edge, 8 000 copies took 890 MiB and 5.9 s; 10 000 ended the process.
   const t0 = performance.now();
   const before = process.memoryUsage().rss;
-  const { report } = door(`initial = "a"\n[states.a]\nalways = [${Array(2000).fill(`"a"`).join(",")}]\n`);
+  const { report } = door(
+    `initial = "a"\n[states.b]\ntype = "final"\n[states.a]\nafter = { 5 = "b" }\nalways = [${Array(1999).fill(`"a"`).join(",")}]\n`,
+  );
   assert.deepEqual(report, [
     "states.a.always.0: an `always` cycle (a -> a) has an unguarded edge; it would never end: guard every edge of it",
   ]);
@@ -138,6 +142,27 @@ test("jsonOver counts a list with holes by its length, and never visits the hole
   const t0 = performance.now();
   assert.equal(jsonOver({ a: holes }, MAX_CONTEXT_SIZE), true);
   assert.ok(performance.now() - t0 < 50, `${Math.round(performance.now() - t0)} ms`);
+});
+
+test("nestsDeeper measures at the bound, visits a shared object one time, and ends on a cycle", () => {
+  const nested = (n: number): unknown => Array.from({ length: n }).reduce((v) => [v], "x");
+  for (const known of [undefined, new WeakMap<object, number>()]) {
+    assert.equal(nestsDeeper(nested(MAX_CONTEXT_DEPTH), MAX_CONTEXT_DEPTH, known), false);
+    assert.equal(nestsDeeper(nested(MAX_CONTEXT_DEPTH + 1), MAX_CONTEXT_DEPTH, known), true);
+    assert.equal(nestsDeeper(nested(50_000), MAX_CONTEXT_DEPTH, known), true);
+  }
+  // A part that is measured keeps its depth below a new parent.
+  const known = new WeakMap<object, number>();
+  const part = nested(3);
+  assert.equal(nestsDeeper(part, 4, known), false);
+  assert.equal(nestsDeeper([part], 4, known), false);
+  assert.equal(nestsDeeper([[part]], 4, known), true);
+  let shared: unknown = "x";
+  for (let i = 0; i < 100; i++) shared = [shared, shared];
+  assert.equal(nestsDeeper(shared, MAX_CONTEXT_DEPTH), false);
+  const cycle: unknown[] = [];
+  cycle.push(cycle);
+  assert.equal(nestsDeeper(cycle, MAX_CONTEXT_DEPTH), true);
 });
 
 // --- The refusal report ---------------------------------------------------------------------------

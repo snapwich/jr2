@@ -58,9 +58,11 @@ what Docker access is on such a kernel.
   with time. With the parameter, chrony does not start, and the guest's clock source is kvm-clock with QEMU and the TSC
   with Cloud Hypervisor; nothing in the guest corrects it against a time server. Its RuntimeClass `kata-jr2` has one
   `overhead.podFixed`, the larger of the measured values of the two VMMs, and the scheduling `nodeSelector` above. Only
-  Sandboxes, Command pods and the pods of a Trial that stand for a Sandbox run on this RuntimeClass. A Custodian, the
-  Instance Custodian and the kit's own pods run no Workspace code
-  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and they are regular containers.
+  Sandboxes, Command pods, script pods and the pods of a Trial that stand for a Sandbox run on this RuntimeClass. A
+  script pod runs no Workspace code, but the author's code in it reads the output of Workspace code
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). A Custodian, the Instance
+  Custodian ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), a query pod and the kit's other pods run
+  no Workspace code, and they are regular containers.
 - **A short pod of jr2's has a bound, and a start that fails one time is not a verdict.** These rules hold for the pods
   of a Trial on jr2's Kata. The pods of a Trial for a Proof, of `jr2 up` as of `jr2 cluster init` and
   `jr2 cluster prove`, run in `jr2-system`, or in a namespace that the command made for that Trial and deletes after it

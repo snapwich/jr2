@@ -1,0 +1,10 @@
+{
+  "kind": "mcp",
+  "mcp": {
+    "server": "notes",
+    "read": {
+      "uri": "file:///a.md"
+    }
+  },
+  "maxBody": 16777217
+}

@@ -1,31 +1,32 @@
 // The kinds of the Effector of a Sandbox's Custodian (ADR-0067, ADR-0068): an `http` whose body is
-// a Worktree file, a `push`, and a `command` that names a secret. Each is an actor slot. The Effector
-// is a container of the Custodian of the Workspace whose body invokes it, outside the Sandbox: it
-// holds the Effect secrets and the push credentials, and it reads the Sandbox only as data, through
-// the guest agent. The Orchestrator reaches it at the Custodian's address, port 8444, on the mutual
-// TLS of the placement, with the Effector's key that the status of the Workspace object gives
-// (ADR-0058). A credentialed command runs in a Command pod, which the Effector drives.
+// a Worktree file, a `push`, and a `command` with a secret, a `pin` or `files`. Each is an actor slot.
+// The Effector is a container of the Custodian of the Workspace whose body invokes it, outside the
+// Sandbox: it holds the Effect secrets and the push credentials, and it reads the Sandbox only as data,
+// through the guest agent. The Orchestrator reaches it at the Custodian's address, port 8444, on the
+// mutual TLS of the placement, with the Effector's key that the status of the Workspace object gives
+// (ADR-0058). Such a command runs in a Command pod, which the Effector drives.
 //
 //   publish: push({ sign: true }),
 //   report:  http({ method: "PUT", url: "https://files.example.com/r", auth: bearer(secret("files")),
 //                   input: z.object({ path: z.string() }), body: file(({ path }) => path) }),
-//   deploy:  command(["terraform", "apply", "-auto-approve"], { env: { AWS_PROFILE_FILE: secret("aws").path } }),
+//   deploy:  command(["terraform", "apply", "-auto-approve"], { secrets: { AWS_PROFILE_FILE: secret("aws").path } }),
 //
 // What this module adds to the Effector's wire (http-effect.ts has the http kind's):
 //
-//   - THE PIN. A push and a credentialed command run against one commit: the Agent's branch tip
-//     when the Effect starts — which the Effector reads as data and its answer names — or the
+//   - THE PIN. A push, and a command that runs on a commit, run against one commit: the Agent's branch
+//     tip when the Effect starts — which the Effector reads as data and its answer names — or the
 //     commit `pin` names (an approved one, from the Effect's input). It is written to the intent
 //     row, so a restore repeats a push of only that commit.
 //   - THE RESTORE RULE PER KIND. After an Orchestrator restart, or a start whose answer never came,
-//     the Effect asks its Effector for its id: found, it is followed. Not found: a push and a
-//     credentialed command are sent again with only the pinned commit the intent row holds — a run
-//     is a function of (commit, argv, secrets), never of the Agent's tip now — and with none
-//     recorded settle `unknown`; a file-body http is sent again only when marked `idempotent`.
-//   - THE COMMAND OBJECT. Each start of a credentialed command writes one Command object (its
-//     Workspace object, its slot, a new random value), and the start tells the Effector the same
-//     value (`command.value`), by which it knows the Command pod's guest agent. A start sent again
-//     after a restore writes a new object, in a new Command pod. The object's status is data for
+//     the Effect asks its Effector for its id: found, it is followed. Not found: a push is sent again
+//     with only the pinned commit the intent row holds — its run is a function of the commit and its
+//     credential, never of the Agent's tip now — and with none recorded settles `unknown`. A command
+//     and a file-body http start at most one time: they settle `unknown`, unless their author marked
+//     them `idempotent`. A command takes that mark only when its bytes are fixed (command-parts.ts).
+//   - THE COMMAND OBJECT. Each start of a command writes one Command object (its
+//     Workspace object, the command's id, a new random value), and the start tells the Effector the same
+//     value (`command.value`), by which it knows the Command pod's guest agent. A second start of an
+//     `idempotent` command writes a new object, in a new Command pod. The object's status is data for
 //     the Settlement: a pod that could not start (Refused, an image that does not pull, no node in
 //     the command's timeout) stops the Effect and settles `exited` 127, "could not start"; a pod
 //     that ended or went while its command ran gives the Effector a grace to say the outcome, and
@@ -41,8 +42,10 @@
 //     answer rides the output as `sync`, a
 //     field beside the push's outcome. When the newest push's sync did not finish, it is run again
 //     before the next push. The push never trusts it.
+//   - THE STREAM. What a command writes goes to the run's feed while it runs, as that of a command in the
+//     Sandbox does: the Effector scrubs it and holds a bounded part of it, and effector-stream.ts reads it.
 //   - D1. When its state exits, the Orchestrator stops polling and records the abort, "outcome
-//     unknown". A credentialed command is stopped: one DELETE on its own path, and the Effector has
+//     unknown". A command is stopped: one DELETE on its own path, and the Effector has
 //     the Command pod's guest agent end its process group (SIGTERM, then SIGKILL past a grace); a
 //     stop that reaches it before the command's start is kept there, and that start runs nothing.
 //     A push and a file-body http are one request each and have no stop: the Effector runs them to
@@ -61,7 +64,11 @@ import {
   publishedInRun,
   pushPairsOf,
   worktreePathFault,
-  type Arg,
+  echoed,
+  argvText,
+  runsOnCommit,
+  type AnyCommandOutput,
+  type CommandOutput,
   type CommandParts,
   type Duration,
   type EffectLogic,
@@ -70,22 +77,28 @@ import {
   type EffectSnapshot,
   type HttpParts,
   type PushParts,
+  type SchemaValue,
   type Unknown,
   type LaterOutcome,
+  programsGone,
 } from "./effect.ts";
+import { followStream, type StreamFollower } from "./effector-stream.ts";
 import {
   EffectorForged,
   EffectorMalformed,
+  EffectorFull,
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
   effectorClientOf,
-  type CommandStartRequest,
-  type CommandWireOutput,
+  type CommandPodOutput,
   type EffectorPort,
+  type EffectorTarget,
   type EffectState,
   type HttpOutput,
+  type HttpMethod,
   type HttpStartRequest,
+  type HttpWireOutput,
   type Pair,
   type PushStartRequest,
   type PushWireOutput,
@@ -93,20 +106,22 @@ import {
   type StartRequest,
   type EffectorPortFactory,
 } from "./effector-wire.ts";
-import { commandStarted, commandVerdict, type CommandView } from "./command-pods.ts";
+import { argvFault, argvOf, commandFilesOf, commandStartOf, notStarted, podOutputOf } from "./command-parts.ts";
+import { commandStarted, commandVerdict, followCommandWait, type CommandView } from "./command-pods.ts";
 import {
+  httpAnswerOf,
   httpParts,
   openHttpOf,
-  OPEN_SECRET,
-  openSecretsIn,
-  secret,
   startRequestOf,
+  type AnyHttpDefinition,
   type FromInput,
   type HttpDefinition,
   type HttpOpenParts,
 } from "./http-parts.ts";
 import { open } from "../turns/open.ts";
+import { effectWaits, machineOf } from "./effect-waits.ts";
 import type { OpenOf } from "./open-effect.ts";
+import { dropWhenSaved } from "./outcome-drop.ts";
 import { boundRun, type AnyActorSystem } from "../turns/registration.ts";
 import type { AnyWorktreePath } from "./worktree.ts";
 import { harnessSyncPort, type SyncPortFactory } from "./sync-client.ts";
@@ -116,8 +131,6 @@ import type { SyncAnswer } from "@jr2/agent-protocol/wire";
 const WORK_ROOT = "/work";
 
 const DEFAULT_PUSH_TIMEOUT_MS = 5 * 60_000;
-const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
-const DEFAULT_TAIL = 4096;
 const RETRY_MAX_MS = 10_000;
 /** How long an Effect waits for a host that has not read the status of its Workspace object yet. */
 const UNKNOWN_TARGET_MS = 60_000;
@@ -128,12 +141,6 @@ const UNKNOWN_TARGET_STEP_MS = 500;
 export function sandboxEffectorPort(target: Parameters<EffectorPortFactory>[0]): ReturnType<EffectorPortFactory> {
   return effectorClientOf(target);
 }
-
-// --- Naming a secret's file -----------------------------------------------------------------------
-
-/** `secret("x").path` in a command's env: the path of the secret's file in the Command pod's own
- * mount, never its value (ADR-0067, ADR-0068). */
-export type SecretPath = { readonly secret: string; readonly path: true };
 
 // --- Where a Repo Slot's repositories are in the pod ----------------------------------------------
 
@@ -163,13 +170,13 @@ function slotOf(kind: string, slot: string, named: string | undefined, ambient: 
 }
 
 /**
- * The cut behind an Effect's `worktree`, or why there is none. A push, a credentialed command and a
- * file body act with a credential, so a path alone does not name their target: the path must be a
+ * The cut behind an Effect's `worktree`, or why there is none. A push, a command in a Command pod and a
+ * file body act outside the Sandbox, so a path alone does not name their target: the path must be a
  * Worktree a cut made in this Sandbox, and the branch is the cut's row. The row keeps the branch
  * that the Orchestrator sent to the cut, never the cut's answer, which a process of the Agents'
  * domain can write (ADR-0067). Nothing reads HEAD, and `git switch` in the Worktree moves nothing.
  */
-function cutTargetOf(
+export function cutTargetOf(
   worktree: unknown,
   ctx: Pick<KindContext, "ambient" | "binding">,
   opts: { repo?: string },
@@ -177,9 +184,9 @@ function cutTargetOf(
   const bad = worktreePathFault(worktree, ctx.ambient);
   if (bad !== undefined) return { fault: bad };
   const row = cutRowOf(ctx.binding?.effectRows?.() ?? {}, ctx.ambient.sandbox, worktree);
-  if (row === undefined) return { fault: `no cut made ${String(worktree)} in this Sandbox: cut it with worktree()` };
+  if (row === undefined) return { fault: `no cut made ${echoed(worktree)} in this Sandbox: cut it with worktree()` };
   if (opts.repo !== undefined && row.repo !== opts.repo) {
-    return { fault: `${String(worktree)} is a Worktree of Repo Slot "${row.repo}", not of "${opts.repo}"` };
+    return { fault: `${echoed(worktree)} is a Worktree of Repo Slot "${row.repo}", not of "${opts.repo}"` };
   }
   return { target: row };
 }
@@ -329,10 +336,11 @@ export type SyncState = SyncAnswer["sync"];
  *   fail,
  *   isReady,
  *   jr2Setup,
+ *   passed,
  *   push,
- *   type PushOutput,
  *   workspace,
  *   worktree,
+ *   type PushOutput,
  *   type Workspaced,
  * } from "@jr2/orchestrator";
  *
@@ -366,7 +374,7 @@ export type SyncState = SyncAnswer["sync"];
  *         src: "publish",
  *         input: ({ context }) => ({ worktree: releaseTree(context), sha: context.sha }),
  *         onDone: [
- *           { guard: ({ event }) => event.output.outcome === "pushed", target: "published" },
+ *           { guard: ({ event }) => passed(event.output), target: "published" },
  *           { guard: ({ event }) => notPushed(event.output), target: "notPushed" },
  *           { target: "unknown" },
  *         ],
@@ -448,7 +456,7 @@ export function pushStartOf(
 export function fileStartOf(
   parts: HttpParts,
   worktree: string,
-  run: { path: string; segments?: readonly string[] },
+  run: { path: string; segments?: readonly string[]; sha256?: string },
 ): HttpStartRequest {
   if (typeof run?.path !== "string") throw new Error("http: `file()` gave no path");
   if (run.segments !== undefined && !run.segments.every((s) => typeof s === "string")) {
@@ -456,59 +464,9 @@ export function fileStartOf(
   }
   const http = startRequestOf(parts, run.segments ? { path: run.segments } : {});
   const contentType = parts.file?.contentType;
-  return { ...http, body: { file: { worktree, path: run.path, ...(contentType ? { contentType } : {}) } } };
-}
-
-/** The `env` of a `command`: for each variable, `secret("name")` for the value of an Effect
- * secret, or `secret("name").path` for the path of a file that holds it. */
-export type CommandEnv = Readonly<Record<string, { readonly secret: string; readonly path: unknown }>>;
-
-export function commandEnvParts(env: CommandEnv): Pick<CommandParts, "env" | "secrets" | "openSecret"> {
-  const out: Record<string, { secret: string; path?: true }> = {};
-  for (const [name, ref] of Object.entries(env)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === "PATH" || name === "HOME" || name === "TMPDIR") {
-      throw new Error(
-        `command(argv, { env }): "${name}" is not a variable the author sets — PATH, HOME and TMPDIR are the ` +
-          "Effector's (ADR-0067)",
-      );
-    }
-    // `secret(open)` and its `.path` stand under OPEN_SECRET until the composer names it (ADR-0054).
-    const s = ref.secret === OPEN_SECRET ? ref : secret(ref.secret);
-    out[name] = (ref as { path?: unknown }).path === true ? { secret: s.secret, path: true } : { secret: s.secret };
-  }
-  const opened = openSecretsIn(Object.values(env));
-  const secrets = [...new Set(Object.values(out).map((r) => r.secret))].filter((n) => n !== OPEN_SECRET).sort();
-  return { env: out, secrets, ...(opened ? { openSecret: true as const } : {}) };
-}
-
-/** The credentialed command's start for one run. */
-export function commandStartOf(
-  parts: CommandParts,
-  argv: string[],
-  ref: RepoRef & { url: string },
-  branch: string,
-  pin?: string,
-  value?: string,
-): CommandStartRequest {
-  return {
-    kind: "command",
-    command: {
-      repo: { gitDir: ref.gitDir, worktree: ref.worktree },
-      url: ref.url,
-      branch,
-      ...(pin ? { pin } : {}),
-      argv,
-      env: Object.fromEntries(
-        Object.entries(parts.env ?? {}).map(([k, v]) => [
-          k,
-          v.path ? { secret: v.secret, path: true } : { secret: v.secret },
-        ]),
-      ),
-      tail: parts.tail,
-      ...(value ? { value } : {}),
-    },
-    timeoutMs: parts.timeoutMs,
-  };
+  // Null is "the definition names none", and only that (ADR-0068).
+  const file = { worktree, path: run.path, ...(contentType ? { contentType } : {}), sha256: run.sha256 ?? null };
+  return { ...http, body: { file } };
 }
 
 // --- The actor logic -------------------------------------------------------------------------------
@@ -547,8 +505,12 @@ type KindSpec = {
   ) => StartRequest;
   /** Run before a start is sent (a push: the last sync again, and the ledger's pair). */
   before?: (ctx: KindContext) => Promise<StartExtra>;
-  /** Run on the Effector's settled output before it is ledgered (a push: the sync). */
+  /** Run on the Effector's settled output before it is ledgered (a push: the sync; an http: its
+   * `output` schema). */
   finish?: (output: unknown, ctx: KindContext) => Promise<unknown>;
+  /** What the wire's output is for the author, before it is ledgered (a command: `exited` 127 for one
+   * that could not start, and the `output` schema). */
+  read?: (output: unknown) => unknown;
   /** What a settled output becomes for the Machine. */
   deliver?: (output: unknown) => unknown;
   /** Why this start cannot be sent, as the kind's own output: a word an Agent or a Chart can say.
@@ -562,7 +524,7 @@ type KindSpec = {
  * published its branch of this Repo yet, so the remote must not hold the branch (ADR-0075). */
 type StartExtra = { pairs?: readonly Pair[]; fresh?: true };
 
-/** An Effect's run: its abort, and — for a credentialed command, once its Effector is known — the
+/** An Effect's run: its abort, and — for a command, once its Effector is known — the
  * port its stop goes through (ADR-0067). */
 type Running = { controller: AbortController; port?: EffectorPort };
 const running = new WeakMap<AnyActorRef, Running>();
@@ -616,6 +578,45 @@ function sandboxLogic<I, O>(
 
 const slotName = (self: AnyActorRef): string => (typeof self.src === "string" ? self.src : self.id);
 
+/** The Effector of the Workspace with this Sandbox. It rejects when there is none, which is a defect of the Instance or of
+ * the config, and gives undefined when `signal` aborts first. `what`: the Effect, for the message. */
+export async function effectorTargetOf(
+  binding: ReturnType<typeof boundRun>,
+  sandbox: string,
+  what: string,
+  signal: AbortSignal,
+): Promise<EffectorTarget | undefined> {
+  let target = binding?.effector?.({ sandbox: sandbox });
+  // A host that has not read the status yet (a restart, a slow first list) knows no address and no
+  // key, and none is missing: ask again, under a bound (ADR-0021: unknown is never loss).
+  for (const until = Date.now() + UNKNOWN_TARGET_MS; target?.unknown !== undefined && Date.now() < until; ) {
+    await sleep(UNKNOWN_TARGET_STEP_MS, signal);
+    if (signal.aborted) return undefined;
+    target = binding?.effector?.({ sandbox: sandbox });
+  }
+  if (target?.unknown !== undefined) {
+    throw new Error(
+      `${what} runs in the Effector of the Custodian of Sandbox "${sandbox}", and ` +
+        `${target.unknown} after ${Math.round(UNKNOWN_TARGET_MS / 1000)}s; nothing was sent (ADR-0021, ADR-0068)`,
+    );
+  }
+  if (!target) {
+    throw new Error(
+      `${what} runs in the Effector of the Custodian of Sandbox "${sandbox}", and this Orchestrator ` +
+        "knows no address for it (ADR-0067)",
+    );
+  }
+  // No key or no address of the Effector in the status: nothing can be sent, and no retry gives
+  // one. A fault at once, never a loop (ADR-0058, ADR-0067).
+  if (target.missing !== undefined) {
+    throw new Error(
+      `${what} runs in the Effector of the Custodian of Sandbox "${sandbox}", and ${target.missing}; ` +
+        "nothing was sent (ADR-0058, ADR-0068)",
+    );
+  }
+  return target;
+}
+
 async function drive<I, O>(
   self: AnyActorRef,
   system: AnyActorSystem,
@@ -631,10 +632,10 @@ async function drive<I, O>(
   const ambient = ambientHandlesFor(self);
   const now = (): string => new Date().toISOString();
   const mark = (marker: Omit<EffectMarker, "kind" | "slot" | "effect">): void =>
-    binding?.marker?.({ kind: "effect", slot, effect: id, ...marker });
+    binding?.marker?.({ kind: "effect", slot, ...machineOf(self), effect: id, ...marker });
   const settle = (output: unknown): void => {
     if (signal.aborted || self.getSnapshot().status !== "active") return;
-    binding?.recordEffect?.(id, {
+    const saved = binding?.recordEffect?.(id, {
       state: "settled",
       kind: spec.kind,
       slot,
@@ -645,6 +646,9 @@ async function drive<I, O>(
       output,
       at: now(),
     });
+    // Its Effector holds the answer of an http in a memory that each Effect there shares (ADR-0068).
+    const sentTo = running.get(self)?.port;
+    if (spec.kind === "http" && sentTo !== undefined) dropWhenSaved(sentTo, id, saved);
     mark({ stage: "settled", output: output as HttpOutput });
     self.send({ type: "jr2.effect.settle", output: spec.deliver ? spec.deliver(output) : output } satisfies Settle);
     // The outcome is read: the Effect's Command objects go, and the operator deletes their pods.
@@ -677,46 +681,22 @@ async function drive<I, O>(
         "workspace() — invoke it from a Workspace's body (ADR-0067)",
     );
   }
-  let target = binding?.effector?.({ sandbox: ambient.sandbox });
-  // A host that has not read the status yet (a restart, a slow first list) knows no address and no
-  // key, and none is missing: ask again, under a bound (ADR-0021: unknown is never loss).
-  for (const until = Date.now() + UNKNOWN_TARGET_MS; target?.unknown !== undefined && Date.now() < until; ) {
-    await sleep(UNKNOWN_TARGET_STEP_MS, signal);
-    if (signal.aborted) return;
-    target = binding?.effector?.({ sandbox: ambient.sandbox });
-  }
-  if (target?.unknown !== undefined) {
-    throw new Error(
-      `${spec.kind} "${slot}" runs in the Effector of the Custodian of Sandbox "${ambient.sandbox}", and ` +
-        `${target.unknown} after ${Math.round(UNKNOWN_TARGET_MS / 1000)}s; nothing was sent (ADR-0021, ADR-0068)`,
-    );
-  }
-  if (!target) {
-    throw new Error(
-      `${spec.kind} "${slot}" runs in the Effector of the Custodian of Sandbox "${ambient.sandbox}", and this Orchestrator ` +
-        "knows no address for it (ADR-0067)",
-    );
-  }
-  // No key or no address of the Effector in the status: nothing can be sent, and no retry gives
-  // one. A fault at once, never a loop (ADR-0058, ADR-0067).
-  if (target.missing !== undefined) {
-    throw new Error(
-      `${spec.kind} "${slot}" runs in the Effector of the Custodian of Sandbox "${ambient.sandbox}", and ${target.missing}; ` +
-        "nothing was sent (ADR-0058, ADR-0068)",
-    );
-  }
+  const target = await effectorTargetOf(binding, ambient.sandbox, `${spec.kind} "${slot}"`, signal);
+  if (target === undefined) return;
   const pods = binding?.commandPods;
   const noPods = (): void => {
     if (spec.kind === "command" && pods === undefined) {
       throw new Error(
-        `command "${slot}" names a secret, so it runs in a Command pod, and this Orchestrator writes no Command object (ADR-0068)`,
+        `command "${slot}" runs in a Command pod, and this Orchestrator writes no Command object (ADR-0068)`,
       );
     }
   };
   const port = portFactory(target);
-  // A credentialed command's stop goes through this port when its state exits (ADR-0067).
+  // A command's stop, and the drop of the outcome of an http, go through this port (ADR-0067, ADR-0068).
   const run = running.get(self);
-  if (spec.kind === "command" && run) run.port = port;
+  if (run) run.port = port;
+  const waits = effectWaits(binding, { self, id, slot });
+  signal.addEventListener("abort", () => waits(undefined), { once: true });
   const ctx: KindContext = { ambient, binding, id, slot, signal, mark, input: snapshot.input };
   /** The Command object of the start in flight: its name and when it was written. */
   let pod: { name: string; since: number } | undefined;
@@ -759,7 +739,7 @@ async function drive<I, O>(
       await send(spec.build(snapshot.input, ambient, slot, pinned, extra, binding), pinned);
       return;
     }
-    if (spec.kind === "http" && spec.idempotent) {
+    if (spec.idempotent) {
       mark({ stage: "started", text: `${spec.label(ambient)} (sent again: it is idempotent)` });
       await send(spec.build(snapshot.input, ambient, slot, undefined, undefined, binding), undefined);
       return;
@@ -812,7 +792,9 @@ async function drive<I, O>(
     }
     let made: { name: string; value: string };
     try {
-      made = await pods.create({ workspace: ambient!.sandbox, slot, run: binding?.runId ?? "", effect: id });
+      // The route of the Effect's Machine and its slot name the facts of the pod in the converged ConfigMap.
+      const route = binding!.placementRoute!(self._parent);
+      made = await pods.create({ workspace: ambient!.sandbox, route, slot, run: binding?.runId ?? "", effect: id });
     } catch (err) {
       if (signal.aborted) {
         // A create that the abort cut may have landed: its object goes too.
@@ -829,6 +811,8 @@ async function drive<I, O>(
       return undefined;
     }
     pod = { name: made.name, since: Date.now() };
+    // A new Command pod: what an earlier one said is not its word.
+    Object.assign(watched, { seen: false, sawStart: false, endedAt: undefined, from: Date.now() });
     return { ...req, command: { ...req.command, value: made.value } };
   }
 
@@ -839,8 +823,10 @@ async function drive<I, O>(
       let state: EffectState;
       try {
         state = await port.start(id, req, signal);
+        waits(undefined);
       } catch (err) {
         if (signal.aborted) return;
+        waits(err instanceof EffectorFull ? err.message : undefined);
         if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
         if (!(err instanceof EffectorNotSent)) {
           const asked = await find();
@@ -862,7 +848,7 @@ async function drive<I, O>(
   }
 
   /** Judge the Command object's status: true when it settled the Effect (or the Effect ended). */
-  async function judged(): Promise<boolean> {
+  async function judged(stream: StreamFollower | undefined): Promise<boolean> {
     if (spec.kind !== "command" || pods === undefined) return false;
     const view: CommandView | undefined = pod ? pods.view(pod.name) : pods.ofEffect(id);
     if (view !== undefined && pod === undefined) pod = { name: view.name, since: view.created ?? watched.from };
@@ -883,21 +869,33 @@ async function drive<I, O>(
       watched.endedAt ??= now;
       if (now - watched.endedAt < COMMAND_TIMING.endGraceMs) return false;
     }
-    mark({ stage: "output", text: `${verdict.reason}: its Effector is asked to stop it` });
+    mark({ stage: "output", by: "jr2", text: `${verdict.reason}: its Effector is asked to stop it\n` });
     const stopped = await port.stop(id, AbortSignal.timeout(STOP_WAIT_MS)).catch(() => undefined);
+    await stream?.rest();
     if (signal.aborted) return true;
     const said = stopped?.state === "settled" ? stopped.output : undefined;
+    const read = (raw: NonNullable<EffectState["output"]>): unknown => (spec.read ? spec.read(raw) : raw);
     if (verdict.started) {
-      settle(said ?? unknown(`${verdict.reason}, and its Effector gave no outcome`));
+      settle(said ? read(said) : unknown(`${verdict.reason}, and its Effector gave no outcome`));
     } else {
       // A command that did not start has the form of one that could not start (ADR-0067), unless the
       // Effector says that it ran.
-      settle(said !== undefined && said.outcome !== "unknown" ? said : notStarted(verdict.reason));
+      settle(said !== undefined && said.outcome !== "unknown" ? read(said) : notStarted(verdict.reason));
     }
     return true;
   }
 
   async function follow(first: EffectState, pinned: string | undefined): Promise<void> {
+    if (spec.kind !== "command" || pods === undefined) return followed(first, pinned);
+    const told = followCommandWait(() => (pod ? pods.view(pod.name) : pods.ofEffect(id)), waits);
+    try {
+      await followed(first, pinned);
+    } finally {
+      told();
+    }
+  }
+
+  async function followed(first: EffectState, pinned: string | undefined): Promise<void> {
     let state = first;
     // The commit the Effector pinned goes to the intent row, saved at the write: a restore repeats
     // only it.
@@ -905,33 +903,52 @@ async function drive<I, O>(
       pinned = state.pinned;
       binding?.recordEffect?.(id, intent(pinned));
     }
-    for (;;) {
-      if (state.state === "settled" && state.output) {
-        const output = spec.finish ? await spec.finish(state.output, ctx) : state.output;
-        if (signal.aborted) return;
-        settle(output);
-        return;
-      }
-      if (state.state === "unknown") {
-        const asked = await find();
-        if (!asked || signal.aborted) return;
-        if (!asked.found) {
-          await notFound(pinned, "its Effector no longer holds it (it restarted)");
+    // What a command writes goes to the feed while it runs. The outcome does not depend on it (effector-stream.ts).
+    // With `tail: 0` nothing of it does: the Effector has no stream of such a command, and nobody asks for one (ADR-0068).
+    const { replica } = state;
+    const stream =
+      spec.kind === "command" && (parts as CommandParts).tail > 0
+        ? followStream((offset, own) => port.stream(replica, id, offset, own), mark, signal, [
+            ["run", binding?.runId],
+            ["effect", id],
+          ])
+        : undefined;
+    try {
+      for (;;) {
+        if (state.state === "settled" && state.output) {
+          await stream?.rest();
+          if (signal.aborted) return;
+          const raw = spec.read ? spec.read(state.output) : state.output;
+          const output = spec.finish ? await spec.finish(raw, ctx) : raw;
+          if (signal.aborted) return;
+          settle(output);
           return;
         }
-        state = asked.found;
-        continue;
-      }
-      if (await judged()) return;
-      if (signal.aborted) return;
-      try {
-        state = await port.poll(state.replica, id, signal);
-      } catch (err) {
+        if (state.state === "unknown") {
+          const asked = await find();
+          if (!asked || signal.aborted) return;
+          if (!asked.found) {
+            // A start that goes out again has a stream of its own.
+            stream?.stop();
+            await notFound(pinned, "its Effector no longer holds it (it restarted)");
+            return;
+          }
+          state = asked.found;
+          continue;
+        }
+        if (await judged(stream)) return;
         if (signal.aborted) return;
-        if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
-        state = { effect: id, replica: state.replica, state: "unknown" };
+        try {
+          state = await port.poll(state.replica, id, signal);
+        } catch (err) {
+          if (signal.aborted) return;
+          if (err instanceof EffectorRefused || err instanceof EffectorMalformed) throw err;
+          state = { effect: id, replica: state.replica, state: "unknown" };
+        }
+        if (signal.aborted) return;
       }
-      if (signal.aborted) return;
+    } finally {
+      stream?.stop();
     }
   }
 }
@@ -940,16 +957,10 @@ async function drive<I, O>(
  * (ADR-0068). A seam for the tests. */
 export const COMMAND_TIMING = { endGraceMs: 30_000 };
 
-/** A credentialed command that could not start: `exited` 127 with the reason in its tail, the
- * Effector's own form (ADR-0067). */
-function notStarted(reason: string): CommandWireOutput {
-  return { outcome: "exited", code: 127, tail: `jr2: ${reason}; nothing was run\n` };
-}
-
 /** Delete each Command object of an Effect, in the background: the sweep takes what a failed
- * delete leaves (ADR-0068). */
-function releaseCommands(binding: ReturnType<typeof boundRun>, effect: string): void {
-  binding?.commandPods?.release(effect).catch((err: unknown) => {
+ * delete leaves (ADR-0068). `done`: it runs after the delete, and never after one that failed. */
+function releaseCommands(binding: ReturnType<typeof boundRun>, effect: string, done: () => void = () => {}): void {
+  binding?.commandPods?.release(effect).then(done, (err: unknown) => {
     console.warn(
       orchestratorLine("command-delete-failed", ["run", binding?.runId], ["effect", effect], ["error", errorOf(err)]),
     );
@@ -974,7 +985,7 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
   if (binding?.hostStopping) return;
   const row = binding?.effectRow?.(effectId);
   if (row?.state !== "intent" || !("sandbox" in row)) return;
-  // A credentialed command is stopped where it runs: one DELETE on its own path, and its Effector
+  // A command is stopped where it runs: one DELETE on its own path, and its Effector
   // has the Command pod's guest agent end its process group (ADR-0067). A push and a file-body http are one request
   // each, and have no stop.
   // What the stop's answer says goes to the feed after the abort's line: the outcome the Effector
@@ -985,7 +996,8 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
   // The Command objects go after the stop answered, or failed: the operator then deletes the pod,
   // and its guest agent's connection ends, which kills what still runs there (ADR-0068).
   const release = () => {
-    if (row.kind === "command") releaseCommands(binding, effectId);
+    // Each program is in the pod of the object, so the delete ends what the stop did not.
+    if (row.kind === "command") releaseCommands(binding, effectId, () => programsGone(binding, effectId));
   };
   if (port === undefined) release();
   port
@@ -996,6 +1008,7 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
         binding?.marker?.({
           kind: "effect",
           slot: row.slot,
+          ...machineOf(self),
           effect: effectId,
           stage: "aborted",
           text: stoppedText(state),
@@ -1005,20 +1018,28 @@ function stopped(self: AnyActorRef, system: AnyActorSystem, effectId: string): v
         binding?.marker?.({
           kind: "effect",
           slot: row.slot,
+          ...machineOf(self),
           effect: effectId,
           stage: "aborted",
           text: `the stop did not reach its Effector (${err instanceof Error ? err.message : String(err)}); it may run until its timeout`,
         });
       },
     );
-  binding?.recordEffect?.(
+  const saved = binding?.recordEffect?.(
     effectId,
-    { state: "aborted", kind: row.kind, slot: row.slot, at: new Date().toISOString() },
+    {
+      state: "aborted",
+      kind: row.kind,
+      slot: row.slot,
+      ...(row.kind === "command" ? { left: { in: "command-pod", sandbox: row.sandbox } } : {}),
+      at: new Date().toISOString(),
+    },
     "with-transition",
   );
   binding?.marker?.({
     kind: "effect",
     slot: row.slot,
+    ...machineOf(self),
     effect: effectId,
     stage: "aborted",
     text: port
@@ -1042,23 +1063,23 @@ function stoppedText(state: EffectState | undefined): string {
   if (out.outcome === "exited" && "signal" in out) {
     return `its Effector stopped it: exited with ${out.signal}${out.code === undefined ? "" : `, code ${out.code}`}`;
   }
-  if (out.outcome === "unknown" && "reason" in out) return `its Effector stopped it: ${out.reason}`;
+  if ((out.outcome === "unknown" || out.outcome === "not-started") && "reason" in out)
+    return `its Effector stopped it: ${out.reason}`;
   return `its Effector stopped it: it had already ended (${out.outcome})`;
 }
 
 /** A start over the bytes an Effector reads is sent nowhere, and settles as its kind's own outcome
- * (ADR-0067): an http `refused`; a push `rejected` at stage `start` — nothing pushed; a
- * credentialed command `exited` 127 with the reason in its tail, the Effector's own form for a
- * command that could not start. An Agent's pick parameter — a squash message, an argv part — can
+ * (ADR-0067): an http `refused`; a push `rejected` at stage `start` — nothing pushed; a command
+ * `exited` 127 with the reason in its `stderr`, as each command that could not start. An Agent's pick parameter — a squash message, an argv part — can
  * reach the bound. */
-function tooLarge(req: StartRequest): HttpOutput | PushWireOutput | CommandWireOutput | undefined {
+function tooLarge(req: StartRequest): HttpOutput | PushWireOutput | CommandOutput | undefined {
   // A command's start carries its Command object's value too, written after this check: 200
   // characters at most (COMMAND_VALUE_PATTERN), with its field name.
   const bytes = Buffer.byteLength(JSON.stringify(req), "utf8") + (req.kind === "command" ? 216 : 0);
   if (bytes <= MAX_START_BYTES) return undefined;
   const reason = `the request is ${bytes} bytes, over the ${MAX_START_BYTES} bytes an Effector reads`;
   if (req.kind === "push") return { outcome: "rejected", stage: "start", reason: `${reason}; nothing was pushed` };
-  if (req.kind === "command") return { outcome: "exited", code: 127, tail: `${reason}; nothing was run\n` };
+  if (req.kind === "command") return notStarted(reason);
   return { outcome: "refused", reason: `${reason}; nothing was sent` };
 }
 
@@ -1183,7 +1204,11 @@ export function pushWith<const O extends PushOptions>(
           ctx.signal,
         );
         if (ctx.signal.aborted) return {};
-        ctx.mark({ stage: "output", text: `the last push's sync, run again before this push: ${answer.sync}` });
+        ctx.mark({
+          stage: "output",
+          by: "jr2",
+          text: `the last push's sync, run again before this push: ${answer.sync}\n`,
+        });
         ctx.binding?.recordEffect?.(rowId, { ...row, output: { ...output, ...syncFields(answer) } });
       }
       // Each row's `squashed` rides beside its pair: a push that maps the same commit names what it is.
@@ -1238,18 +1263,19 @@ export function httpFileWith<
   const U extends HttpDefinition<S>["url"] = string,
   const A extends HttpDefinition<S>["auth"] = undefined,
   const H extends HttpDefinition<S>["headers"] = undefined,
+  O extends z.ZodType | undefined = undefined,
 >(
   portFactory: EffectorPortFactory,
-  def: HttpDefinition<S> & { url: U; auth?: A; headers?: H },
-): EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput> & OpenOf<HttpOpenParts<U, A, H>>;
+  def: HttpDefinition<S, HttpMethod, O> & { url: U; auth?: A; headers?: H; output?: O },
+): EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput<SchemaValue<O>>, OpenOf<HttpOpenParts<U, A, H>>>;
 export function httpFileWith<S extends z.ZodType | undefined = undefined>(
   portFactory: EffectorPortFactory,
-  def: HttpDefinition<S>,
-): EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput> {
+  def: AnyHttpDefinition<S>,
+): EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput<unknown>> {
   // Open parts (ADR-0054), as http's own: the unbound logic binds by building this Effect again,
   // whole, with the composer's url or secret — a file body changes where it runs, not how it binds.
   const unbound = openHttpOf(def, (bound) => httpFileWith(portFactory, bound));
-  if (unbound) return unbound as EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput>;
+  if (unbound) return unbound as EffectLogic<S extends z.ZodType ? z.infer<S> : void, HttpOutput<unknown>>;
   const parts = httpParts(def);
   const body = def.body!.file;
   const fromInput = <T>(v: FromInput<S, T> | undefined, input: unknown): T | undefined =>
@@ -1294,60 +1320,82 @@ export function httpFileWith<S extends z.ZodType | undefined = undefined>(
       return fileStartOf(parts, worktree, {
         path: fromInput<string>(body.path, value)!,
         ...(segments !== undefined ? { segments } : {}),
+        // As text whatever the function gives: the Effector refuses `undefined` as it does each value
+        // that is no sha256, and a lost value is never "no check" (ADR-0067, ADR-0068).
+        ...(body.sha256 !== undefined ? { sha256: String(fromInput<string>(body.sha256, value)) } : {}),
       });
     },
+    finish: async (output) => httpAnswerOf(def.output, parts, output as HttpWireOutput),
   });
 }
 
-/** A command whose env names a secret: it runs in a Command pod against the pinned commit, and the
- * Effector of its Workspace's Custodian drives it (ADR-0068). */
-export function credentialedCommandWith(
+/** A command with a secret, a `pin` or `files`: it runs in a Command pod, and the Effector of its
+ * Workspace's Custodian drives it (ADR-0068). `schema` is its `output` schema. */
+export function podCommandWith(
   portFactory: EffectorPortFactory,
   parts: CommandParts,
-  argvOf: (input: unknown, slot: string) => string[],
-  pin = false,
-): EffectLogic<unknown, CommandWireOutput> {
-  return sandboxLogic(portFactory, parts, {
-    kind: "command",
-    idempotent: false,
-    repeatsPinned: true,
-    label: () => parts.argv.map((a) => (typeof a === "string" ? a : `<${(a as Arg).arg}>`)).join(" "),
-    repoOf: (ambient, slot) => slotOf("command", slot, undefined, ambient),
-    // The same row check as a push, in the form a command that could not start has (ADR-0067). No
-    // Repo Slot at all is a defect of the Machine, as for a push: a throw, and `onError` (ADR-0051).
-    refuse: (ctx) => {
-      if (Object.keys(ctx.ambient.repos).length === 0) {
+  schema?: z.ZodType,
+): EffectLogic<unknown, AnyCommandOutput> {
+  /** What this run starts, or why it cannot start: a word that an Agent or a Chart can say, so it is
+   * output, as a command that could not start (ADR-0067). A defect of the Machine is a throw. */
+  const runOf = ({ ambient, binding, input, slot }: Pick<KindContext, "ambient" | "binding" | "input" | "slot">) => {
+    const given = (input ?? {}) as { worktree?: unknown; sha?: unknown };
+    const slots = Object.keys(ambient.repos);
+    if (slots.length === 0 && runsOnCommit(parts)) {
+      throw new Error(
+        `command "${slot}" runs under a Workspace with no Repo Slot: ${needsASlot("command", { commit: true, pin: parts.pin })} (ADR-0051)`,
+      );
+    }
+    // With no Repo Slot a `from` file is in `/work`, which its steps share (ADR-0051).
+    let worktree = ".";
+    let clone: { repo: RepoRef; url: string; branch: string; pin?: string } | undefined;
+    if (given.worktree !== undefined && (parts.worktree === false || slots.length === 0)) {
+      const why = parts.worktree === false ? "it is `worktree: false`" : "its Workspace has no Repo Slot";
+      return { fault: `its input names the Worktree ${echoed(given.worktree)}, and ${why}` };
+    }
+    if (parts.worktree !== false && slots.length > 0) {
+      if (given.worktree === undefined) {
         throw new Error(
-          `command "${ctx.slot}" runs under a Workspace with no Repo Slot: ${needsASlot("command")} (ADR-0051)`,
+          `command "${slot}" runs under a Workspace with Repo Slots (${slots.join(", ")}) and its input names no ` +
+            "`worktree`: say which, a Worktree that a cut gave (ADR-0067)",
         );
       }
-      const found = cutTargetOf((ctx.input as { worktree?: unknown } | undefined)?.worktree, ctx, {});
-      const fault =
-        "fault" in found
-          ? found.fault
-          : found.target.branch === null
-            ? `${found.target.path} is detached, and a credentialed command runs on a commit of a branch`
-            : undefined;
-      return fault === undefined
-        ? undefined
-        : { outcome: "exited", code: 127, tail: `jr2: ${fault}; nothing was run\n` };
-    },
-    build: (input, ambient, slot, pinned, _extra, binding) => {
-      const found = cutTargetOf((input as { worktree?: unknown } | undefined)?.worktree, { ambient, binding }, {});
-      if ("fault" in found) throw new Error(`command "${slot}": ${found.fault}`);
-      const ref = repoRefOf(ambient, found.target.repo, found.target.path);
-      const approved = pin ? (input as { sha?: unknown } | undefined)?.sha : undefined;
-      if (pin && (typeof approved !== "string" || !COMMIT_ID.test(approved))) {
-        throw new Error(`command "${slot}" (pin): its input's sha is not a full commit id`);
+      const found = cutTargetOf(given.worktree, { ambient, binding }, {});
+      if ("fault" in found) return found;
+      const { url, ...repo } = repoRefOf(ambient, found.target.repo, found.target.path);
+      worktree = repo.worktree;
+      if (runsOnCommit(parts)) {
+        const { branch } = found.target;
+        if (branch === null)
+          return { fault: `${found.target.path} is detached, and the command runs on a commit of a branch` };
+        if (parts.pin && !(typeof given.sha === "string" && COMMIT_ID.test(given.sha))) {
+          throw new Error(`command "${slot}" (pin): its input's sha is not a full commit id`);
+        }
+        clone = { repo, url, branch, ...(parts.pin ? { pin: given.sha as string } : {}) };
       }
-      return commandStartOf(
-        parts,
-        argvOf(input, slot),
-        ref,
-        found.target.branch!,
-        pinned ?? (approved as string | undefined),
-      );
+    }
+    const argv = argvOf(slot, parts, input);
+    const bad = argvFault(argv);
+    if (bad !== undefined) return { fault: bad };
+    const files = commandFilesOf(slot, parts, input, worktree);
+    return "fault" in files ? files : { argv, ...files, ...(clone ? { clone } : {}) };
+  };
+  return sandboxLogic(portFactory, parts, {
+    kind: "command",
+    idempotent: parts.idempotent === true,
+    repeatsPinned: false,
+    label: () => argvText(parts.argv).join(" "),
+    repoOf: (ambient, slot) => slotOf("command", slot, undefined, ambient),
+    refuse: (ctx) => {
+      const run = runOf(ctx);
+      return "fault" in run ? notStarted(run.fault) : undefined;
     },
+    build: (input, ambient, slot, _pinned, _extra, binding) => {
+      const run = runOf({ input, ambient, slot, binding });
+      if ("fault" in run) throw new Error(`command "${slot}": ${run.fault}`);
+      return commandStartOf(parts, run);
+    },
+    read: (output) => podOutputOf(parts, schema, output as CommandPodOutput),
   });
 }
 
@@ -1385,6 +1433,7 @@ export function credentialedCommandWith(
  *   fail,
  *   isReady,
  *   jr2Setup,
+ *   passed,
  *   push,
  *   workspace,
  *   worktree,
@@ -1441,7 +1490,7 @@ export function credentialedCommandWith(
  *         // jr2 reads the branch from the cut of this Worktree.
  *         input: ({ context }) => ({ worktree: fixTree(context) }),
  *         onDone: [
- *           { guard: ({ event }) => event.output.outcome === "pushed", target: "done" },
+ *           { guard: ({ event }) => passed(event.output), target: "done" },
  *           { target: "failed" },
  *         ],
  *       },
@@ -1469,5 +1518,3 @@ export function push<const O extends PushOptions>(options?: O): EffectLogic<Push
   // (ADR-0067): a run is a function of the commit, never of the Agent's tip now.
   return pushWith(sandboxEffectorPort, options);
 }
-
-export { DEFAULT_COMMAND_TIMEOUT_MS, DEFAULT_TAIL };

@@ -135,8 +135,10 @@ send:    { name: "r.md", worktree: "/work/app/fix" } // http with a file body
   publish `main`. With an input key, a Chart could aim at any remote branch. A push with no row, a row of another slot,
   or a detached Worktree is `rejected` at stage start. The ledger key is (slot, branch). The local name equals the
   remote name, so an Agent, a Gate and a person in the pod all see the real branch.
-- **A `command` that names a secret and an `http` file body need the same row.** A path alone does not name the target
-  of a credential.
+- **A `command` that runs in a Command pod and an `http` file body need the same row.** A path alone does not name the
+  target of a credential. A command with `worktree: false` names no Worktree and needs no row, and a `from` file of a
+  command can be in a detached Worktree
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **A bad Worktree does not add an outcome.** A `command` settles `exited` 127 with the reason in its tail, and an
   `http` file body settles `refused`.
 - **A compile error catches a wrong slot.** `Workspaced` types a handle as the literal `/work/<slot>`, and `jr2Setup`

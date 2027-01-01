@@ -9,6 +9,7 @@ package workspace
 import (
 	"encoding/base64"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	jr2v1alpha1 "github.com/snapwich/jr2/packages/operator/api/jr2/v1alpha1"
 )
@@ -107,7 +109,7 @@ func TestPushSecrets(t *testing.T) {
 
 func TestTheCommandConvergedRefusals(t *testing.T) {
 	deploy := func(m map[string]any) map[string]any {
-		return coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)
+		return coder(m)["commands"].(map[string]any)[deployID].(map[string]any)
 	}
 	cases := map[string]struct {
 		edit func(m map[string]any)
@@ -145,8 +147,13 @@ func TestTheCommandConvergedRefusals(t *testing.T) {
 			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": "A_B"}}
 		}, "is not a Secret name"},
 		"a slot with a control character": {func(m map[string]any) {
-			coder(m)["commands"] = map[string]any{"a\x01": deploy(m)}
+			deploy(m)["slot"] = "a\x01"
 		}, "is not a slot name"},
+		"a command with no slot": {func(m map[string]any) { delete(deploy(m), "slot") }, "is not a slot name"},
+		"a command by its bare slot": {func(m map[string]any) {
+			coder(m)["commands"] = map[string]any{"deploy": deploy(m)}
+		}, "is not the id of a command"},
+		"a pinned Script with a secret": {func(m map[string]any) { deploy(m)["script"] = true }, "the Command pod of a pinned Script has none"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -158,16 +165,24 @@ func TestTheCommandConvergedRefusals(t *testing.T) {
 	}
 }
 
+// The ids of the commands of testdata/converged.json, as `assemblyCommandId` of packages/orchestrator makes them:
+// `deploy` and the pinned Script `verify` of the Workspace coder, and `lint` of review.
+const (
+	deployID = "cmd-208cccb5dad21a62"
+	verifyID = "cmd-c45a88df8a7fef21"
+	lintID   = "cmd-c789a9d24beb2cee"
+)
+
 func command(name, value string) *jr2v1alpha1.Command {
 	return &jr2v1alpha1.Command{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "jr2-demo", UID: "cmd-uid-1"},
-		Spec:       jr2v1alpha1.CommandSpec{Workspace: "ws-run1-coder-0123456789ab", Slot: "deploy", Value: value},
+		Spec:       jr2v1alpha1.CommandSpec{Workspace: "ws-run1-coder-0123456789ab", Command: deployID, Value: value},
 	}
 }
 
 func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
-	cf := in.F.Commands["deploy"]
+	cf := in.F.Commands[deployID]
 	k := SandboxKeys{Address: "10.96.0.12", Harness: "harness-key", Effector: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32))), CA: "PEM"}
 	cmd := command("cmd-deploy", "value-cmd-0123456789abcdef")
 	pod, err := CommandPod(in, cmd, &cf, k)
@@ -271,7 +286,7 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	in2 := input(t)
 	in2.F = ptrTo(in2.C.Workspaces["review"])
 	in2.Nodes = nodesOf(in2.F, onKata)
-	lint := in2.F.Commands["lint"]
+	lint := in2.F.Commands[lintID]
 	p2, err := CommandPod(in2, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, k)
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +298,37 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	}
 	if p2.Spec.Containers[0].SecurityContext.RunAsUser != nil || p2.Spec.Containers[0].Resources.Limits.Memory().String() != "2Gi" {
 		t.Fatal("the review Workspace's command")
+	}
+}
+
+// The Command pod of a pinned Script (ADR-0068, ADR-0090): no secret, the image of its Workspace's Command pods, and the
+// Size and the Fence of its Workspace, as for each other Command pod there. So its Egress list is that of the Workspace.
+func TestTheCommandPodOfAPinnedScript(t *testing.T) {
+	in := input(t)
+	script, deploy := in.F.Commands[verifyID], in.F.Commands[deployID]
+	if !script.Script || script.Slot != "verify" || len(script.Secrets) != 0 {
+		t.Fatalf("the facts: %+v", script)
+	}
+	pod, err := CommandPod(in, command("cmd-verify", "value-cmd-0123456789abcdef"), &script, testKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := CommandPod(in, command("cmd-deploy", "value-cmd-0123456789abcdef"), &deploy, testKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range pod.Spec.Volumes {
+		if v.Secret != nil || v.Projected != nil {
+			t.Fatalf("it has a secret: %+v", v)
+		}
+	}
+	c, o := pod.Spec.Containers[0], other.Spec.Containers[0]
+	if c.Image != o.Image || !reflect.DeepEqual(c.Resources, o.Resources) || *pod.Spec.ActiveDeadlineSeconds != 3900 {
+		t.Fatalf("the image, the Size and the deadline: %s %+v %d", c.Image, c.Resources, *pod.Spec.ActiveDeadlineSeconds)
+	}
+	sel, err := metav1.LabelSelectorAsSelector(&CommandPolicy(in).Spec.PodSelector)
+	if err != nil || !sel.Matches(labels.Set(pod.Labels)) || !reflect.DeepEqual(pod.Spec.DNSConfig, other.Spec.DNSConfig) {
+		t.Fatalf("it is behind the Fence of its Workspace: %v %v", pod.Labels, err)
 	}
 }
 

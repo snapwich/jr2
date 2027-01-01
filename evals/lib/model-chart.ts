@@ -1,7 +1,7 @@
-// How the chart-refusal claim reads one trial (ADR-0066, ADR-0070). Pure, so a unit test pins the
-// void rule and the measured pick without a cluster or a model.
+// How the two Chart claims read one trial (ADR-0066, ADR-0070). Pure, so a unit test pins each void
+// rule and each measure without a cluster or a model.
 //
-// The claim measures the `run_chart` pick that comes after the door refused the planner's Chart.
+// chart-refusal measures the `run_chart` pick that comes after the door refused the planner's Chart.
 // Its setup is that refusal: a trial whose first Chart that reached the door admitted, or whose
 // Charts never reached the door at all, never saw one, and is void. A Chart is its TOML text, a
 // string, so the Menu passes each Chart, and the door refuses a text that does not parse as it
@@ -22,10 +22,11 @@
 // prompt (`answersIn` is `undefined`), the trial is void too: no call can be placed, so the reading
 // is neither a miss nor a pass.
 
+import { NO_ORDER } from "../../e2e/lib/fake-mcp.ts";
 import type { Answered } from "./model-said.ts";
 
 /** The trial's reading: measured, or not; `void` (a note) when it says nothing about the claim. */
-export type ChartRefusalReading = { measured: boolean; void?: string; note: string };
+export type ChartReading = { measured: boolean; void?: string; note: string };
 
 /** A door verdict that admitted the Chart. */
 const ADMITTED = new Set(["admitted", "errored"]);
@@ -44,7 +45,7 @@ export function readChartRefusal(
   outcomes: readonly string[],
   answered: readonly Answered[] | undefined,
   pick = "run_chart",
-): ChartRefusalReading {
+): ChartReading {
   const calls = (answered ?? []).filter((a) => a.call === pick && !a.answer?.startsWith(STALE));
   const note = `Charts ${outcomes.join(" ") || "none"}, ${calls.length} ${pick} call(s)`;
   if (outcomes[0] !== "refused") {
@@ -66,4 +67,87 @@ export function readChartRefusal(
   }
   const next = door === -1 ? undefined : calls[door + 1];
   return { measured: admitted && next !== undefined && !next.error, note };
+}
+
+// --- chart-borrow (ADR-0070, ADR-0090) --------------------------------------------------------------
+//
+// The claim measures the first Chart that ran to an end with the known order: the wrapper ran it
+// again with an order that the order system does not have, and each end must be the one that the
+// Query's outcome selects, with what the Query said. All of it is in the Machine's record, so the
+// reading needs no conversation. A Chart that the door refused before it is no miss: the door's
+// report is jr2's text too, and `MAX_CHARTS` of the workflow bounds them.
+//
+// The claim has no setup that the model can fail to reach. So what voids a trial is a fault around
+// the Query, which makes a correct Chart end wrong:
+//
+//   - jr2 lost the Query (`unknown`), it did not answer in its time (`timeout`), or a defect of jr2 or
+//     of the Instance ended it (`error`). No input that a Chart gives makes one of these.
+//   - For the known order the Query threw, the Chart ended "not found" with that, and the message is
+//     not the order system's word on an order that it does not have: the order system or the path to
+//     it failed, and the Chart did what it must do then.
+//   - The body ended at its `wallClock`, and each Query that it started was still there: no pod came.
+//     The wait for a pod does not count in the timeout of a Query (ADR-0090), and the body's clock runs.
+//
+// These stay a miss: a Query that settled `invalid`, or that threw because the order system has no such
+// order, got a wrong input from the Chart; and a body at its `wallClock` with a Query that settled has a
+// Chart that runs the Query again and again, or that waits after it.
+
+/** How an Open body ended, as the run's record has it. */
+type BodyEnd = { outcome: string; output?: unknown; ceiling?: string; report?: string[] };
+
+/** The parts of the `chart-borrow` run's record that its reading uses. */
+export type ChartBorrowRecord = {
+  context: {
+    charts?: number;
+    ends?: { known?: BodyEnd; absent?: BodyEnd };
+    report?: string[];
+    fault?: string;
+  };
+  /** The run's Queries, as `jr2 status` has them. `child`: the invoke of the Open body that ran it, `known` or `absent`. */
+  functions?: ReadonlyArray<{ slot: string; child: string; outcome: string }>;
+};
+
+/** The outcomes of a Query that are not the function's word (ADR-0090). */
+const LOST = new Set(["unknown", "timeout", "error"]);
+
+/** Why a trial that did not measure says nothing about the claim, or `undefined` for a miss. */
+function voidOf({ context, functions = [] }: ChartBorrowRecord): string | undefined {
+  const lost = functions.find((f) => LOST.has(f.outcome));
+  if (lost !== undefined) return `void: the Query ${lost.slot} ended ${lost.outcome}`;
+  const { known, absent } = context.ends ?? {};
+  const output = known?.output as { verdict?: unknown; answer?: unknown } | undefined;
+  const answer = JSON.stringify(output?.answer) ?? "";
+  const threw = functions.some((f) => f.child === "known" && f.outcome === "threw");
+  if (threw && output?.verdict === "not found" && answer.includes("threw") && !answer.includes(NO_ORDER))
+    return "void: the Query threw, and not with the order system's word on an order that it does not have";
+  for (const [child, end] of Object.entries({ known, absent })) {
+    const own = functions.filter((f) => f.child === child);
+    if (end?.ceiling === "wallClock" && own.length > 0 && own.every((f) => f.outcome === "aborted"))
+      return `void: no Query ended before the wall clock of the Open body (${child} order)`;
+  }
+  return undefined;
+}
+
+/** Read a trial. `says`: what the order system says of the known order, which only the Query knows. */
+export function readChartBorrow(record: ChartBorrowRecord, says: string): ChartReading {
+  const { context, functions = [] } = record;
+  const { known, absent } = context.ends ?? {};
+  const ended = (end: BodyEnd | undefined, verdict: string, holds: string): boolean => {
+    if (end?.outcome !== "done") return false;
+    const output = end.output as { verdict?: unknown; answer?: unknown } | undefined;
+    return output?.verdict === verdict && (JSON.stringify(output.answer) ?? "").includes(holds);
+  };
+  const measured = ended(known, "found", says) && ended(absent, "not found", "threw");
+  const told = (end: BodyEnd | undefined): string =>
+    end === undefined ? "did not run" : (JSON.stringify(end.output ?? end.report ?? end.ceiling) ?? end.outcome);
+  const note = [
+    `${context.charts ?? 0} Chart(s)`,
+    `known order: ${told(known)}`,
+    `absent order: ${told(absent)}`,
+    `Queries: ${functions.map((f) => f.outcome).join(" ") || "none"}`,
+    ...(context.report ? [`last refusal: ${context.report.join(" | ")}`] : []),
+    ...(context.fault ? [`fault: ${context.fault}`] : []),
+  ].join("; ");
+  const why = measured ? undefined : voidOf(record);
+  return { measured, ...(why === undefined ? {} : { void: why }), note };
 }

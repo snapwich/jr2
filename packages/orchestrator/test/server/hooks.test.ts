@@ -32,6 +32,7 @@ import { KeyRefusal, PEER_KEY } from "@jr2/agent-protocol/pinned-tls";
 import type { SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { createTap, type TapEvent } from "../../src/turns/tap.ts";
 import { mkStore, waitFor } from "../_fixtures.ts";
+import { noBytes } from "../_effector.ts";
 
 const approve = defineEvent({ name: "approve", input: z.object({ by: z.string() }) });
 const reject = defineEvent({ name: "reject", input: z.object({ by: z.string() }) });
@@ -588,6 +589,7 @@ test("the mac client speaks the Instance Effector's mutual TLS, and refuses a pe
   const sent: Array<{ path: string; body: string; headers: Record<string, string> }> = [];
   const transport = (proves: boolean) => ({
     proven: true as const,
+    sendBytes: noBytes,
     replicas: async () => ["10.0.0.1:8444"],
     send: async (_address: string, _method: string, path: string, headers: Record<string, string>, b: string) => {
       if (!proves) {

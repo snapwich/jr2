@@ -2072,6 +2072,50 @@ test("a snapshot save that fails is logged for its run, and never ends the proce
   }
 });
 
+test("a snapshot that cannot be made is a save that fails: it is logged for its run, and it never ends the process", async () => {
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => uncaught.push(err);
+  // The save of a transition runs in a microtask, so a throw there has no caller.
+  const listeners = process.listeners("uncaughtException");
+  process.removeAllListeners("uncaughtException");
+  process.on("uncaughtException", onUncaught);
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+  try {
+    const store = await mkStore();
+    const host = new RunHost({ store });
+    // xstate walks the context with a recursion.
+    const deep = JSON.parse(`${"[".repeat(50_000)}1${"]".repeat(50_000)}`) as unknown;
+    host.register({
+      name: "deep",
+      machine: setup({}).createMachine({
+        id: "deep",
+        context: {},
+        initial: "a",
+        states: { a: { after: { 20: { target: "b", actions: assign({ deep: () => deep }) } } }, b: {} },
+      }),
+      provide: () => ({}),
+    });
+    const { runId } = await host.start("deep", {});
+    await waitFor(() => host.status(runId)?.value === "b");
+    await tick();
+    assert.deepEqual(uncaught, []);
+    assert.ok(
+      logged.some((l) => l.startsWith(`jr2.orchestrator action=save-failed run=${runId} error=`)),
+      `the failed save is logged for its run (logged: ${JSON.stringify(logged)})`,
+    );
+    // The run keeps its last saved snapshot.
+    const kept = (await store.load(runId))!.snapshot as { snapshot: { value: unknown } };
+    assert.equal(kept.snapshot.value, "a");
+    await host.stop(runId);
+  } finally {
+    console.error = error;
+    process.off("uncaughtException", onUncaught);
+    for (const listener of listeners) process.on("uncaughtException", listener);
+  }
+});
+
 // ---- A run starts a run (ADR-0071) ---------------------------------------------------------------
 // The host's half of a `dispatch`: the key on the callee's row, the chain's depth, the output a
 // settled run serves, and the settle hook a `wait` rides — keyed by run id, so a restore in either

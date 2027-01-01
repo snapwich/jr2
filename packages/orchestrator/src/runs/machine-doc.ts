@@ -73,7 +73,11 @@ export type EffectDoc =
       prompt?: string;
       timeoutMs?: number;
       idempotent: boolean;
-    };
+    }
+  /** A Script (ADR-0090): if its programs run on a commit, and if jr2 can run it again. */
+  | { kind: "script"; pin: boolean; idempotent: boolean; timeoutMs: number }
+  /** A Query (ADR-0090): the names of its calls. */
+  | { kind: "query"; uses: string[]; timeoutMs: number };
 
 /** One state of the Machine; `states` nests in document order. */
 export type MachineStateDoc = {
@@ -447,6 +451,11 @@ function effectDoc(parts: EffectParts): EffectDoc {
       idempotent,
     };
   }
+  if (parts.kind === "script") {
+    const { pin, idempotent, timeoutMs } = parts;
+    return { kind: "script", pin, idempotent, timeoutMs };
+  }
+  if (parts.kind === "query") return { kind: "query", uses: Object.keys(parts.uses), timeoutMs: parts.timeoutMs };
   const { argv, timeoutMs, secrets, pin } = parts;
   return {
     kind: "command",

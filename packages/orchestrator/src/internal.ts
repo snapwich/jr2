@@ -41,6 +41,7 @@ export {
   CUSTOM_PROVIDER_APIS,
   KIT_VERSION,
   STATE_VOLUME_DEFAULT,
+  functionBounds,
   gitCredentialSecrets,
   gitTokenSecretName,
   isSshUrl,
@@ -169,15 +170,23 @@ export type { ModelUsage } from "@jr2/agent-protocol/wire";
 export type { CommandView } from "./effects/command-pods.ts";
 export { targetText } from "./effects/effect.ts";
 export { EffectStateShape, MAC_PATH } from "./effects/effector-wire.ts";
+export { FUNCTION_PORT, MAX_ASSEMBLY_TREE_BYTES } from "./effects/function-wire.ts";
 
 // authoring: what the load walk reads off a Machine, and the port of a Sandbox.
 export { openBodiesOf } from "./authoring/open-body.ts";
-export { asMachine, partsOf } from "./authoring/parts.ts";
-export type { CarriedEffect, CarriedImage, CarriedRepo, CarriedSize, WorkspacePod } from "./authoring/parts.ts";
+export { asMachine, partsOf, withCallsOf } from "./authoring/parts.ts";
+export type {
+  CarriedEffect,
+  CarriedImage,
+  CarriedRepo,
+  CarriedScript,
+  CarriedSize,
+  WorkspacePod,
+} from "./authoring/parts.ts";
 export type { Continuity, PlaceRequest, ProvisionedRepo, SandboxPort } from "./authoring/workspace.ts";
 
 // cluster: the views of the objects, and the listener for Harnesses with its keys.
-export { commandView } from "./cluster/command-object.ts";
+export { assemblyCommandId, commandView } from "./cluster/command-object.ts";
 export { HARNESS_LISTENER_PORT, harnessListener } from "./cluster/harness-listener.ts";
 export { placementKey, placementSeed } from "./cluster/placement-key.ts";
 export { assemblyWorkspaceId, statusText, workspaceView } from "./cluster/workspace-object.ts";
@@ -205,7 +214,11 @@ export {
   standingPoolLines,
   standingPoolRefusals,
 } from "./assembly/assembly-checks.ts";
-export { packAssembly } from "./assembly/assembly-tar.ts";
+export type { LoadedWorkflow } from "./assembly/assembly-checks.ts";
+export type { EffectMarker, ScriptProgram } from "./effects/effect.ts";
+export { functionRefusals, functionViews, scriptNodeClasses } from "./assembly/functions.ts";
+export type { QueryView, ScriptView } from "./assembly/functions.ts";
+export { packAssembly, packFunctionTree } from "./assembly/assembly-tar.ts";
 export type { AssemblyView } from "./assembly/assembly.ts";
 export {
   claimedNamesOf,
@@ -232,6 +245,7 @@ export type {
   GateInboxEntry,
   GateView,
   RunChild,
+  RunFunction,
   RunObservation,
   RunStatus,
   RunWaiting,
@@ -273,9 +287,15 @@ export { defaultImageContext, discoverModules, loadCharts, loadWorkflows } from 
 export type { AgentLogic, AgentRunReceiveEvent } from "./turns/actor.ts";
 export type { EventDef } from "./turns/define-event.ts";
 export type { FailSlot, FailureInput } from "./turns/fail.ts";
-export type { Arg, EffectLogic, EffectSnapshot, Unknown } from "./effects/effect.ts";
-export type { OpenSecret, OpenSecretMark, Secret, Text } from "./effects/http-parts.ts";
+export type { CommandInput, CommandWorktree, NotWorktreeKeys, OpenCommandInput } from "./effects/command-parts.ts";
+export type { Arg, EffectLogic, EffectSnapshot, OnlyReads, Unknown } from "./effects/effect.ts";
+export type { HttpOpenParts, OpenSecret, OpenSecretMark, Secret, Text } from "./effects/http-parts.ts";
+export type { McpCallOutput } from "./effects/effector-wire.ts";
+export type { McpOpenParts } from "./effects/mcp-effect.ts";
+export type { OpenEffect } from "./effects/open-effect.ts";
 export type { PushInput } from "./effects/sandbox-effect.ts";
+export type { NoInput, QueryEffect } from "./effects/query-effect.ts";
+export type { ScriptEffect } from "./effects/script-effect.ts";
 export type { GateSlot, PlainGate } from "./authoring/gate.ts";
 export type { OpenBodyLogic } from "./authoring/open-body.ts";
 export type { PoolMachine, StandingPoolMachine } from "./authoring/pool.ts";

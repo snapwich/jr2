@@ -1,0 +1,5 @@
+{
+  "call": "read",
+  "path": "package.json",
+  "maxOutput": 1048576
+}

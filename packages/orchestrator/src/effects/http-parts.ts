@@ -10,13 +10,32 @@ import {
   isEffectHeader,
   type TextPart,
   type HttpMethod,
+  type HttpOutput,
+  type HttpWireOutput,
   type WireAuth,
   type HttpStartRequest,
   type WireBody,
 } from "./effector-wire.ts";
 import { open } from "../turns/open.ts";
 import type { z } from "zod";
-import type { Duration, HttpParts, OpenHttpParts, EffectLogic } from "./effect.ts";
+import {
+  INVALID,
+  type Duration,
+  type EffectLogic,
+  type HttpParts,
+  type OnlyReads,
+  type OpenHttpParts,
+} from "./effect.ts";
+import {
+  authorMaxBody,
+  marksOf,
+  maxBodyOf,
+  outputMark,
+  parseText,
+  stateBounds,
+  type AnswerBounds,
+  type Parsed,
+} from "./output-schema.ts";
 import type { AnyWorktreePath } from "./worktree.ts";
 import { openPartsOf, openEffectLogic, effectBindingShape } from "./open-effect.ts";
 
@@ -25,7 +44,7 @@ import { openPartsOf, openEffectLogic, effectBindingShape } from "./open-effect.
 // Naming it in an Effect is what places it in that Effect's Effector (ADR-0068). On the wire it is
 // a name.
 /** What `secret("name")` gives: an Effect secret, by its name in the `secrets` list of
- * `jr2.config.ts`. Put it in an Effect's `auth`, a header, a `text` or a command's `env`. Its
+ * `jr2.config.ts`. Put it in an Effect's `auth`, a header, a `text` or a command's `secrets`. Its
  * `.path` is the path of a file that holds the value. The value stays in the Effector, so the
  * Machine and the Agent never see it. */
 export type Secret = { readonly secret: string; readonly path: { readonly secret: string; readonly path: true } };
@@ -49,7 +68,7 @@ export type OpenSecretMark = { readonly [openSecretMark]: true };
  * mark `secret(open)` carries may not be present. One type for the definition and the binding. */
 export type NamedSecret = Secret & { readonly [K in keyof OpenSecretMark]?: never };
 
-/** `secret(open)`: a secret a packaged Machine names in its auth, a header or a command's env, and
+/** `secret(open)`: a secret a packaged Machine names in its auth, a header or a command's `secrets`, and
  * leaves for its composer to name (ADR-0054). */
 export type OpenSecret = {
   readonly secret: string;
@@ -70,16 +89,16 @@ const openSecretOf = new WeakMap<object, object>();
 
 /**
  * Name an Effect secret: `secret("jira")`. The name is the `name` of an entry in the `secrets`
- * list of `jr2.config.ts`. The Effector reads the value and puts it into the call, or into the env
- * of a `command`. The Agent never reads it, and the Orchestrator never holds it.
+ * list of `jr2.config.ts`. The Effector reads the value and puts it into the call, or into the
+ * Command pod of a `command`. The Agent never reads it, and the Orchestrator never holds it.
  *
- * Use it in `bearer`, `basic` or `text`, or in the `env` of a `command`. In an `env`,
+ * Use it in `bearer`, `basic` or `text`, or in the `secrets` of a `command`. In `secrets`,
  * `secret("x")` gives the value, and `secret("x").path` gives the path of a file that holds the
- * value.
+ * value. A `command` can also have it in the `text` of a file of its `files`.
  *
  * `secret(open)` leaves the name to the composer of a packaged Machine, who binds it one time:
  * `customize(machine, { effects: { <slot>: { secret: "<name>" } } })`. An Effect can have one Open
- * secret, in its `auth`, a header or its `env`. A url cannot have one: leave the whole url Open
+ * secret, in its `auth`, a header or its `secrets`. A url cannot have one: leave the whole url Open
  * (`url: open`) instead.
  *
  * It refuses, when you call it:
@@ -104,7 +123,7 @@ const openSecretOf = new WeakMap<object, object>();
  *
  * @param name - The name of an entry in the `secrets` list.
  * @returns The Effect secret, for an Effect. Its `.path` names the file of the secret, for the
- *   `env` of a `command`.
+ *   `secrets` of a `command`.
  *
  * @example
  * ```ts
@@ -129,7 +148,7 @@ const openSecretOf = new WeakMap<object, object>();
  *     cut: worktree(),
  *     // The command reads the file at $KUBECONFIG. The Agent does not read the secret.
  *     deploy: command(["kubectl", "apply", "-f", "k8s/"], {
- *       env: { KUBECONFIG: secret("kube").path },
+ *       secrets: { KUBECONFIG: secret("kube").path },
  *     }),
  *     fail: fail(),
  *   },
@@ -172,8 +191,8 @@ export function secret(name: string): Secret;
  * } } })`. {@link secret} tells the rest, and what it refuses.
  *
  * @param name - `open`.
- * @returns The Open secret, for an Effect. Its `.path` names the file of the secret, for the `env`
- *   of a `command`.
+ * @returns The Open secret, for an Effect. Its `.path` names the file of the secret, for the
+ *   `secrets` of a `command`.
  *
  * @see docs/concepts/secrets-and-trust.md
  * @see docs/guides/bind-open-parts.md
@@ -197,8 +216,8 @@ export function secret(name: string | typeof open): Secret | OpenSecret {
         "it is the file the Effector reads it from (ADR-0068)",
     );
   }
-  // `.path` names the secret's FILE in the Effector's own mount, for a credentialed command's env
-  // (ADR-0067): `env: { KUBECONFIG: secret("kube").path }`. Not enumerable, so a definition's plain
+  // `.path` names the secret's FILE in the Command pod's own mount, for a command's `secrets`
+  // (ADR-0067): `secrets: { KUBECONFIG: secret("kube").path }`. Not enumerable, so a definition's plain
   // data never carries it.
   const s = { secret: name } as Secret;
   Object.defineProperty(s, "path", { value: Object.freeze({ secret: name, path: true as const }), enumerable: false });
@@ -235,9 +254,11 @@ function partOf(s: Secret): TextPart {
 
 /**
  * Make a string from literal text and Effect secrets, as a tagged template:
- * `` text`Token ${secret("x")}` ``. The Effector puts in the value of each secret when it makes
- * the call. Use it for a url with a secret in its path, or for a header value. Use it also for
- * `auth`, where it is the whole `Authorization` header, or for a part of `basic`.
+ * `` text`Token ${secret("x")}` ``. For an `http` Effect, the Effector puts in the value of each
+ * secret when it makes the call. Use it for a url with a secret in its path, or for a header value. Use it also for
+ * `auth`, where it is the whole `Authorization` header, or for a part of `basic`. In a `command`, use
+ * it for the `text` of a file of `files`: jr2 puts in the value when it writes the file in the Command
+ * pod.
  *
  * It refuses a `${…}` that is not a `secret(...)` or a string: `` text`…`: a value is a
  * secret("name") or a string, got <value> ``.
@@ -463,7 +484,7 @@ function asText(v: string | Secret | Text): Text {
 /** A value of a file body's part: as written, or from the Effect's input. */
 export type FromInput<S, T> = T | ((input: S extends z.ZodType ? z.infer<S> : void) => T);
 
-/** `file(path, { segments?, contentType? })`: a Worktree file as an `http` body. */
+/** `file(path, { segments?, contentType?, sha256? })`: a Worktree file as an `http` body. */
 export type FileBody<S extends z.ZodType | undefined = undefined> = {
   readonly file: {
     /** The file, relative to the Worktree that `worktree` of the Effect's input names, or to `/work`
@@ -475,6 +496,9 @@ export type FileBody<S extends z.ZodType | undefined = undefined> = {
     /** The content type of the body. Write it or a `content-type` header, not both. With neither,
      * it is `application/octet-stream`. */
     readonly contentType?: string;
+    /** The expected sha256: 64 lowercase hex characters. With another value, or bytes with another
+     * sha256, nothing is sent, and the output is `refused`. */
+    readonly sha256?: FromInput<S, string>;
   };
 };
 
@@ -484,18 +508,25 @@ export type FileBody<S extends z.ZodType | undefined = undefined> = {
  * Repo Slots, the invoke's input names the Worktree: `input: { worktree: "/work/app/fix" }`. It is a
  * Worktree that a cut of this run made. That Effector opens the file in that Worktree and sends it.
  * In a Workspace with no Repo Slot, the input names no `worktree`, and the path is relative to
- * `/work`, the folder that its steps share. Use it with `PUT`, `POST` or `PATCH`. `path` and
- * `segments` can be functions of the input of the Effect.
+ * `/work`, the folder that its steps share. Use it with `PUT`, `POST` or `PATCH`. `path`,
+ * `segments` and `sha256` can be functions of the input of the Effect.
+ *
+ * With `sha256`, the Effector holds the whole file and compares its sha256 before it sends a byte.
+ * So an Agent cannot change the file between the state that approved it and the call. The output of
+ * a call with a file has the sha256 of the bytes that were sent, in `sha256`.
  *
  * Some inputs, paths and files give the output `refused`, and then nothing is sent. The `worktree`
  * has no cut in this Sandbox: `no cut made <path> in this Sandbox: cut it with worktree(); nothing
  * was sent`. Or the input names a `worktree` in a Workspace with no Repo Slot. Or the path has a
  * symlink in it, has `..`, or is absolute. Or the file is a FIFO, a directory, or a file with more
- * than one link.
+ * than one link. Or the file does not have the expected `sha256`, or the expected value is not 64
+ * lowercase hex characters.
  *
  * It refuses, when you call it:
  * - a path that is not a string or a function: `file(path): the path is a string, or a function of
  *   the Effect's input that returns one`
+ * - a `sha256` with the value `undefined`: `file(path, { sha256 }): the expected sha256 is a string,
+ *   or a function of the Effect's input that returns one — leave the key out to expect none`
  *
  * And when `http` takes the definition:
  * - a method other than `PUT`, `POST` and `PATCH`: `http({ method: "<method>", body: file(...) }):
@@ -604,6 +635,12 @@ export function file<S extends z.ZodType | undefined = undefined>(
      * `content-type` header.
      */
     contentType?: string;
+    /**
+     * The sha256 that the file must have: 64 lowercase hex characters. A string, or a function of
+     * the input of the Effect that gives one. With another value, or a file with another sha256,
+     * nothing is sent, and the output is `refused`.
+     */
+    sha256?: FromInput<S, string>;
   } = {},
 ): FileBody<S> {
   // The Workspace's Effector opens the file beneath the Worktree with no symlink at any component
@@ -611,13 +648,26 @@ export function file<S extends z.ZodType | undefined = undefined>(
   if (typeof path !== "string" && typeof path !== "function") {
     throw new Error("file(path): the path is a string, or a function of the Effect's input that returns one");
   }
+  checkExpectedSha256(options);
   return {
     file: {
       path,
       ...(options.segments !== undefined ? { segments: options.segments } : {}),
       ...(options.contentType !== undefined ? { contentType: options.contentType } : {}),
+      ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     },
   };
+}
+
+/** Refuses the key `sha256` with no value: a lost value is never "no check" (ADR-0068). `httpParts` asks too, for a
+ * body that an author wrote with no `file()`. */
+function checkExpectedSha256(options: { readonly sha256?: unknown }): void {
+  if ("sha256" in options && typeof options.sha256 !== "string" && typeof options.sha256 !== "function") {
+    throw new Error(
+      "file(path, { sha256 }): the expected sha256 is a string, or a function of the Effect's input that returns " +
+        "one — leave the key out to expect none",
+    );
+  }
 }
 
 /** The methods that send a file body. */
@@ -629,10 +679,16 @@ const FILE_METHODS: readonly HttpMethod[] = ["PUT", "POST", "PATCH"];
  * each run. The definition fixes the rest. */
 export type HttpRequestParts = {
   /**
-   * Path segments that jr2 adds to the end of the url. jr2 encodes each segment. A segment that
-   * is `.`, `..` or empty gives the output `refused`, and nothing is sent.
+   * Path segments that jr2 adds to the end of the url. jr2 encodes each segment. A segment that is
+   * empty, or that has a part `.` or `..` when it is split at each slash and each backslash, gives
+   * the output `refused`, and nothing is sent.
    */
   path?: readonly string[];
+  /**
+   * Query parameters that jr2 adds to the url, each value a string. jr2 encodes each key and each
+   * value. A key that the url of the definition has gives the output `refused`, and nothing is sent.
+   */
+  query?: Readonly<Record<string, string>>;
   /** A JSON body. Do not give `text` too. When it starts, the Effect refuses both: ``http:
    * `request` returned both json and text``. */
   json?: unknown;
@@ -641,13 +697,17 @@ export type HttpRequestParts = {
 };
 
 /** An `http` Effect's definition. */
-export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
+export type HttpDefinition<
+  S extends z.ZodType | undefined = undefined,
+  M extends HttpMethod = HttpMethod,
+  O extends z.ZodType | undefined = undefined,
+> = {
   /**
    * The HTTP method: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`. It refuses
    * another: `http({ method: "<method>" }): the method is one of GET, HEAD, POST, PUT, PATCH,
    * DELETE, OPTIONS`.
    */
-  method: HttpMethod;
+  method: M;
   // The scheme and host are literal so that no param reaches the host (ADR-0068); an Open url is
   // bound once by the composer, never per run (ADR-0054).
   /**
@@ -697,21 +757,29 @@ export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
   input?: S;
   /**
    * A function that makes the part of the request that changes for each run, from the input:
-   * `path` segments, and a `json` or `text` body. It cannot change the host, a header or an
-   * Effect secret. Do not write it beside `body`.
+   * `path` segments, `query` parameters, and a `json` or `text` body. It cannot change the host, a
+   * header or an Effect secret. Do not write it beside `body`.
    */
   request?: (input: S extends z.ZodType ? z.infer<S> : void) => HttpRequestParts;
   // A file body is an ADR-0067 Effect: the Effector of the Workspace sends it.
   /**
-   * A Worktree file as the body: `file(path, { segments?, contentType? })`. The Effect then
+   * A Worktree file as the body: `file(path, { segments?, contentType?, sha256? })`. The Effect then
    * runs in the Effector of its Workspace. Under a Workspace with Repo Slots, the invoke's
    * input names a Worktree that a cut of this run made, in `worktree`; with none, it refuses when
    * it starts: ``http "<slot>" reads a Worktree file, under a Workspace with Repo Slots, and its
    * input names no `worktree` ``. Do not write `request` beside it: the `segments`
    * of `file` are the path. It refuses another body: ``http({ body }): a body is file(path, {
-   * segments?, contentType? }) — json and text come from `request` ``.
+   * segments?, contentType?, sha256? }) — json and text come from `request` ``.
    */
   body?: FileBody<S>;
+  /**
+   * The zod schema of the answer: a JSON body with a status of 200 to 299. The output then has
+   * `value`, what the schema gives, in place of `body`. When the schema refuses the body, or jr2 cut
+   * it, the output is `invalid`, which has the status: the call went out. Another status stays
+   * `response`, with its `body`, so a Machine can route on a 404. The schema must be synchronous,
+   * and the value must be plain JSON of at most 1 MiB; else the output is `invalid` too.
+   */
+  output?: O;
   /**
    * How long jr2 waits for the answer: a number and a unit, such as `"30s"` or `"2m"`. Default
    * `"30s"`. With no answer in that time, the output is `unknown`. It refuses a value that is not
@@ -720,9 +788,11 @@ export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
    */
   timeout?: Duration;
   /**
-   * The largest number of bytes of a text response body that the output keeps. Default 65536.
-   * When jr2 cuts the body, `truncated` is `true`. It refuses a value that is not a positive whole
-   * number: `http({ maxBody }): a positive number of bytes`.
+   * The largest number of bytes of a text response body that jr2 reads. Default 65536 (64 KiB), and
+   * 1048576 (1 MiB) with an `output` schema; for a call of a Query, 4194304 (4 MiB). When jr2 cuts the body, `truncated` is `true`, or, with
+   * an `output` schema, the output is `invalid`. It refuses a value that is not a positive whole
+   * number, or that is more than 16 MiB: `http({ maxBody }): a positive number of bytes, at most
+   * 16777216 (16 MiB)`.
    */
   maxBody?: number;
   // The restore rule (ADR-0067): a restore that finds no replica holding the call sends it again
@@ -733,7 +803,40 @@ export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
    * out. Then it sends an idempotent call again, and gives any other call the output `unknown`.
    */
   idempotent?: boolean;
+  /**
+   * Only with `POST`. `true` is your statement that the call changes nothing, for example a search.
+   * It implies `idempotent`. jr2 does not check what the server does.
+   *
+   * It refuses:
+   * - another method: ``http({ method: "<method>", reads }): `reads` is for a POST that changes
+   *   nothing — a GET or a HEAD that is safe to send again is `idempotent: true`, and another method
+   *   is a write (ADR-0067)``
+   * - `idempotent: false` beside it: ``http({ reads }): `reads: true` says that the call changes
+   *   nothing, so it is safe to send again — do not write `idempotent: false` beside it (ADR-0067)``
+   */
+  reads?: M extends "POST" ? boolean : never;
 };
+
+/** A definition with each of its schemas, whatever they are: what the code of the kind reads.
+ *
+ * @internal */
+export type AnyHttpDefinition<S extends z.ZodType | undefined = z.ZodType | undefined> = HttpDefinition<
+  S,
+  HttpMethod,
+  z.ZodType | undefined
+>;
+
+/** The mark of an `http` that a Query can call: GET or HEAD with `idempotent: true`, or POST with `reads: true`, and no
+ * file as the body.
+ *
+ * @internal */
+export type HttpReads<D> = D extends { readonly body: object }
+  ? unknown
+  : D extends { readonly method: "GET" | "HEAD"; readonly idempotent: true }
+    ? OnlyReads
+    : D extends { readonly method: "POST"; readonly reads: true }
+      ? OnlyReads
+      : unknown;
 
 /** @internal */
 export type HttpInput<S> = S extends z.ZodType ? z.infer<S> : void;
@@ -744,10 +847,9 @@ export type HttpInput<S> = S extends z.ZodType ? z.infer<S> : void;
 export type HttpFileInput<S> = (S extends z.ZodType ? z.infer<S> : unknown) & { worktree?: AnyWorktreePath };
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_MAX_BODY = 65_536;
 
 /** The definition's plain data, checked: every refusal names what to write instead. */
-export function httpParts<S extends z.ZodType | undefined>(def: HttpDefinition<S>): HttpParts {
+export function httpParts<S extends z.ZodType | undefined>(def: AnyHttpDefinition<S>): HttpParts {
   if (!(HTTP_METHODS as readonly string[]).includes(def.method)) {
     throw new Error(`http({ method: "${def.method}" }): the method is one of ${HTTP_METHODS.join(", ")}`);
   }
@@ -811,14 +913,19 @@ export function httpParts<S extends z.ZodType | undefined>(def: HttpDefinition<S
   const named = secrets.filter((name) => name !== OPEN_SECRET);
   secrets.splice(0, secrets.length, ...named);
   for (const name of secrets) secret(name);
-  const maxBody = def.maxBody ?? DEFAULT_MAX_BODY;
-  if (!Number.isInteger(maxBody) || maxBody <= 0) throw new Error("http({ maxBody }): a positive number of bytes");
+  if (def.reads !== undefined && def.method !== "POST") {
+    throw new Error(
+      `http({ method: "${def.method}", reads }): \`reads\` is for a POST that changes nothing — a GET or a HEAD that is ` +
+        "safe to send again is `idempotent: true`, and another method is a write (ADR-0067)",
+    );
+  }
   const body = def.body?.file;
   if (def.body !== undefined && (typeof body !== "object" || body === null)) {
     throw new Error(
-      "http({ body }): a body is file(path, { segments?, contentType? }) — json and text come from `request`",
+      "http({ body }): a body is file(path, { segments?, contentType?, sha256? }) — json and text come from `request`",
     );
   }
+  if (body) checkExpectedSha256(body);
   if (body && !FILE_METHODS.includes(def.method)) {
     throw new Error(
       `http({ method: "${def.method}", body: file(...) }): a file body is sent with ${FILE_METHODS.join(", ")} (ADR-0068)`,
@@ -846,8 +953,9 @@ export function httpParts<S extends z.ZodType | undefined>(def: HttpDefinition<S
     secrets,
     inputKeys: inputKeysOfSchema(def.input),
     timeoutMs: def.timeout === undefined ? DEFAULT_TIMEOUT_MS : parseDuration(def.timeout),
-    maxBody,
-    idempotent: def.idempotent === true,
+    ...authorMaxBody("http", def.maxBody),
+    ...marksOf("http({ reads })", def),
+    ...outputMark("http({ output })", def.output),
     ...(opened ? { openSecret: true as const } : {}),
     ...(body
       ? {
@@ -868,7 +976,7 @@ const OPEN_PROBE_URL = "https://open.invalid";
  * secrets its headers and auth name, and the sentinel where the url and its target go. The
  * secrets the bound url names join when `customize()` binds it.
  */
-export function openHttpParts<S extends z.ZodType | undefined>(def: HttpDefinition<S>): OpenHttpParts {
+export function openHttpParts<S extends z.ZodType | undefined>(def: AnyHttpDefinition<S>): OpenHttpParts {
   const { url: _url, target: _target, ...rest } = httpParts({ ...def, url: OPEN_PROBE_URL });
   return { ...rest, url: open, target: open };
 }
@@ -881,8 +989,8 @@ export function openHttpParts<S extends z.ZodType | undefined>(def: HttpDefiniti
  * Effect still Open in the other.
  */
 export function openHttpOf<S extends z.ZodType | undefined>(
-  def: HttpDefinition<S>,
-  rebuild: (def: HttpDefinition<S>) => unknown,
+  def: AnyHttpDefinition<S>,
+  rebuild: (def: AnyHttpDefinition<S>) => unknown,
 ): EffectLogic<unknown, unknown> | undefined {
   const parts = def.url === open ? openHttpParts(def) : httpParts(def);
   const opened = openPartsOf(parts);
@@ -893,7 +1001,7 @@ export function openHttpOf<S extends z.ZodType | undefined>(
         `an http Effect's Open parts are its url and its secret — bind it with ${effectBindingShape(opened)}, not an argv`,
       );
     }
-    let bound: HttpDefinition<S> = def;
+    let bound: AnyHttpDefinition<S> = def;
     if (binding.url !== undefined) bound = { ...bound, url: binding.url };
     if (binding.secret !== undefined) {
       const headers = bindOpenSecretIn(bound.headers, binding.secret);
@@ -947,12 +1055,22 @@ function inputKeysOfSchema(schema: z.ZodType | undefined): string[] {
   return shape && typeof shape === "object" ? Object.keys(shape) : [];
 }
 
+function isRecordOfStrings(v: unknown): boolean {
+  return (
+    typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((s) => typeof s === "string")
+  );
+}
+
 /** The wire request for one run: the definition's parts, and `request`'s from the input. */
-export function startRequestOf(parts: HttpParts, run: HttpRequestParts): HttpStartRequest {
+export function startRequestOf(parts: HttpParts, run: HttpRequestParts, maxBody = maxBodyOf(parts)): HttpStartRequest {
   const path = run.path === undefined ? undefined : [...run.path];
   if (path !== undefined && !path.every((seg) => typeof seg === "string")) {
     throw new Error("http: `request` returned a path that is not a list of strings");
   }
+  if (run.query !== undefined && !isRecordOfStrings(run.query)) {
+    throw new Error("http: `request` returned a query that is not a record of strings");
+  }
+  const query = run.query === undefined ? undefined : { ...run.query };
   if (run.json !== undefined && run.text !== undefined) throw new Error("http: `request` returned both json and text");
   const body: WireBody | undefined =
     run.json !== undefined ? { json: run.json } : run.text !== undefined ? { text: run.text } : undefined;
@@ -961,12 +1079,36 @@ export function startRequestOf(parts: HttpParts, run: HttpRequestParts): HttpSta
     method: parts.method,
     url: [...parts.url],
     ...(path?.length ? { path } : {}),
+    ...(query && Object.keys(query).length ? { query } : {}),
     ...(Object.keys(parts.headers).length ? { headers: { ...parts.headers } as Record<string, TextPart[]> } : {}),
     ...(parts.auth ? { auth: parts.auth } : {}),
     ...(body ? { body } : {}),
     timeoutMs: parts.timeoutMs,
-    maxBody: parts.maxBody,
+    maxBody,
   };
+}
+
+/** The output of the Machine for an answer of the Effector (ADR-0067). With an `output` schema, a status of 200 to 299
+ * gives `value` in place of the body, or `invalid`, which keeps the status: the call went out. */
+export function httpAnswerOf(
+  schema: z.ZodType | undefined,
+  parts: HttpParts,
+  output: HttpWireOutput,
+  bounds: AnswerBounds = stateBounds(parts),
+): HttpOutput<unknown> {
+  if (schema === undefined || output.outcome !== "response" || output.status < 200 || output.status > 299)
+    return output;
+  const { body, truncated, ...answer } = output;
+  const parsed: Parsed = truncated
+    ? {
+        reason: `the body was cut: it is longer than maxBody (${bounds.maxBody} bytes), or it stopped before its end`,
+      }
+    : body === undefined
+      ? { reason: `the body is not text (content type "${answer.contentType}", ${answer.size} bytes)` }
+      : parseText(schema, "the body", body, bounds.maxValue);
+  return "value" in parsed
+    ? { ...answer, value: parsed.value }
+    : { ...answer, outcome: INVALID, reason: parsed.reason };
 }
 
 function parseDuration(d: Duration): number {

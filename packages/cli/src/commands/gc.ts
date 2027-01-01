@@ -2,7 +2,7 @@
 // no live thing holds, swept off-cycle. An escape hatch for "disk is full now", not a step in any
 // workflow — `jr2 up` and `jr2 down` already sweep images at the two moments the root set moves. First,
 // in each Instance's namespace (instance-gc.ts): the Workspace objects past their shutdown time, the
-// Command objects whose Workspace no run holds, the converged ConfigMaps of Assemblies that nothing
+// Command objects whose Workspace no run holds, the Function objects that no run can use, the converged ConfigMaps of Assemblies that nothing
 // holds, and the Repo cache's own `gc`, which keeps each Repo that a held Assembly binds and each one
 // that a Custodian asked for within `--repo-ttl` (default 7d). Then the image sweep, whose roots are
 // now smaller by what went; in a dry run, by what would go, so that a dry run names the images that the real run takes.

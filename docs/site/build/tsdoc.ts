@@ -221,6 +221,21 @@ export function typeAliasSignature(d: ts.TypeAliasDeclaration | ts.InterfaceDecl
   return declaredText(d);
 }
 
+/** The fields that a class declares, with no constructor and no method: a reader catches the class, and reads them. */
+export const classFields = (d: ts.ClassDeclaration): ts.PropertyDeclaration[] =>
+  d.members.filter(ts.isPropertyDeclaration);
+
+/** A class as its heritage and its fields, comments and values dropped. */
+export function classSignature(d: ts.ClassDeclaration): string {
+  const heritage = (d.heritageClauses ?? []).map((h) => ` ${partText(h)}`).join("");
+  const fields = classFields(d).map((f) => {
+    const type = f.type ? typeText(f.type) : f.initializer ? f.initializer.getText() : "unknown";
+    const readonly = f.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ? "readonly " : "";
+    return `  ${readonly}${f.name.getText()}${f.questionToken ? "?" : ""}: ${type};\n`;
+  });
+  return `class ${d.name?.getText() ?? ""}${heritage} {\n${fields.join("")}}`;
+}
+
 /** A variable's signature: its annotation, or its inferred type when that is short, or the name
  * of that type when it is not. */
 export function variableSignature(p: Program, d: ts.VariableDeclaration, sym: ts.Symbol): string {

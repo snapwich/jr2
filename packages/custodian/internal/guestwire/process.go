@@ -18,8 +18,11 @@ type Spawn struct {
 	// SecretEnv names variables whose values the guest agent of a Command pod reads from the pod's
 	// secret files (ADR-0068): never a value on the wire.
 	SecretEnv map[string]*guestpb.SecretRef
+	// Cwd is the folder that the process starts in. With CwdNoLink no part of its path is a link: the guest agent
+	// opens it so, and refuses a link that a program of the pod put there after the caller judged the path.
 	Cwd       string
-	// Stdin is written to the process's stdin, which then ends. Nil: no stdin.
+	CwdNoLink bool
+	// Stdin is written to the process's stdin, which then ends. Nil: its stdin is /dev/null.
 	Stdin []byte
 	// Stdout takes the output, at most MaxStdout bytes: more ends the process (ErrTooLarge).
 	Stdout    io.Writer
@@ -31,11 +34,15 @@ type Spawn struct {
 // request is the Spawn frame of s. Each process of the Effector ends with the connection, so nothing that the
 // Effector started runs on where it cannot be read.
 func (s Spawn) request() *guestpb.ToGuest {
-	return &guestpb.ToGuest{Frame: &guestpb.ToGuest_Spawn{Spawn: &guestpb.Spawn{
-		Argv: s.Argv, Env: s.Env, Cwd: &s.Cwd, Stdin: new(s.Stdin != nil), AtEnd: new(guestpb.AtEnd_AT_END_KILL),
-		Oom:          &guestpb.Spawn_OomInherit{OomInherit: &guestpb.Inherit{}},
+	spawn := &guestpb.Spawn{
+		Argv: s.Argv, Env: s.Env, Folder: &guestpb.Spawn_Cwd{Cwd: s.Cwd}, Stdin: new(s.Stdin != nil),
+		AtEnd: new(guestpb.AtEnd_AT_END_KILL), Oom: &guestpb.Spawn_OomInherit{OomInherit: &guestpb.Inherit{}},
 		GuestHarness: new(false), SecretEnv: s.SecretEnv,
-	}}}
+	}
+	if s.CwdNoLink {
+		spawn.Folder = &guestpb.Spawn_CwdNoLink{CwdNoLink: s.Cwd}
+	}
+	return &guestpb.ToGuest{Frame: &guestpb.ToGuest_Spawn{Spawn: spawn}}
 }
 
 // Exit is how a spawned process ended: its code, or the signal that ended it. A code of -1 with no signal: the guest
@@ -133,14 +140,20 @@ func (p *Process) finish(e Exit, err error) {
 	})
 }
 
-// Start starts s and waits until it started. out gets each part of its output as it comes, on the
+// Start starts s, waits until it started, and gives it s.Stdin. out gets each part of its output as it comes, on the
 // connection's reader: a slow out holds the guest agent's sends (and so the process's writes), and
-// it must not call the Conn. s.Stdin, Stdout and MaxStdout are not used. When ctx ends before the
-// start is answered, the process group gets SIGKILL.
+// it must not call the Conn. s.Stdout and MaxStdout are not used. When ctx ends before the
+// start is answered, the process group gets SIGKILL. An error that is not the guest agent's own (*Error) says
+// nothing of whether the process started.
 func (c *Conn) Start(ctx context.Context, s Spawn, out func(stream guestpb.OutputStream, data []byte)) (*Process,
 	error) {
-	s.Stdin = nil
-	return c.start(ctx, s, out)
+	p, err := c.start(ctx, s, out)
+	if err == nil && s.Stdin != nil {
+		// The process runs. A stdin that could not be given is of a ctx or of a connection that ended, which the caller
+		// sees next.
+		_ = p.giveStdin(ctx, s.Stdin)
+	}
+	return p, err
 }
 
 func (c *Conn) start(ctx context.Context, s Spawn, out func(stream guestpb.OutputStream, data []byte)) (*Process,

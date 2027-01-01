@@ -57,7 +57,7 @@ test("each root export has its own page, and its group page and the Authoring su
   const groups = groupSlugs().filter((g) => g !== TYPES_GROUP);
   for (const [name, type] of [...values.map((v) => [v, false] as const), ...types.map((t) => [t, true] as const)]) {
     const file = `${type ? "type-" : ""}${name.toLowerCase()}.md`;
-    assert.match(pageOf(name, type), /^(?:Function|Constant|Type), in `/, `${name} has no page of its own`);
+    assert.match(pageOf(name, type), /^(?:Function|Constant|Class|Type), in `/, `${name} has no page of its own`);
     assert.ok(contents.includes(`[\`${name}\`](authoring-surface/${file})`), `the contents page does not list ${name}`);
     const listed = groups.filter((g) => page(g).includes(`\n- [\`${name}\`](${file}) (`));
     assert.equal(listed.length, 1, `${listed.length} group pages list ${name}`);
@@ -68,6 +68,18 @@ test("each root export has its own page, and its group page and the Authoring su
   }
   // The contents page holds no entry: each name's signature is on its page.
   assert.doesNotMatch(contents, /^```ts$/m);
+});
+
+test("a class shows its heritage and its fields, and neither its constructor nor a value", () => {
+  const text = pageOf("ProgramError");
+  assert.match(
+    text,
+    /^class ProgramError extends Error implements Program \{\n {2}readonly name: "ProgramError";\n {2}readonly ok: boolean;$/m,
+  );
+  assert.doesNotMatch(text, /constructor|override/);
+  // The type that a class implements has a definition on a page.
+  assert.match(pageOf("CallError"), /implements CallFailure/);
+  assert.match(pageOf("CallFailure", true), /Why it is a failure/);
 });
 
 test("the contents page, each group page and each entry page are short enough for one read of a file tool", () => {

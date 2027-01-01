@@ -88,7 +88,7 @@ function readerText(def: MetricDef): string {
       const alert = /^alert: (.+)$/.exec(part);
       if (alert) return `the example alert ${code(alert[1]!)}`;
       const panel = /^([^:]+): (.+)$/.exec(part);
-      return panel ? `the panel "${panel[2]}" of the ${panel[1]} dashboard` : part;
+      return panel ? `the panel "${panel[2]}" of ${panel[1]}` : part;
     })
     .join("; ");
 }
@@ -99,11 +99,10 @@ function renderMetric(def: MetricDef): string {
     ["Samples", sampleNames(def).map(code).join(", ")],
   ];
   const created = createdSample(def);
-  if (created) rows.push(["Created", `${code(created)}, the time that each series was made`]);
+  if (created) rows.push(["Created", code(created)]);
   if (def.unit) rows.push(["Unit", def.unit]);
   rows.push(["Labels", labelsText(def)]);
-  if (def.buckets)
-    rows.push(["Buckets", [...def.buckets.map(canonicalNumber), "+Inf"].map((b) => code(`le="${b}"`)).join(", ")]);
+  if (def.buckets) rows.push(["Buckets", [...def.buckets.map(canonicalNumber), "+Inf"].map(code).join(", ")]);
   const zeros = zerosText(def);
   if (zeros) rows.push(["Starts at 0", zeros]);
   rows.push(["Shown on", readerText(def)]);
@@ -126,9 +125,9 @@ export function renderMetrics(ctx: RefContext): string {
       });
   const intro = [
     `The metrics of an Instance (${adrLinks(ctx, ["0087"], METRICS_PAGE, METRICS_FILE)}). The Orchestrator serves them at ${code(`GET ${METRICS_PATH}`)} on its port ${METRICS_PORT}, which the Service ${code("jr2-orchestrator")} names ${code("metrics")}. The text is OpenMetrics 1.0. The port asks for no token, and the Orchestrator's NetworkPolicy admits it from each source. ${code("jr2 up")} writes a ServiceMonitor for the Prometheus Operator only when the config sets ${code("metrics.serviceMonitor")}.`,
-    `A query names a sample, not the family. A counter's sample is the family name and ${code("_total")}. A histogram's samples are ${code("_bucket")}, ${code("_count")} and ${code("_sum")}. The info metric's sample is ${code("_info")}, with the value 1.`,
+    `A query names a sample, not the family. A counter's sample is the family name and ${code("_total")}. A histogram's samples are ${code("_bucket")}, ${code("_count")} and ${code("_sum")}; a bucket is a value of its label ${code("le")}. The info metric's sample is ${code("_info")}, with the value 1.`,
     `The ${code("_bucket")} line of a histogram carries an exemplar of the last value that fell in that bucket: ${code('# {trace_id="…",run_id="…"} <value> <time>')}, with the time in seconds. ${code("run_id")} is the id of the run that gave the value. ${code("trace_id")} is the [trace id](spans.md) of that run, only while ${code("traces.endpoint")} is set and the run is not a standing run. An exemplar whose names and values have more than 128 characters is left out. A ${code("_count")} or ${code("_sum")} line has no exemplar. A Prometheus keeps exemplars only when its feature ${code("exemplar-storage")} is on.`,
-    `The Kit ships three Grafana dashboards that read these metrics, and each metric below names its panel or its example alert in "Shown on". [See an Instance in Grafana](../guides/see-an-instance-in-grafana.md) tells how to scrape the metrics, load the dashboards and add the alerts.`,
+    `The Kit ships three Grafana dashboards that read these metrics, and each metric below names its panel, with the dashboard, or its example alert in "Shown on". [See an Instance in Grafana](../guides/see-an-instance-in-grafana.md) tells how to scrape the metrics, load the dashboards and add the alerts.`,
   ];
   const counts = [
     "## Counts",

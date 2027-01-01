@@ -51,7 +51,9 @@ export const SANDBOX_API_VERSION = `${SANDBOXES.group}/${SANDBOXES.version}`;
 export const WORKSPACES: KubeKind = { group: "jr2.dev", version: "v1alpha1", plural: "workspaces" };
 /** The Command objects (ADR-0001, ADR-0068): the Orchestrator's ask for one Command pod. */
 export const COMMANDS: KubeKind = { group: "jr2.dev", version: "v1alpha1", plural: "commands" };
-/** The `apiVersion` of the two kinds of `jr2.dev`. */
+/** The Function objects (ADR-0001, ADR-0090): the Orchestrator's ask for one script pod or one query pod. */
+export const FUNCTIONS: KubeKind = { group: "jr2.dev", version: "v1alpha1", plural: "functions" };
+/** The `apiVersion` of the kinds of `jr2.dev`. */
 export const JR2_API_VERSION = `${WORKSPACES.group}/${WORKSPACES.version}`;
 /** The Sandbox pods, which the Orchestrator reads and never writes (ADR-0063). */
 export const PODS: KubeKind = { group: "", version: "v1", plural: "pods" };

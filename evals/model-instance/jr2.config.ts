@@ -39,11 +39,12 @@ export default defineConfig({
   // The @kind Size (ADR-0060): small enough for several trials in flight on one node, and the
   // ceiling the `noticed` claim's memory kill is measured against (ADR-0061).
   sandbox: { resources: { limits: { memory: "1Gi", cpu: "500m" } } },
-  // The `mcp-then-pick` claim's order system (ADR-0079): a fake MCP server the tier serves on the
+  // The order system of the `mcp-then-pick` claim, whose Agent calls it, and of the `chart-borrow`
+  // claim, whose Query does through the Instance Effector (ADR-0079): a fake MCP server the tier serves on the
   // host (`e2e/lib/fake-mcp.ts`), at a url that rides env, as the @kind tier's provider url
   // does: it is deployment-varying, and no definition reads it. This tier has no CA of its own, so
   // the server is plain HTTP and has no secret, which a server with no `secret` may be. In-cluster
-  // the url reads empty, which is safe: the Harness reads what `jr2 up` resolved.
+  // the url reads empty, which is safe: the Harness and the Effector read what `jr2 up` resolved.
   mcp: { orders: { url: process.env.JR2_FAKE_MCP_URL ?? "" } },
   // No `egress` (ADR-0084): the list governs Workspace code alone. The endpoint of a profile with no key and the fake
   // MCP server are hosts that jr2 itself calls, from the Custodian, so neither needs an entry.

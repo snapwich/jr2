@@ -156,7 +156,9 @@ Turn of a guest harness (below).
 - An [Effector](reference/glossary.md#effector) holds each [Effect secret](reference/glossary.md#effect-secret): a key
   that only an [Effect](reference/glossary.md#effect) of your Machine uses, such as a push or a call to an API. The
   Agents cannot use it. A command of your Machine that names an Effect secret runs in a pod of its own, which holds only
-  the secrets that it names.
+  the secrets that it names. A function of your Workflow that starts programs or makes calls also runs in a pod of its
+  own, and it holds no secret. A result that must be true for an approved commit comes from a pod of its own too, on a
+  clean clone of that commit.
 
 The Harness sends each pick to the Orchestrator itself, with a key of its own. The Sandbox holds no key, so code in the
 Sandbox cannot send a pick for an Agent.

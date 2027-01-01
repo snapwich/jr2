@@ -81,7 +81,7 @@ func (r *Runner) PinFromSandbox(ctx context.Context, repo wire.RepoRef, branch s
 
 // ReadPin reads the commit of refs/heads/<branch> of the Agent's git dir by the guest agent of the
 // Sandbox (root is its work root; "" is /work), bounded by PinTimeout: one full commit id, or an
-// error that says why there is none. A push and a credentialed command read their commit so
+// error that says why there is none. A push and a command with a clone read their commit so
 // (ADR-0068).
 func ReadPin(ctx context.Context, sandbox Sandbox, root string, repo wire.RepoRef, branch string) (string, error) {
 	if !gitclean.ValidBranch(branch) {

@@ -129,7 +129,9 @@ The first three errors end with this line:
 - The Trials ran, and a node failed one: `cluster init: <nodes> can serve no Sandbox (ADR-0089)`. The report above it
   gives the cause for each node. The causes are those of the [refusal of `jr2 up`](#rules). Fix the cause, then run
   [`jr2 cluster prove`](../reference/cli.md#cluster-prove). When a lower Level would cover the failure, the next line
-  gives the `jr2 cluster accept` command.
+  gives the `jr2 cluster accept` command. When the last line says
+  `cluster init: <nodes> can serve no query pod (ADR-0089)`, only a [Query](../reference/glossary.md#query) cannot run
+  on those nodes. The lines `left out for a Query` give the cause.
 
 ## Rules
 
@@ -254,6 +256,9 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   `refusing: cannot reach the API server of <context> (<error>). Nothing was applied.` For example, with
   `--context nope`, the error is `error: context "nope" does not exist`. Check the context with
   `kubectl config current-context`. Check that the cluster runs.
+- Each [script pod](../reference/glossary.md#script-pod) and each [query pod](../reference/glossary.md#query-pod) gets
+  the Assembly, without the folder `images/` and `jr2.config.ts`. That part has a limit of 32 MiB:
+  ``refusing: the tree of the Assembly without images/ and jr2.config.ts is <size> (<n> bytes), and the most is <size> (<n> bytes): each script pod and each query pod gets the whole tree (ADR-0090). Its largest parts: <parts>. Remove a dependency that no Workflow needs from `dependencies`, or keep a file out of the Assembly: move it out of the folder of the Instance, or, when the Instance is a member of a pnpm workspace and has no lockfile of its own, leave it out of the `files` list in package.json. Nothing was applied.``
 - The cluster must run Kubernetes 1.30 or later:
   `refusing: <context> runs Kubernetes <version>; jr2 needs Kubernetes 1.30 or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085). Nothing was applied.`
   For kind, install a newer kind release. Then make the cluster again.
@@ -360,6 +365,31 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   before it applies anything, and the same refusal ends with
   ``With operator.manage: false, jr2 up writes no Proof. The cluster's admin runs `jr2 cluster prove`, or `jr2 cluster init` where the cluster has no runtime for Sandboxes. Then run `jr2 up` again. Nothing was applied.``
 
+- When a Machine has a [Query](../reference/glossary.md#query), `jr2 up` tries that a
+  [query pod](../reference/glossary.md#query-pod) is closed, on each node where an ordinary pod lands. An Instance with
+  no Sandbox needs this too. It refuses to converge when each of these nodes fails:
+  `refusing: no node proves that a query pod is closed, which a Query of workflow "<workflow>" requires of the cluster (ADR-0089):`.
+  A line for each node gives the cause, and the last line is
+  ``This Requirement has no lower Level. Fix the cause, then run `jr2 up` again.`` These are the usual causes:
+  - `the seccomp filter that jr2-launch puts on a query pod does not refuse <what>: … The likely cause is an admission webhook that changes the command of the pod, or a container runtime that does not apply the seccomp filter of a process (ADR-0089)`:
+    the pod can get a vsock socket or a new user namespace. Exclude the pods with the label `jr2.dev/role` from the
+    webhook, or use a container runtime that applies the filter, such as containerd with runc.
+  - `the node refuses a query pod a socket on IPv4, which the wire of a function needs: look at the seccomp profile RuntimeDefault of the node's container runtime (ADR-0089)`:
+    the profile of the runtime is too strict. Change it, so that a pod can listen on IPv4.
+  - A cause that contains `jr2.function event=exit step=filter`: `jr2-launch` could not put the filter on, so the
+    program did not start. The kernel of the node, or its container runtime, refuses seccomp filters to a pod.
+  - `… The likely cause is an admission webhook of the cluster that changes each pod: exclude the pods with the label jr2.dev/role from it (ADR-0089)`:
+    the pod would hold what jr2 did not give it. Exclude these pods from the webhook.
+  - The pod reached a target: the CNI does not enforce the policy from the first packet of a pod. The fix is the one of
+    the Fence.
+
+  When some nodes fail and others do not, `jr2 up` continues. The report names each one in a line
+  `left out for a Query: <node>: <cause>`. With `operator.manage: false`, the last line of the refusal is
+  ``With operator.manage: false, jr2 up writes no Proof. The cluster's admin runs `jr2 cluster prove`. Then run `jr2 up` again. Nothing was applied.``
+
+- When a Machine has a Query and no node can hold an ordinary pod, `jr2 up` warns and continues:
+  `warning: query pod: no node runs an ordinary pod right now, so a Query waits for one (ADR-0052)`. Run `jr2 up` again
+  after a node joins, so that the node gets the Proof.
 - When no node can hold a [Sandbox](../reference/glossary.md#sandbox), `jr2 up` warns and continues:
   `warning: no Sandbox node right now — a Sandbox stays Pending until one appears:`. Each line after it gives a node,
   and why a Sandbox cannot use it. For a [Node class](../reference/glossary.md#node-class), the line is
@@ -419,6 +449,13 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   `refusing: the Fence's Trial gave no result in the namespace <namespace>, so jr2 cannot tell whether the Fence holds there (ADR-0084, ADR-0089):`.
   The line of the node gives the cause, such as a node that cannot pull the Harness image, or a quota that refuses the
   pod.
+- When a Machine has a [Script](../reference/glossary.md#script) or a Query, `jr2 up` also tries in the namespace that a
+  pod in the place of a script pod or of a query pod reaches nothing. The refusals have the same form:
+  `refusing: the policy that closes a script pod does not hold in the namespace <namespace> (ADR-0084, ADR-0090):` and
+  `refusing: "A query pod is closed" does not hold in the namespace <namespace> (ADR-0084, ADR-0089):`. The fix is the
+  same too: delete the NetworkPolicy of another owner that admits the traffic. When the Trial gives no result, the text
+  starts with `refusing: the Trial of a script pod gave no result in the namespace <namespace>`, or with
+  `refusing: the Trial of a query pod gave no result in the namespace <namespace>`.
 - The Instance Custodian needs the Fence too. `jr2 up` keeps it off each node where no Trial showed that the Fence
   holds, with a warning:
   `warning: fence: jr2 keeps the Instance Custodian off <nodes>, where no Trial showed that the Fence holds (ADR-0084):`.

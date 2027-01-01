@@ -4,7 +4,7 @@
 // when the server's next answer leaves it out, never through bookkeeping on this side.
 
 import { h, type JSX } from "preact";
-import { may, visibleGates, type GateCard, type Store } from "../store.ts";
+import { lookLine, may, visibleGates, type GateCard, type Store } from "../store.ts";
 import { SchemaForm } from "./schema-form.ts";
 import type { AppApi } from "./app.ts";
 
@@ -103,6 +103,7 @@ function inboxCard(runId: string, workflow: string, view: GateCard, store: Store
           )
         : null,
     ),
+    lookLine(view.look) ? h("div", { class: "dim gate-look" }, lookLine(view.look)) : null,
     view.meta && Object.keys(view.meta).length
       ? h(
           "dl",

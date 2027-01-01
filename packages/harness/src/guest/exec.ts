@@ -31,10 +31,8 @@ import { StringDecoder } from "node:string_decoder";
 import type { ChildPolicy } from "./children.ts";
 import { JoinedText } from "../lib/joined-text.ts";
 import { SpawnLostError, thereIn, type Spawned } from "./spawner.ts";
-import type { ExecOutcome, ExecRead, ExecRequest } from "@jr2/agent-protocol/wire";
+import { MAX_EXEC_KEPT_CHARACTERS, type ExecOutcome, type ExecRead, type ExecRequest } from "@jr2/agent-protocol/wire";
 
-/** Characters of stream an exec keeps for a reader behind it: past this the oldest are dropped. */
-const DEFAULT_MAX_STREAM = 1 << 20;
 /** Settled execs kept for a reader that has not read them yet; past this the oldest go. */
 const DEFAULT_KEEP_SETTLED = 64;
 
@@ -88,7 +86,7 @@ export class Execs {
     this.children = opts.children;
     this.steps = opts.steps;
     this.onSettled = opts.onSettled;
-    this.maxStream = opts.maxStream ?? DEFAULT_MAX_STREAM;
+    this.maxStream = opts.maxStream ?? MAX_EXEC_KEPT_CHARACTERS;
     this.keepSettled = opts.keepSettled ?? DEFAULT_KEEP_SETTLED;
   }
 

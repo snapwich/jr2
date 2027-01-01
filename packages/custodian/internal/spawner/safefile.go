@@ -27,6 +27,7 @@ const (
 	opRename      = "rename"
 	opRemove      = "remove"
 	opDefaultACL  = "default-acl"
+	opFillFile    = "fill-file"
 )
 
 // maxChunksWaiting is how many chunks of one stream write may wait to be written. The caller sends
@@ -357,58 +358,117 @@ func (r *readStream) peekEmpty() bool {
 	return r.credit == 0 && r.end == ""
 }
 
+// newFile is a file that an op makes beneath a root. It stays only when keep closed it.
+type newFile struct {
+	// fd is -1 once it is closed. dirfd is the folder that holds the file by name, and made is the file's fstat.
+	fd, dirfd int
+	name      string
+	made      syscall.Stat_t
+	// settled: the file is kept, or removed.
+	settled bool
+	// folders closes the fds of the folders.
+	folders func()
+}
+
+// createBeneath makes rel beneath root as a new file of mode, less the umask. The caller calls release at the end.
+func createBeneath(op, root, rel string, mode uint32) (*newFile, *safeError) {
+	parts, serr := splitRel(op, rel)
+	if serr != nil {
+		return nil, serr
+	}
+	rootfd, serr := openRoot(op, root)
+	if serr != nil {
+		return nil, serr
+	}
+	dirfd, name, closeDir, serr := parentOf(op, root, rootfd, parts)
+	if serr != nil {
+		_ = syscall.Close(rootfd)
+		return nil, serr
+	}
+	folders := func() {
+		closeDir()
+		_ = syscall.Close(rootfd)
+	}
+	// O_EXCL: a name that is there (a file, a folder, a link) is refused, and a link is never
+	// followed.
+	fd, err := openat2(dirfd, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOCTTY, mode,
+		beneathResolve)
+	if err != nil {
+		folders()
+		return nil, words(op, root, rel, err)
+	}
+	f := &newFile{fd: fd, dirfd: dirfd, name: name, folders: folders}
+	if err := syscall.Fstat(fd, &f.made); err != nil {
+		_ = syscall.Close(fd)
+		folders()
+		return nil, words(op, root, rel, err)
+	}
+	return f, nil
+}
+
+// write writes all of b. It gives how many bytes it wrote.
+func (f *newFile) write(b []byte) (int64, error) {
+	var total int64
+	for len(b) > 0 {
+		n, err := syscall.Write(f.fd, b)
+		if n > 0 {
+			b = b[n:]
+			total += int64(n)
+		}
+		if err == syscall.EINTR || err == syscall.EAGAIN {
+			continue
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// keep closes the file and keeps it. A close that fails removes it.
+func (f *newFile) keep() error {
+	err := syscall.Close(f.fd)
+	f.fd = -1
+	if err != nil {
+		f.abort()
+		return err
+	}
+	f.settled = true
+	return nil
+}
+
+// abort closes the file and removes it, when it is not settled. It goes before the last frame of a call: a caller
+// that reads the error finds no file.
+func (f *newFile) abort() {
+	if f.settled {
+		return
+	}
+	f.settled = true
+	if f.fd >= 0 {
+		_ = syscall.Close(f.fd)
+		f.fd = -1
+	}
+	unlinkIfSame(f.dirfd, f.name, f.made)
+}
+
+// release ends the use of the file: one that is not kept is removed.
+func (f *newFile) release() {
+	f.abort()
+	f.folders()
+}
+
 // streamWrite makes a new file beneath root, writes each chunk to it in order, and answers each
 // count of bytes written. A stream that does not end with its close (a cancel, an error, the end of
 // the connection) removes the file that it made.
 func (s *spawner) streamWrite(call uint32, w *writeStream, root, rel string, mode uint32) {
 	defer s.dropStream(call)
 	const op = opStreamWrite
-	parts, serr := splitRel(op, rel)
+	f, serr := createBeneath(op, root, rel, mode)
 	if serr != nil {
 		s.failWith(call, serr)
 		return
 	}
-	rootfd, serr := openRoot(op, root)
-	if serr != nil {
-		s.failWith(call, serr)
-		return
-	}
-	defer func() { _ = syscall.Close(rootfd) }()
-	dirfd, name, closeDir, serr := parentOf(op, root, rootfd, parts)
-	if serr != nil {
-		s.failWith(call, serr)
-		return
-	}
-	defer closeDir()
-	// O_EXCL: a name that is there (a file, a folder, a link) is refused, and a link is never
-	// followed.
-	fd, err := openat2(dirfd, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOCTTY, mode,
-		beneathResolve)
-	if err != nil {
-		s.failWith(call, words(op, root, rel, err))
-		return
-	}
-	var made syscall.Stat_t
-	if err := syscall.Fstat(fd, &made); err != nil {
-		_ = syscall.Close(fd)
-		s.failWith(call, words(op, root, rel, err))
-		return
-	}
-	// abort closes the file and removes it, before the last frame is sent: a caller that reads the
-	// error finds no file. It does its work once.
-	aborted := false
-	abort := func() {
-		if aborted {
-			return
-		}
-		aborted = true
-		if fd >= 0 {
-			_ = syscall.Close(fd)
-			fd = -1
-		}
-		unlinkIfSame(dirfd, name, made)
-	}
-	defer abort()
+	defer f.release()
 	if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_WriteOpened{WriteOpened: &guestpb.WriteOpened{}}}) {
 		return
 	}
@@ -417,41 +477,29 @@ func (s *spawner) streamWrite(call uint32, w *writeStream, root, rel string, mod
 		chunk, closing, end := w.next()
 		switch {
 		case end == canceled:
-			abort()
+			f.abort()
 			s.fail(call, codeCanceled, op+" "+root+"/"+rel+": the write was cancelled, and the file is removed")
 			return
 		case end != "":
-			abort()
+			f.abort()
 			s.fail(call, codeInvalid, op+" "+root+"/"+rel+": "+end+"; the file is removed")
 			return
 		case closing:
-			err := syscall.Close(fd)
-			fd = -1
-			if err != nil {
-				abort()
+			if err := f.keep(); err != nil {
 				s.failWith(call, words(op, root, rel, err))
 				return
 			}
-			aborted = true // A closed file is kept.
 			s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_WriteEnd{
 				WriteEnd: &guestpb.WriteEnd{Total: new(uint64(total))},
 			}})
 			return
 		}
-		for len(chunk) > 0 {
-			n, err := syscall.Write(fd, chunk)
-			if n > 0 {
-				chunk = chunk[n:]
-				total += int64(n)
-			}
-			if err == syscall.EINTR || err == syscall.EAGAIN {
-				continue
-			}
-			if err != nil {
-				abort()
-				s.failWith(call, words(op, root, rel, err))
-				return
-			}
+		n, err := f.write(chunk)
+		total += n
+		if err != nil {
+			f.abort()
+			s.failWith(call, words(op, root, rel, err))
+			return
 		}
 		if !s.send(call, &guestpb.FromGuest{Frame: &guestpb.FromGuest_Wrote{
 			Wrote: &guestpb.Wrote{Total: new(uint64(total))},

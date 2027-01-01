@@ -82,6 +82,8 @@ import {
 } from "../config/names.ts";
 import { partsOf } from "../authoring/parts.ts";
 import { kubeClient, type KubeClient } from "../cluster/kube-client.ts";
+import { kubeFunctions } from "../cluster/function-kube.ts";
+import type { FunctionPods } from "../effects/function-pods.ts";
 import { kubeWorkspaces, type KubeWorkspacesPort } from "../cluster/workspace-kube.ts";
 import { kubeCommands } from "../cluster/command-kube.ts";
 import type { CommandPods } from "../effects/command-pods.ts";
@@ -181,6 +183,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   const dataPlane = namespace !== undefined;
   let sandbox: KubeWorkspacesPort | undefined;
   let commandPods: CommandPods | undefined;
+  let functionPods: FunctionPods | undefined;
   // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
   // then its wire is the mutual TLS too. Absent: a call to it faults, as no key is known.
   const instanceHarnessKey = env.JR2_INSTANCE_HARNESS_KEY;
@@ -197,6 +200,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // ONE client for the process (ADR-0063): one write cap over every port that writes, and the
     // token read fresh on every request. Nothing is dialed until a port first asks.
     const client = opts.kube ?? kubeClient({ env });
+    // The pods of functions (ADR-0001, ADR-0090): one Function object for each script pod and each query pod; the operator
+    // makes and deletes the pod. `startInstance` stops the port.
+    const pods = (functionPods = kubeFunctions({ namespace, client, signingKey }));
     // The Sandbox port (ADR-0001): one Workspace object for each Sandbox, and its status alone is
     // read. The operator composes the pair from the object and the converged ConfigMap of the
     // Assembly, so this process names no image, no Secret and no Size. Its watch is its own, on the
@@ -211,6 +217,8 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       currentAssembly: () => currentHash,
       // The Instance Harness's key, when `jr2 up` runs it in an Instance Custodian (ADR-0058).
       ...(instanceHarnessKey !== undefined ? { instanceHarnessKey } : {}),
+      // A Workspace that closes takes its script pods with it.
+      onDestroy: (uid) => void pods.releaseWorkspace(uid),
     });
     if (carried.composesSandbox) sandbox.start();
     // The Command pods (ADR-0068): one Command object for each start of a credentialed command,
@@ -285,6 +293,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // credentialed command writes a Command object.
     ...(sandbox ? { sandboxCustodians: sandbox } : {}),
     ...(commandPods ? { commandPods } : {}),
+    ...(functionPods && sandbox ? { functions: { pods: functionPods, workspaceObject: sandbox.workspaceObject } } : {}),
     // The public key of each placement's Harness (ADR-0058): from the status of its Workspace object,
     // and for `instance` from `JR2_INSTANCE_HARNESS_KEY`. Every call of the Harness's wire to a
     // Sandbox goes on the mutual TLS with it, and the listener for Harnesses serves.

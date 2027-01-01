@@ -212,6 +212,24 @@ func TestAPeerWithAnotherKeyGetsNoHelloAndNoFrame(t *testing.T) {
 	}
 }
 
+// ADR-0058: the guest agent keeps no session, so each dial is a full handshake in which the peer
+// proves its key, also toward a peer that gives a ticket (this test's listener gives one).
+func TestTheGuestAgentResumesNoSession(t *testing.T) {
+	key, cert := harnessKey(t)
+	ln := listen(t, cert)
+	start(t, ln.Addr().String(), key)
+	for i := range 3 {
+		p := accept(t, ln)
+		p.hello()
+		// An answer shows that the guest agent read what came before it, the ticket too.
+		p.Ask(&guestpb.Stat{Path: new("/")})
+		if p.conn.(*tls.Conn).ConnectionState().DidResume {
+			t.Fatalf("connection %d resumed a session", i)
+		}
+		_ = p.conn.Close()
+	}
+}
+
 func TestAConnectionThatEndsIsDialedAgainAndItsProcessesRunOn(t *testing.T) {
 	key, cert := harnessKey(t)
 	ln := listen(t, cert)

@@ -8,15 +8,16 @@ import (
 	"testing"
 )
 
-// proxy parses the bytes of Workspace code at the network's edge (ADR-0005), and jr2-probe and jr2-install run beside
-// what they serve, so each links the standard library alone. The Effector and the guest agent link the protobuf module
-// too, for the guest protocol (ADR-0088), and no other one. The images of the first three build with no module proxy.
+// proxy parses the bytes of Workspace code at the network's edge (ADR-0005), and jr2-probe, jr2-install and
+// jr2-launch run beside what they serve or before it, so each links the standard library alone. The Effector and the guest agent link the protobuf module
+// too, for the guest protocol (ADR-0088), and no other one. The images of the first four build with no module proxy.
 func TestEachProgramLinksOnlyTheModulesThatItMay(t *testing.T) {
 	const protobuf = "google.golang.org/protobuf"
 	for program, want := range map[string][]string{
 		"jr2-proxy":   nil,
 		"jr2-probe":   nil,
 		"jr2-install": nil,
+		"jr2-launch":  nil,
 		"effector":    {protobuf},
 		"jr2-guest":   {protobuf},
 	} {

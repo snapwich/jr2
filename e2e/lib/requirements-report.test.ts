@@ -91,3 +91,15 @@ test("a node whose `work` is `group` is read with what it takes (ADR-0005)", () 
     { what: "a Workspace with no Repo Slot", node: "a", why: "work: no default ACL: x" },
   ]);
 });
+
+test("the row of the query pod and each node that is left out for it are read (ADR-0089)", () => {
+  const on = { runtimeClass: "query_pod" };
+  const states = [
+    { ...on, node: "a", proofs: new Map([["query", { level: "full", at }]]), faults: new Map() },
+    { ...on, node: "b", proofs: new Map(), faults: new Map([["query", { cause: "broken", why: "it reached x" }]]) },
+  ];
+  const [part] = reportIn(reportLines({ ...opts, query: { states, workflows: ["ask"] } }).join("\n"));
+  assert.deepEqual(part!.rows.get("query pod"), { state: "proven", text: '1 of 2 nodes (needed by workflow "ask")' });
+  assert.deepEqual(part!.leftOutForQuery, [{ node: "b", why: "query pod: it reached x" }]);
+  assert.deepEqual(part!.leftOut.length, 1);
+});

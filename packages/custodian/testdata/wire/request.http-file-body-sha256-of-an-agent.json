@@ -1,0 +1,24 @@
+{
+  "kind": "http",
+  "method": "PUT",
+  "url": [
+    {
+      "text": "https://files.example.com/reports"
+    }
+  ],
+  "auth": {
+    "bearer": {
+      "secret": "files"
+    }
+  },
+  "body": {
+    "file": {
+      "worktree": "app/jr2-run-1",
+      "path": "dist/report.pdf",
+      "contentType": "application/pdf",
+      "sha256": "none"
+    }
+  },
+  "timeoutMs": 30000,
+  "maxBody": 65536
+}

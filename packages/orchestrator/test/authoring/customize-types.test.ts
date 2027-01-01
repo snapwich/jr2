@@ -321,8 +321,8 @@ const secretive = jr2Setup({
     hook: http({ method: "POST", url: "https://hooks.example.com", auth: bearer(secret(open)) }),
     keyed: http({ method: "GET", url: "https://api.example.com", headers: { "x-api-key": text`${secret(open)}` } }),
     pager: http({ method: "POST", url: open, auth: basic("bot", secret(open)) }),
-    release: command(open, { env: { TOKEN: token, TOKEN_FILE: token.path } }),
-    deploy: command(["make", "deploy"], { env: { KEY: secret(open).path } }),
+    release: command(open, { secrets: { TOKEN: token, TOKEN_FILE: token.path } }),
+    deploy: command(["make", "deploy"], { secrets: { KEY: secret(open).path } }),
     fixed: http({ method: "POST", url: "https://fixed.example.com", auth: bearer(secret("fixed")) }),
   },
 }).createMachine({ id: "secretive", initial: "idle", states: { idle: {} } });

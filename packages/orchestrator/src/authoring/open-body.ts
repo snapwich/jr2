@@ -11,6 +11,7 @@
 import { type AnyStateMachine, type UnknownActorLogic } from "xstate";
 import { type WorkspaceAccess } from "../turns/agent.ts";
 import { type Duration } from "../effects/effect.ts";
+import { functionOf } from "../effects/function-effect.ts";
 
 // ADR-0070: "counters are the Open body's".
 /**
@@ -36,12 +37,13 @@ export type Ceilings = {
 export const MAX_CHART_SIZE = 1024 * 1024;
 
 /** The parts of the Chart wrapper that a Chart can use, by their keys in `actors`, `guards`,
- * `actions` and `delays`. `gates` lends Gate slots (`gate({ … })`) that hear a Hook, by slot name:
- * the door refuses a Chart that invokes one whose `delivers` names an event that is not in the
- * Chart's `events`. `gate: true` lends the Gate, so that a Chart can wait for an answer from
- * outside the run. `fail: true` lends the Part that fails the run, so that a Chart can end its run
- * as a Failure (ADR-0073): the Machine decides which ends a Chart can choose. A Chart can use no
- * other part. */
+ * `actions` and `delays`. `effects` lends Effects, a Script and a Query too: a Chart gives such a
+ * slot its input and routes on its outcome, and it cannot change the function. `gates` lends Gate
+ * slots (`gate({ … })`), each with its Hooks and its look, by slot name: the door refuses a Chart
+ * that invokes one whose `delivers` names an event that is not in the Chart's `events`.
+ * `gate: true` lends the Gate, so that a Chart can wait for an answer from outside the run.
+ * `fail: true` lends the Part that fails the run, so that a Chart can end its run as a Failure
+ * (ADR-0073): the Machine decides which ends a Chart can choose. A Chart can use no other part. */
 export type Lends = {
   agents?: string[];
   effects?: string[];
@@ -207,6 +209,22 @@ export function declarationFaults(decl: unknown): string[] {
   return faults;
 }
 
+/**
+ * The lent Scripts and Queries of each declaration, by name. A declaration is names alone, and the
+ * Chart briefing says how a Chart runs a function only where one is lent (ADR-0070). So
+ * {@link attachLent} says here what the names are, for the author's declaration and for the frozen copy
+ * that the brand holds: the two have one entry.
+ */
+const lentFunctions = new WeakMap<OpenBodyDeclaration, { names?: ReadonlySet<string> }>();
+
+/** The Scripts and the Queries that a body of this declaration lends, in the order of `lends.effects`.
+ * Undefined while no Machine has the body: nothing says then what a lent Effect is. When two
+ * Machines have a body of one declaration, a name counts when it is a function in one of them. */
+export function lentFunctionsOf(decl: OpenBodyDeclaration): readonly string[] | undefined {
+  const names = lentFunctions.get(decl)?.names;
+  return names && (decl.lends.effects ?? []).filter((name) => names.has(name));
+}
+
 /** A copy of the declaration with every list copied and frozen, so the brand cannot change later. */
 export function frozen(decl: OpenBodyDeclaration): OpenBodyDeclaration {
   const lends: Lends = {};
@@ -216,7 +234,7 @@ export function frozen(decl: OpenBodyDeclaration): OpenBodyDeclaration {
   }
   if (decl.lends.gate !== undefined) lends.gate = decl.lends.gate;
   if (decl.lends.fail !== undefined) lends.fail = decl.lends.fail;
-  return Object.freeze({
+  const copy = Object.freeze({
     lends: Object.freeze(lends),
     allows: Object.freeze({
       models: Object.freeze([...decl.allows.models]) as string[],
@@ -224,6 +242,10 @@ export function frozen(decl: OpenBodyDeclaration): OpenBodyDeclaration {
     }),
     ceilings: Object.freeze({ ...decl.ceilings }),
   });
+  const entry = lentFunctions.get(decl) ?? {};
+  lentFunctions.set(decl, entry);
+  lentFunctions.set(copy, entry);
+  return copy;
 }
 
 /** Is this actor logic an Open body slot? A duck test on the brand, like `isAgent`. */
@@ -270,6 +292,11 @@ const lentSets = new WeakMap<object, LentParts>();
  * again after a `customize` retunes a lent slot. */
 export function attachLent(logic: OpenBodyLogic, lent: LentParts): void {
   lentSets.set(logic, lent);
+  const decl = openBodyDeclarationOf(logic);
+  const entry = lentFunctions.get(decl);
+  if (entry === undefined) return;
+  const functions = (decl.lends.effects ?? []).filter((name) => functionOf(lent.actors[name]) !== undefined);
+  entry.names = new Set([...(entry.names ?? []), ...functions]);
 }
 
 /** The lent set stamped on an Open body slot; undefined before `jr2Setup` resolved it. */

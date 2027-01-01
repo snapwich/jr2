@@ -1,11 +1,21 @@
 // The label keys and the form of the policies of a pair, as the operator writes them
 // (`packages/operator/testdata/pair-policy.json`, which a Go test writes): the CLI's own names for the same labels, roles
-// and ports agree with it (ADR-0084, ADR-0089).
+// and ports agree with it (ADR-0084, ADR-0089). The labels of the pods of a function and the policy that closes them are in
+// `function-pods.json` beside it (ADR-0090).
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { CUSTODIAN_ORCHESTRATOR_PORTS, CUSTODIAN_POD_SELECTOR, DENY_WORKSPACE_CODE } from "../src/converge/deploy.ts";
+import { FUNCTION_PORT } from "@jr2/orchestrator/internal";
+import {
+  CLOSE_FUNCTION_PODS,
+  CUSTODIAN_ORCHESTRATOR_PORTS,
+  CUSTODIAN_POD_SELECTOR,
+  DENY_WORKSPACE_CODE,
+  LABEL_ROLE,
+  LABEL_TRIAL,
+  POLICY_CLOSE_FUNCTION_PODS,
+} from "../src/converge/deploy.ts";
 import { PAIR_PORTS, pairPolicySpecs } from "../src/converge/fence-trial.ts";
 import { SANDBOX_POD_SELECTOR } from "../src/converge/live-sandboxes.ts";
 
@@ -76,4 +86,25 @@ test("the policies of the Fence's Trial have the operator's form: what enforces 
   )!;
   assert.deepEqual(custodian.ingress![0]!.ports, own.ports);
   assert.equal(PAIR_PORTS.length, own.ports.length);
+});
+
+test("the policy that closes the pods of a function is the one of the shared file, on the port of the wire (ADR-0084, ADR-0090)", async () => {
+  const shared = JSON.parse(
+    await readFile(new URL("../../operator/testdata/function-pods.json", import.meta.url), "utf8"),
+  ) as {
+    labels: { role: string; trial: string };
+    roles: Record<string, string>;
+    port: number;
+    policy: { name: string; spec: unknown };
+  };
+  assert.deepEqual(shared.labels, { role: LABEL_ROLE, trial: LABEL_TRIAL });
+  assert.equal(shared.port, FUNCTION_PORT);
+  assert.equal(shared.policy.name, POLICY_CLOSE_FUNCTION_PODS);
+  assert.deepEqual(CLOSE_FUNCTION_PODS, shared.policy.spec);
+  assert.deepEqual(CLOSE_FUNCTION_PODS.podSelector.matchExpressions[0]!.values, Object.values(shared.roles));
+  // No other policy of the namespace selects such a pod, so nothing adds to what this one admits.
+  const { DENY_CUSTODIAN } = await import("../src/converge/deploy.ts");
+  for (const role of Object.values(shared.roles)) {
+    assert.ok(!JSON.stringify([DENY_WORKSPACE_CODE, DENY_CUSTODIAN]).includes(`"${role}"`), role);
+  }
 });

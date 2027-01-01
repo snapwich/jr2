@@ -60,12 +60,13 @@ When the Pool ends and one or more workers failed, the run ends `failed` by defa
 option `failures: "report"`. Use it when a failed item is a correct answer of the run, for example in a run that tries
 each item and reports which ones did not succeed.
 
-`status` comes from the last answer of `next`:
+`status` comes from the last answer of the Source: the last answer of `next`, or the last good read.
 
-| The last answer of `next`                       | `status`     | What it means                            |
-| ----------------------------------------------- | ------------ | ---------------------------------------- |
-| `null`, or `{ item: null, open: 0 }`            | `drained`    | No item is left.                         |
-| `{ item: null, open: <n> }`, with `<n>` above 0 | `deadlocked` | Items exist, but none of them can start. |
+| The last answer                                 | `status`     | What it means                                          |
+| ----------------------------------------------- | ------------ | ------------------------------------------------------ |
+| `null`, or `{ item: null, open: 0 }`            | `drained`    | No item is left.                                       |
+| `{ item: null, open: <n> }`, with `<n>` above 0 | `deadlocked` | Items exist, but none of them can start.               |
+| None: the last read failed                      | `unread`     | jr2 cannot tell if items are left (see [Read](#read)). |
 
 While workers wait at Gates, the run does not end. It stays open, and the Gates of the run show what needs you. This is
 not a status in the output: a run that waits has no output yet.
@@ -116,9 +117,10 @@ A Source can be a queue, a generator, or a set that `next` queries again each ti
 
 ### Read
 
-A read Source reads the whole set each time. `read` is an `http` Effect marked `idempotent: true`, so that the read can
-use a secret that the Instance Effector holds, or a promise. Its input is the input of the Pool. `items(output)` gives
-the items in its answer, in order. Without `items`, the answer must be the list of items.
+A read Source reads the whole set each time. `read` is an `http` Effect marked `idempotent: true` or a
+[Query](../reference/glossary.md#query), so that the read can use a secret that the Instance Effector holds, or a
+promise. A `POST` that only reads has `reads: true` in place of it. Its input is the input of the Pool. `items(output)`
+gives the items in its answer, in order. Without `items`, the answer must be the list of items.
 
 - The Pool reads when the run starts, when a worker finishes, on `wake`, when a Hook's handler gives `reread()`, and
   after `pollEvery` milliseconds while it waits.
@@ -126,12 +128,22 @@ the items in its answer, in order. Without `items`, the answer must be the list 
   The items that do not get a slot stay in the Source: the next read finds them again.
 - When a `reread()`, a `wake` or a finished worker comes during a read, the Pool reads one more time after that read.
   Thus no change is lost.
-- A read that fails gives no items. The next read tries again.
+- A read that fails starts no item. The Pool does not take it for an empty set. A read fails when the `http` Effect did
+  not pass (see [Effects](effects.md#did-it-do-its-work)), when its promise rejects, or when `items` throws or gives no
+  list. The Pool reads again when a worker finishes. A standing Pool has no end, so it also reads again after
+  `pollEvery` milliseconds, or after 10 minutes with no `pollEvery`.
+- When a read fails and no worker runs, a Pool that is not standing ends with the `status` `unread`. The run ends
+  `failed`, also with `failures: "report"` and also when no item failed. The reason is
+  `the last read of the Source failed: <why>`, and the detail is `{ status, items, failures }`.
+- Each read with a Query starts a [query pod](../reference/glossary.md#query-pod). A read that waits for its pod did not
+  fail. The bounds of the Instance on these pods hold for the reads of all its Pools and Gates.
+- A promise that reads must reject when it cannot read. When it catches the error and gives `[]`, the Pool ends
+  `drained`, as if no item was left.
 - An item whose `itemId` throws or gives no id is skipped, and the read starts the other items. The run's feed has a
   `pool` line `skipped` that says which item and why, one time in the run's life.
 
 The read is the truth. A Hook delivery only says "read again". An item that changed while it waited is read as it is
-now.
+now. [Read the items with a Query](../guides/run-one-worker-per-item.md#read-the-items-with-a-query) has an example.
 
 ### Push
 

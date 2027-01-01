@@ -31,6 +31,21 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
   name and tolerates each taint of it. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on,
   where the kit's own pods run, and the Sandbox nodes of each selection in use, intersected with the supported set as
   before.
+- **A script pod lands where the Sandbox of its Workspace can land.** A script pod
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)) takes the selection of the
+  Workspace that it serves, its `nodeSelector` and its `tolerations`, and a RuntimeClass that the Proofs there name, as
+  the Sandbox does. It needs the Proofs of the four Requirements of each Sandbox (ADR-0089), each at the Level that the
+  Sandbox of that Workspace needs. So a script pod that serves a Workspace with Docker access needs a kernel of its own
+  at the Level `own`, also where the admin accepted `node`, and a ready pod on a node with a lower Level does not serve
+  it. It needs no Proof of the Requirement that Docker access adds.
+  - **The pool of the Instance holds ready script pods for each selection that a Workspace with a Script has**, of a
+    fixed size for each, which the config states (default 1). The size can be 0, for a selection whose nodes cost too
+    much to hold for nobody: a Script there waits for a new pod. A Workspace takes a ready pod of its own selection
+    only. When the pool has none, such as for a held run whose Assembly has another mapping, the Script waits for a new
+    pod with the selection of its Workspace.
+  - **The pool is empty for an Instance in which no Workflow has a Script.**
+- **A query pod lands where an ordinary pod lands**, with no selector and no toleration of `sandbox.*`, on a node that
+  has the Proof of its Requirement (ADR-0089).
 - **A Custodian is an ordinary pod.** Each Custodian, the Instance Custodian, the check pod of the provider preflight
   and the Instance's cache land where the default scheduler puts a pod, with no selector and no toleration of
   `sandbox.*`, and on the node's own runtime. They run no Workspace code, and the Fence needs no node of its own: a
@@ -108,6 +123,8 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
   a node with room for one pod of the pair and not the other would hold the Workspace `Pending` while another node has
   room, and a pod for each node costs each Instance a Custodian on each Sandbox node, with the rules and the secrets of
   each Sandbox there in one process. The Fence is a policy of the cluster's network, so it does not need one node.
+- **A pool of script pods with no selection**, each one an ordinary pod with the Proofs that it needs. Rejected: on a
+  cluster where only nodes with a taint have those Proofs, each ready pod stays `Pending`.
 - **A Custodian that takes `sandbox.tolerations`**, so that it can follow its Sandbox onto a pool with a taint. Not
   built: a pool that an admin keeps for Workspace code is then also where the secrets are. An Instance whose Sandbox
   nodes all have a taint runs each pair on two nodes.
@@ -117,8 +134,8 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
 - A Sandbox node of a NEW architecture that joins after a converge meets a Sandbox Image the cluster never built for it
   and fails with `exec format error` until the next `jr2 up`; `platforms` is the answer for a pool that autoscales from
   zero.
-- The Orchestrator, the operator, agent-sandbox, each Custodian and the cache keep the placement of an ordinary pod;
-  `sandbox.*` names Sandboxes and Command pods only.
+- The Orchestrator, the operator, agent-sandbox, each Custodian, each query pod and the cache keep the placement of an
+  ordinary pod; `sandbox.*` names Sandboxes, Command pods and script pods only.
 - **Where the cluster's admin accepted the Level `node` of a kernel of its own, a pair on one node shares that node's
   kernel.** Workspace code that leaves its containers there is on the node of its own Custodian. At the full Level, a
   kernel boundary is between them

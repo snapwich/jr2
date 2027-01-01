@@ -1,0 +1,202 @@
+{
+  "about": "What the Orchestrator writes for the pod of a function, and a status that it reads (ADR-0001, ADR-0090). packages/operator/api/jr2/v1alpha1/function_types.go is the definition. `objects` and `takes` are what packages/orchestrator/src/cluster/function-object.ts makes: a test there compares them, and a test of the operator gives each one to a real API server. A take is a JSON merge patch of a ready object. `status` is one that the operator can write.",
+  "objects": {
+    "a query pod": {
+      "apiVersion": "jr2.dev/v1alpha1",
+      "kind": "Function",
+      "metadata": {
+        "name": "jr2-query-0123456789abcdef0123456789abcdef",
+        "namespace": "default",
+        "labels": {
+          "jr2.dev/run": "run-1",
+          "jr2.dev/effect": "effect-1"
+        }
+      },
+      "spec": {
+        "kind": "query",
+        "orchestratorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "value": "abababababababababababababababababababababababababababababababab",
+        "query": {
+          "assembly": "0123456789ab",
+          "deadlineSeconds": 1200
+        }
+      }
+    },
+    "a ready script pod": {
+      "apiVersion": "jr2.dev/v1alpha1",
+      "kind": "Function",
+      "metadata": {
+        "name": "jr2-ready-0123456789abcdef0123456789abcdef",
+        "namespace": "default"
+      },
+      "spec": {
+        "kind": "script",
+        "orchestratorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "value": "abababababababababababababababababababababababababababababababab",
+        "selection": {
+          "assembly": "0123456789ab"
+        }
+      }
+    },
+    "a ready script pod of a Node class": {
+      "apiVersion": "jr2.dev/v1alpha1",
+      "kind": "Function",
+      "metadata": {
+        "name": "jr2-class-0123456789abcdef0123456789abcdef",
+        "namespace": "default"
+      },
+      "spec": {
+        "kind": "script",
+        "orchestratorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "value": "abababababababababababababababababababababababababababababababab",
+        "selection": {
+          "assembly": "0123456789ab",
+          "nodeClass": "highmem"
+        }
+      }
+    },
+    "a script pod for the Scripts with no pin": {
+      "apiVersion": "jr2.dev/v1alpha1",
+      "kind": "Function",
+      "metadata": {
+        "name": "jr2-unpinned-0123456789abcdef0123456789abcdef",
+        "namespace": "default",
+        "labels": {
+          "jr2.dev/run": "run-1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "jr2.dev/v1alpha1",
+            "kind": "Workspace",
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          }
+        ]
+      },
+      "spec": {
+        "kind": "script",
+        "orchestratorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "value": "abababababababababababababababababababababababababababababababab",
+        "take": {
+          "workspace": {
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          },
+          "unit": {
+            "kind": "unpinned"
+          }
+        }
+      }
+    },
+    "a script pod for a pinned Script": {
+      "apiVersion": "jr2.dev/v1alpha1",
+      "kind": "Function",
+      "metadata": {
+        "name": "jr2-pinned-0123456789abcdef0123456789abcdef",
+        "namespace": "default",
+        "labels": {
+          "jr2.dev/run": "run-1",
+          "jr2.dev/effect": "effect-1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "jr2.dev/v1alpha1",
+            "kind": "Workspace",
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          }
+        ]
+      },
+      "spec": {
+        "kind": "script",
+        "orchestratorKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "value": "abababababababababababababababababababababababababababababababab",
+        "take": {
+          "workspace": {
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          },
+          "unit": {
+            "kind": "pinned",
+            "effect": "effect-1"
+          }
+        }
+      }
+    }
+  },
+  "takes": {
+    "for the Scripts with no pin": {
+      "metadata": {
+        "labels": {
+          "jr2.dev/run": "run-1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "jr2.dev/v1alpha1",
+            "kind": "Workspace",
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          }
+        ]
+      },
+      "spec": {
+        "take": {
+          "workspace": {
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          },
+          "unit": {
+            "kind": "unpinned"
+          }
+        }
+      }
+    },
+    "for a pinned Script": {
+      "metadata": {
+        "labels": {
+          "jr2.dev/run": "run-1",
+          "jr2.dev/effect": "effect-1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "jr2.dev/v1alpha1",
+            "kind": "Workspace",
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          }
+        ]
+      },
+      "spec": {
+        "take": {
+          "workspace": {
+            "name": "ws-1",
+            "uid": "5b2d3c4e-1111-4222-8333-444455556666"
+          },
+          "unit": {
+            "kind": "pinned",
+            "effect": "effect-1"
+          }
+        }
+      }
+    }
+  },
+  "status": {
+    "observedGeneration": 1,
+    "phase": "Running",
+    "message": "the pod runs",
+    "pod": {
+      "name": "jr2-ready",
+      "uid": "u-1",
+      "node": "n1",
+      "ip": "10.1.2.3",
+      "ready": true,
+      "scheduled": {
+        "status": "True"
+      }
+    },
+    "levels": {
+      "kernel": "own"
+    },
+    "accepted": "5b2d3c4e-1111-4222-8333-444455556666"
+  }
+}

@@ -22,6 +22,7 @@ import {
   startInstance,
   type RunningInstance,
 } from "../../src/server/instance.ts";
+import type { FunctionPods } from "../../src/effects/function-pods.ts";
 import type { RestoreOutcome } from "../../src/runs/run-host.ts";
 import { collectAssemblies } from "../../src/assembly/assembly.ts";
 import { KIT_VERSION } from "../../src/config/config.ts";
@@ -1047,6 +1048,37 @@ test("the sweep runs again every hour while the Orchestrator is up (ADR-0065)", 
     }
   } finally {
     mock.timers.reset();
+    await rm(dbDir, { recursive: true, force: true });
+  }
+});
+
+test("the sweep keeps the Function object of a live run, and of a Query or a pinned Script only while its Effect runs (ADR-0001)", async () => {
+  const dbDir = await mkdtemp(join(tmpdir(), "jr2-sweep-"));
+  const dbPath = join(dbDir, "state.db");
+  try {
+    await published(dbDir, dbPath);
+    let holds!: Parameters<FunctionPods["sweep"]>[0];
+    const pods = {
+      sweep: async (live: typeof holds) => ((holds = live), []),
+      keepReady: () => {},
+      stop: () => {},
+    } as Partial<FunctionPods> as FunctionPods;
+    const inst = await startInstance({
+      dir: dbDir,
+      store: new SqliteSnapshotStore(dbPath),
+      signingKey: KEY,
+      functions: { pods, workspaceObject: async () => undefined },
+    });
+    try {
+      const { runId } = await inst.host.start("echo");
+      assert.equal(holds(runId), true, "the pod of the Scripts with no `pin` goes with its Workspace");
+      assert.equal(holds(runId, "an-ended-effect"), false);
+      assert.equal(holds("another-run"), false);
+      assert.equal(holds("another-run", "an-effect"), false);
+    } finally {
+      await inst.close();
+    }
+  } finally {
     await rm(dbDir, { recursive: true, force: true });
   }
 });

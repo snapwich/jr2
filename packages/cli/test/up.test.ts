@@ -49,7 +49,7 @@ import {
 } from "../src/converge/deploy.ts";
 import { fenceFault, fenceSeenOf, type FenceTarget } from "../src/converge/fence-trial.ts";
 import { NODE_ADDRESS } from "./_kata.ts";
-import { dialLine, FakeAdmission, fenceLine, guestLine, trialPod } from "./_trials.ts";
+import { dialLine, execFence, FakeAdmission, fenceLine, guestLine, trialPod } from "./_trials.ts";
 import { restrictedViolations, type PodLike } from "../src/converge/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
@@ -80,7 +80,7 @@ import {
 } from "../src/converge/repo-cache.ts";
 import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { Io } from "../src/output.ts";
-import type { WorkspaceFacts } from "../src/converge/converged.ts";
+import type { Converged, WorkspaceFacts } from "../src/converge/converged.ts";
 import { dockerGuardObjects } from "../src/converge/docker-guard.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/converge/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/converge/kata-install.ts";
@@ -325,7 +325,10 @@ class FakeCluster implements KubeAdmin {
   /** Scripted termination messages of the other Trials' pods, by app and node. */
   says: Record<string, Record<string, string>> = {};
   private runTrialPods(manifest: string): void {
-    if (!/"app":"jr2-(?:[a-z]+-trial|kernel-control|fence-stand-in|vsock-(?:dial|control))"/.test(manifest)) return;
+    if (
+      !/"app":"jr2-(?:[a-z]+-trial|kernel-control|fence-stand-in|function-peer|vsock-(?:dial|control))"/.test(manifest)
+    )
+      return;
     const doc = JSON.parse(manifest) as Record<string, any>;
     for (const pod of (doc.items ?? [doc]) as Array<Record<string, any>>) {
       if (pod.kind !== "Pod") continue;
@@ -786,6 +789,8 @@ class FakeCluster implements KubeAdmin {
   /** The server's `gitVersion`, as `kubectl get --raw /version` reports it: at ADR-0037's floor by
    * default, so every test that is not about the floor converges past it. */
   /** Each `kubectl exec`, and its answer: the Repo cache's `probe` says each url reaches, by default (ADR-0051). */
+  /** What a pod that dials the one of a function gets; unset, what {@link execFence} gives. */
+  functionDialed: (pod: string, t: FenceTarget) => object | undefined = () => undefined;
   execs: Array<{ pod: string; container: string; argv: readonly string[] }> = [];
   execAnswer = (argv: readonly string[]): { code: number; stdout: string; stderr: string } => ({
     code: 0,
@@ -796,6 +801,7 @@ class FakeCluster implements KubeAdmin {
     stderr: "",
   });
   async execIn(opts: { pod: string; container: string; argv: readonly string[] }) {
+    if (opts.pod.startsWith("jr2-function-peer")) return execFence(opts.argv, (t) => this.functionDialed(opts.pod, t));
     this.execs.push(opts);
     return this.execAnswer(opts.argv);
   }
@@ -3656,6 +3662,85 @@ test("live workspaces on an older image are reported, from both pods of each pai
 });
 
 // --- the Assembly (ADR-0069): staged early, published last ----------------------------------------
+
+/** A Workflow with one Query. */
+async function withQuery(root: string): Promise<string> {
+  await writeFile(
+    join(root, "workflows", "ask.ts"),
+    `import { http, jr2Setup, query } from ${JSON.stringify(KIT_SRC)};\nimport { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n` +
+      `const runs = http({ method: "GET", url: "https://api.test/runs", idempotent: true });\n` +
+      `const count = query(async () => 1, { uses: { runs }, output: z.number() });\n` +
+      `export const machine = jr2Setup({ events: [], actors: { count } })\n` +
+      `  .createMachine({ id: "ask", initial: "idle", states: { idle: {} } });\n`,
+  );
+  return root;
+}
+
+/** The converged facts that a converge wrote, as the operator reads them. */
+const factsOf = (w: ReturnType<typeof mkWorld>): Converged | undefined => {
+  const found = [...w.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"));
+  return found && JSON.parse((found[1] as unknown as { data: Record<string, string> }).data["converged.json"]!);
+};
+
+test("a Query with no Workspace: jr2 up writes the converged ConfigMap, because the operator makes the query pod from its image (ADR-0001, ADR-0090)", async () => {
+  const w = mkWorld(await withQuery(await mkInstance(`export default { name: "myinst" };\n`)));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const facts = factsOf(w)!;
+  assert.deepEqual(facts.workspaces, {});
+  assert.deepEqual(Object.keys(facts.functions!), ["image"], "no Script, so no pool");
+  assert.equal(facts.functions!.image, imagesOf(w).orchestrator);
+  assert.ok(facts.clusterCidrs.length > 0 && facts.kit.guest.image !== "");
+  const none = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], none.io), 0);
+  assert.equal(factsOf(none), undefined);
+});
+
+test("a Script: the converged ConfigMap has the pool of its Workspace's selection, and jr2 up prints it (ADR-0052)", async () => {
+  const root = await withFunctions(await mkInstance(`export default { name: "myinst" };\n`), { script: true });
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const facts = factsOf(w)!;
+  assert.deepEqual(facts.functions, {
+    image: imagesOf(w).orchestrator,
+    readyScriptPods: [{ size: 1, placement: Object.values(facts.workspaces)[0]!.placement }],
+  });
+  assert.match(
+    w.err.join("\n"),
+    /^functions: ready script pods: 1 for the Instance's own nodes \(functions\.readyScriptPods, ADR-0052\)$/m,
+  );
+});
+
+test("an Instance with a Query: jr2 up prints the size of the tree that each pod of a function gets, and one with no function prints none (ADR-0090)", async () => {
+  const w = mkWorld(await withQuery(await mkInstance(`export default { name: "myinst" };\n`)), {
+    bundleFiles: { ...STAGED_FILES, "images/big/blob": "x".repeat(40 << 20) },
+  });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  // `images/` is above the bound alone, and it does not count.
+  assert.match(
+    w.err.join("\n"),
+    /functions: each script pod and each query pod gets the tree of the Assembly without images\/ and jr2\.config\.ts: [\d.]+ kB, and the most is 33\.6 MB \(ADR-0090\)/,
+  );
+  const none = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], none.io), 0);
+  assert.doesNotMatch(none.err.join("\n"), /functions:/);
+});
+
+test("a tree above the bound: jr2 up refuses it before it touches the cluster, and names the largest parts; an Instance with no function has no bound (ADR-0090)", async () => {
+  const bundleFiles = {
+    ...STAGED_FILES,
+    "node_modules/@acme/huge/data.bin": "x".repeat(33 << 20),
+    "node_modules/small/index.js": "x",
+  };
+  const w = mkWorld(await withQuery(await mkInstance(`export default { name: "myinst" };\n`)), { bundleFiles });
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join("\n"),
+    /refusing: the tree of the Assembly without images\/ and jr2\.config\.ts is 34\.6 MB \(\d+ bytes\), and the most is 33\.6 MB \(33554432 bytes\).*Its largest parts: node_modules\/@acme\/huge \(34\.6 MB\), .*move it out of the folder of the Instance, or, when the Instance is a member of a pnpm workspace .*Nothing was applied\./,
+  );
+  assert.deepEqual(w.kube.applied, [], "nothing applied");
+  const none = mkWorld(await mkInstance(`export default { name: "myinst" };\n`), { bundleFiles });
+  assert.equal(await up(["--yes"], none.io), 0, none.err.join("\n"));
+});
 
 /** The hash `jr2 up` staged, off its own narration. */
 function stagedHash(w: World): string {
@@ -6699,6 +6784,154 @@ test("an Instance with no Workspace runs no Trial, reads no node, and says so", 
   assert.match(reportOf(w).lines.join("\n"), /^requirements: no Machine has a Workspace[\s\S]*operator +proven/);
 });
 
+/** A Workflow with a Query and no Workspace, and with `script` a Workspace whose Machine has a Script. */
+async function withFunctions(root: string, kinds: { query?: boolean; script?: boolean }): Promise<string> {
+  const kit = `import { http, jr2Setup, query, script, workspace } from ${JSON.stringify(KIT_SRC)};\nimport { z } from ${JSON.stringify(import.meta.resolve("zod"))};\n`;
+  const at = (name: string) => join(root, "workflows", `${name}.ts`);
+  if (kinds.query === true) {
+    await writeFile(
+      at("ask"),
+      `${kit}const uses = { runs: http({ method: "GET", url: "https://e.test", idempotent: true }) };\n` +
+        `const read = query(async () => ({ n: 1 }), { output: z.object({ n: z.number() }), uses });\n` +
+        `export const machine = jr2Setup({ events: [], actors: { read } })\n` +
+        `  .createMachine({ id: "ask", initial: "idle", states: { idle: {} } });\n`,
+    );
+  }
+  if (kinds.script === true) {
+    await writeFile(
+      at("verify"),
+      `${kit}const verify = script(async () => ({ n: 1 }), { output: z.object({ n: z.number() }) });\n` +
+        `const body = jr2Setup({ events: [], actors: { verify } })\n` +
+        `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+        `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" } });\n`,
+    );
+  }
+  return root;
+}
+const QUERY_LABEL = proofLabel("query", "query_pod");
+const functionPods = (w: World) =>
+  w.kube.applied.flatMap((m) => {
+    if (!m.includes('"app":"jr2-function-trial"') || !m.includes('"kind":"Pod"')) return [];
+    const [pod] = (JSON.parse(m) as { items: Array<Record<string, any>> }).items;
+    return [`${pod!.metadata.namespace} ${pod!.metadata.labels["jr2.dev/role"]} ${pod!.spec.nodeName}`];
+  });
+
+test("a Query with no Workspace: the Trial of a query pod on each node, its Proof, and one run in the Instance's namespace (ADR-0089)", async () => {
+  const w = mkWorld(await withFunctions(await mkInstance(`export default { name: "myinst" };\n`), { query: true }));
+  w.kube.nodes = twoNodes();
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(functionPods(w).sort(), ["jr2-system query a", "jr2-system query b", "myinst query a"]);
+  assert.deepEqual([...new Set(trialPodsIn(w, "jr2-system"))], ["jr2-function-trial"], "nothing of a Sandbox");
+  // The calls of the Query are the work of the Instance Effector (ADR-0068), so there is an Instance Custodian, and its
+  // Fence is tried in the namespace.
+  assert.deepEqual(new Set(trialPodsIn(w, "myinst")), new Set(["jr2-function-trial", "jr2-fence-trial"]));
+  for (const n of w.kube.nodes) assert.equal(n.metadata.labels![QUERY_LABEL], "full");
+  const lines = reportOf(w).lines.join("\n");
+  assert.match(lines, /^requirements: no Machine has a Workspace/);
+  assert.match(lines, /^ {2}query pod +proven +2 of 2 nodes \(needed by workflow "ask"\)$/m);
+  assert.match(w.err.join("\n"), /Kit images orchestrator, operator, harness, pulled/, "the program of the Trial");
+});
+
+test("a query pod that is not closed refuses the converge, and names the node and the clause; one node of two is enough (ADR-0089)", async () => {
+  const root = await withFunctions(await mkInstance(`export default { name: "myinst" };\n`), { query: true });
+  const open = { verdict: "broken", answered: true, how: "connected" };
+  const each = mkWorld(root);
+  each.kube.nodes = twoNodes();
+  each.kube.nodes[0]!.metadata.labels = { ...each.kube.nodes[0]!.metadata.labels, [QUERY_LABEL]: "full" };
+  each.kube.functionDialed = (pod) => (pod.endsWith("-peer") ? open : undefined);
+  assert.equal(await up(["--yes"], each.io), 1);
+  assert.match(
+    each.err.join("\n"),
+    /refusing: no node proves that a query pod is closed, which a Query of workflow "ask" requires[^\n]*\n+ {2}a: query pod: a pod that is not the Orchestrator got an answer/,
+  );
+  assert.equal(each.kube.nodes[0]!.metadata.labels![QUERY_LABEL], undefined, "a Trial that fails takes the Proof");
+  assert.ok(!each.kube.applied.some(isInstanceList));
+
+  const one = mkWorld(root);
+  one.kube.nodes = twoNodes();
+  one.kube.says = {
+    "jr2-function-trial": {
+      a: 'jr2.function-trial {"dials":[],"calls":[{"call":"vsock","result":"allowed"}],"holds":[]}',
+    },
+  };
+  assert.equal(await up(["--yes"], one.io), 0, one.err.join(""));
+  assert.match(
+    reportOf(one).lines.join("\n"),
+    /query pod +proven +1 of 2 nodes[^\n]*\n+ {2}left out for a Query: a: query pod: .*AF_VSOCK/,
+  );
+  assert.equal(functionPods(one).at(-1), "myinst query b", "the run in the namespace is on a proven node");
+
+  // The namespace of the Instance has a policy of another owner.
+  const there = mkWorld(root);
+  there.kube.policies = [{ metadata: { name: "theirs" } }];
+  there.kube.functionDialed = (pod) =>
+    pod.endsWith("-peer") && functionPods(there).at(-1)!.startsWith("myinst") ? open : undefined;
+  assert.equal(await up(["--yes"], there.io), 1);
+  assert.match(
+    there.err.join("\n"),
+    /refusing: "A query pod is closed" does not hold in the namespace myinst[^\n]*\n+ {2}kind-test-control-plane, with [^\n]*: a pod that is not the Orchestrator/,
+  );
+  assert.ok(!there.kube.applied.some(isInstanceList));
+  assert.equal(there.kube.nodes[0]!.metadata.labels![QUERY_LABEL], "full", "the namespace says nothing of the node");
+});
+
+test("operator.manage: false with a Query goes by the Proofs on the nodes, and runs the Trial in the namespace alone (ADR-0089)", async () => {
+  const root = await withFunctions(
+    await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
+    { query: true },
+  );
+  const none = mkWorld(root);
+  adminCapabilityKey(none);
+  assert.equal(await up(["--yes"], none.io), 1);
+  assert.match(none.err.join("\n"), /kind-test-control-plane: query pod: no Proof on the node[^]*`jr2 cluster prove`/);
+  assert.deepEqual(none.kube.applied, []);
+  const w = mkWorld(root);
+  adminCapabilityKey(w);
+  const [n] = w.kube.nodes;
+  const proven = [
+    { runtimeClass: "query_pod", requirement: "query", level: "full", at: "2026-12-26T00:00:00Z" },
+  ] as const;
+  const change = { node: n!.metadata.name, uid: `uid-${n!.metadata.name}`, kernel: "6.6.87", proven, taken: [] };
+  assert.equal(await writeProofs(w.kube, change, {}), "written");
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(functionPods(w), ["myinst query kind-test-control-plane"]);
+});
+
+test("a Script gets a run of a script pod in the Instance's namespace on its RuntimeClass, and no Trial of a query pod (ADR-0084)", async () => {
+  const root = await withFunctions(await mkInstance(`export default { name: "myinst" };\n`), { script: true });
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(functionPods(w), ["myinst script kind-test-control-plane"]);
+  assert.ok(
+    w.kube.applied.some((m) => m.includes('"jr2-function-trial"') && m.includes('"runtimeClassName":"kata-jr2"')),
+  );
+  assert.doesNotMatch(reportOf(w).lines.join("\n"), /query pod/);
+  const open = mkWorld(root);
+  open.kube.says = {
+    "jr2-function-trial": {
+      "kind-test-control-plane":
+        'jr2.function-trial {"dials":[{"name":"a public address","clause":"outside","verdict":"broken","answered":true,"how":"connected"}],"calls":[],"holds":[]}',
+    },
+  };
+  assert.equal(await up(["--yes"], open.io), 1);
+  assert.match(
+    open.err.join("\n"),
+    /refusing: the policy that closes a script pod does not hold in the namespace myinst[^\n]*\n+ {2}kind-test-control-plane, with the RuntimeClass kata-jr2: a pod of the role script[^\n]*a public address/,
+  );
+});
+
+test("an Instance with a Query and no node that runs an ordinary pod warns, and the converge goes on (ADR-0052)", async () => {
+  const w = mkWorld(
+    await withFunctions(await mkInstance(`export default { name: "myinst", platforms: ["linux/amd64"] };\n`), {
+      query: true,
+    }),
+  );
+  w.kube.nodes = twoNodes().map((n) => ({ ...n, spec: { unschedulable: true } }));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.match(w.err.join("\n"), /warning: query pod: no node runs an ordinary pod right now/);
+  assert.deepEqual(functionPods(w), []);
+});
+
 test("a live Sandbox on a node that no longer proves what it needs is named, and is not touched (ADR-0089)", async () => {
   const w = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
   w.kube.nodes = twoNodes();
@@ -7031,7 +7264,7 @@ async function fullInstance(): Promise<string> {
   );
 }
 
-test("the Orchestrator's Role is exactly the Workspace and Command kinds: create, get, list, watch, patch and delete (ADR-0084)", async () => {
+test("the Orchestrator's Role is exactly the Workspace, Command and Function kinds: create, get, list, watch, patch and delete (ADR-0084)", async () => {
   for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
@@ -7039,7 +7272,7 @@ test("the Orchestrator's Role is exactly the Workspace and Command kinds: create
     assert.deepEqual(objects.get("Role/jr2-orchestrator")!.rules, [
       {
         apiGroups: ["jr2.dev"],
-        resources: ["workspaces", "commands"],
+        resources: ["workspaces", "commands", "functions"],
         verbs: ["create", "get", "list", "watch", "patch", "delete"],
       },
     ]);
@@ -7062,7 +7295,7 @@ test("the Orchestrator's Role is exactly the Workspace and Command kinds: create
   }
 });
 
-test("the Fence's namespace policies: default deny for Workspace code and for each Custodian, the Custodians to the Orchestrator on 9443, the Orchestrator to the Custodians, before the operator and the instance List (ADR-0084)", async () => {
+test("the Fence's namespace policies: default deny for Workspace code and for each Custodian, the Custodians to the Orchestrator on 9443, the Orchestrator to the Custodians and to the pods of a function, before the operator and the instance List (ADR-0084)", async () => {
   for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
@@ -7126,6 +7359,22 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
         {
           apiVersion: "networking.k8s.io/v1",
           kind: "NetworkPolicy",
+          metadata: meta("jr2-close-function-pods"),
+          spec: {
+            podSelector: { matchExpressions: [{ key: "jr2.dev/role", operator: "In", values: ["script", "query"] }] },
+            policyTypes: ["Ingress", "Egress"],
+            ingress: [
+              {
+                from: [{ podSelector: { matchLabels: { app: "jr2-orchestrator" } } }],
+                ports: [{ protocol: "TCP", port: 8445 }],
+              },
+            ],
+            egress: [],
+          },
+        },
+        {
+          apiVersion: "networking.k8s.io/v1",
+          kind: "NetworkPolicy",
           metadata: meta("jr2-orchestrator"),
           spec: {
             podSelector: { matchLabels: { app: "jr2-orchestrator" } },
@@ -7150,7 +7399,7 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
     const at = policies[0]!.at;
     assert.ok(
       policies.every((p) => p.at === at),
-      "the four policies are one apply",
+      "the five policies are one apply",
     );
     const operator = w.kube.applied.findIndex((m) => m.includes("kind: CustomResourceDefinition"));
     const instanceList = w.kube.applied.findIndex(isInstanceList);
@@ -7200,12 +7449,12 @@ test("the Orchestrator's listeners: port 9443 for Harnesses and port 9464 for me
   }
 });
 
-test("the operator's manifest has the CRDs workspaces.jr2.dev and commands.jr2.dev, and runs this converge's operator image (ADR-0084)", async () => {
+test("the operator's manifest has the CRDs workspaces.jr2.dev, commands.jr2.dev and functions.jr2.dev, and runs this converge's operator image (ADR-0084)", async () => {
   const w = mkWorld(await fullInstance());
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const manifest = w.kube.applied.find((m) => m.includes("kind: CustomResourceDefinition"))!;
   assert.ok(manifest, "the operator's manifest is applied");
-  for (const crd of ["workspaces.jr2.dev", "commands.jr2.dev"]) {
+  for (const crd of ["workspaces.jr2.dev", "commands.jr2.dev", "functions.jr2.dev"]) {
     assert.match(manifest, new RegExp(`\\n  name: ${crd.replace(/\./g, "\\.")}\\n`), `the CRD ${crd}`);
   }
   assert.ok(manifest.includes(`image: ${imagesOf(w).operator}`), "the operator image of this converge");

@@ -100,6 +100,10 @@ import {
 import type { Duplex } from "node:stream";
 import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
 import type { CommandPods } from "../effects/command-pods.ts";
+import { functionService, type FunctionServiceOptions } from "../effects/function-service.ts";
+import { functionBounds } from "../config/config.ts";
+import { functionTrees } from "../assembly/function-tree.ts";
+import { scriptNodeClasses } from "../assembly/functions.ts";
 import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
 
 export type InstanceOptions = {
@@ -195,6 +199,10 @@ export type InstanceOptions = {
    * Orchestrator deletes it when it has read the outcome. The sweep deletes each one whose run is
    * not live. Absent, a credentialed command faults pointedly. */
   commandPods?: CommandPods;
+  /** The pods of functions, and the Workspace objects whose Scripts they serve (ADR-0001, ADR-0090). The Orchestrator holds
+   * the ready script pods that the current Assembly asks for, and the sweep deletes each Function object whose run is not
+   * live or whose function ended. Absent, a Script and a Query fault. */
+  functions?: Pick<FunctionServiceOptions, "pods" | "workspaceObject" | "runner">;
   /** The key that each placement key and each Harness's control credential derive from (ADR-0013,
    * ADR-0058). Default: `<dir>/.jr2/secret`, minted on first boot. Supply it when the instance
    * folder must stay untouched (tests). */
@@ -493,6 +501,16 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   // The kept entries of each conversation (no text) feed the spans of tool calls and picks.
   conversations.onAppended((appended) => tap.emit({ type: "kept-entries", ...appended }));
 
+  // The functions of the Instance (ADR-0090): one service for each run. It reads the config that applies now.
+  const functions = opts.functions
+    ? functionService({
+        ...opts.functions,
+        bounds: () => functionBounds(currentConfig?.functions),
+        tree: functionTrees(opts.dir),
+      })
+    : undefined;
+  closeOnThrow.push(async () => functions?.stop());
+
   const host = new RunHost({
     store,
     tap,
@@ -511,6 +529,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
       ? { effector: (placement: EffectorPlacement) => effectorTarget(placement, opts, signingKey) }
       : {}),
     ...(opts.commandPods ? { commandPods: opts.commandPods } : {}),
+    ...(functions ? { functions } : {}),
     // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness, on
     // that Workspace's mutual TLS (ADR-0058) — never with the Instance token, which would otherwise
     // pass through a process the Agent executes code beside. The wire push is here and
@@ -542,6 +561,9 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
       { metric: "jr2_dial_retries", value: attachDialRetries() },
       { metric: "jr2_dropped_spans", value: exporter.dropped() },
     ];
+    for (const { kind, state, count } of functions?.runner.pods.counts() ?? []) {
+      samples.push({ metric: "jr2_function_pods", labels: { kind, state }, value: count });
+    }
     if (volume !== undefined) {
       const used = volume.used();
       const size = volume.size();
@@ -615,6 +637,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
     useTraces(currentConfig?.traces?.endpoint);
     const loaded = await importAssembly(booted.hash, booted.root);
     swap(loaded, await readChartFiles(booted.root, undefined, contextDirsOf(loaded)), booted);
+    functions?.keepReady(booted.hash, scriptNodeClasses(loaded));
   } else {
     charts.bind({ workflows: [], files: [] });
   }
@@ -677,6 +700,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
           currentConfig = config;
           host.useConfig(config);
           useTraces(config?.traces?.endpoint);
+          functions?.keepReady(next.hash, scriptNodeClasses(workflows));
           // The Machines the walk imported are this hash's, so a run restored inside it later
           // (the next boot is a new process; this is for the same one) needs no second import.
           imported.set(next.hash, Promise.resolve(workflows));
@@ -836,6 +860,26 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
         })
         .catch((err) => console.error(orchestratorLine("command-sweep-failed", ["error", errorOf(err)])));
     }
+    if (functions) {
+      try {
+        const rows = new Set((await store.live()).map((row) => row.runId));
+        const swept = await functions.sweep((run, effect) => {
+          // Of a Query and of a pinned Script, the object goes with its Effect: an ended Orchestrator can have left one.
+          const runs = effect === undefined ? undefined : host.functionRuns(run, effect);
+          // A run that started after this read has no row in it, and the host holds it.
+          return runs ?? (rows.has(run) || host.status(run) !== undefined);
+        });
+        if (swept.length)
+          console.log(
+            orchestratorLine("function-sweep", ...logParts("functions", swept.join(",")), [
+              "msg",
+              "deleted the Function objects that no live run and no Effect that runs holds",
+            ]),
+          );
+      } catch (err) {
+        console.error(orchestratorLine("function-sweep-failed", ["error", errorOf(err)]));
+      }
+    }
     const collected = await door.collect();
     if (onVolume) {
       measureOthers();
@@ -969,6 +1013,7 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
       // for the next boot's restore, not over, so no Harness may read a 404 here (ADR-0026).
       clearInterval(sweeper);
       if (guarder) clearInterval(guarder);
+      functions?.stop();
       await host.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await forHarnesses?.close();

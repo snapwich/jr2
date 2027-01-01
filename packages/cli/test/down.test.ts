@@ -16,6 +16,7 @@ import type { BuildPort, ObservedImage } from "../src/converge/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
 import type { NodeObject } from "../src/converge/nodes.ts";
+import type { TrialResult } from "../src/converge/requirements.ts";
 import { recordProofs } from "../src/converge/trials.ts";
 import { linkKit } from "./_kit.ts";
 
@@ -239,6 +240,10 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
   const sweep = mkSweep();
   const w2 = await mkWorld(kube2, true, sweep);
   assert.equal(await down(["--all"], w2.io), 0);
+  assert.match(
+    w2.confirms.join("\n"),
+    /its CRDs workspaces\.jr2\.dev, commands\.jr2\.dev and functions\.jr2\.dev, which deletes each Workspace, Command and Function object of the cluster/,
+  );
   assert.deepEqual(kube2.deleted, [
     "jr2-system/configmap/jr2-cluster",
     "/Namespace/myinst",
@@ -582,7 +587,8 @@ test("--all deletes the cluster's record, then takes each Proof off each node, a
       metadata: { name, uid: `u-${name}`, resourceVersion: "1", labels, annotations: {} as Record<string, string> },
       status: { nodeInfo: { kernelVersion: "6.6.87" } },
     });
-    const nodes = [node("a", { [key]: "own" }), node("b", {}), node("c", { [key]: "own", pool: "b" })];
+    const query = "query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod";
+    const nodes = [node("a", { [key]: "own", [query]: "full" }), node("b", {}), node("c", { [key]: "own", pool: "b" })];
     let record: object | undefined = {
       metadata: { name: "jr2-cluster", resourceVersion: "1" },
       data: { version: "1", runtimeClasses: "kata-jr2" },
@@ -645,12 +651,20 @@ test("--all deletes the cluster's record, then takes each Proof off each node, a
     }) as typeof w.kube.listJson;
     const other = recordProofs(w.kube, {
       nodes: w.nodes as unknown as NodeObject[],
-      results: w.nodes.map((n) => ({
-        node: n.metadata.name,
-        runtimeClass: "kata-jr2",
-        requirement: "kernel",
-        level: "own",
-      })),
+      results: w.nodes.flatMap((n): TrialResult[] => [
+        { node: n.metadata.name, runtimeClass: "kata-jr2", requirement: "kernel", level: "own" },
+        // No record names the Proof of a query pod, so the other command keeps it: `down` takes it at its end.
+        ...(when === "down deletes the Instance"
+          ? [
+              {
+                node: n.metadata.name,
+                runtimeClass: "query_pod",
+                requirement: "query" as const,
+                level: "full" as const,
+              },
+            ]
+          : []),
+      ]),
       record: { runtimeClasses: ["kata-jr2"], accepted: {} },
       at: "2026-12-27T10:00:00.000Z",
     });
@@ -669,6 +683,21 @@ test("--all deletes the cluster's record, then takes each Proof off each node, a
     assert.ok(w.order.filter((o) => o === "node/b").length >= 2, "the other command wrote b, and took its Proof off");
     assert.deepEqual(w.proofs(), [], when);
   }
+
+  // The Proofs go at the start, and the last look at the nodes fails: the rest is removed, and the output says what can stay.
+  const late = await world();
+  const listed = late.kube.listJson.bind(late.kube);
+  let nodeLists = 0;
+  late.kube.listJson = (async (o: Parameters<typeof listed>[0]) => {
+    if (o.kind === "node" && o.fieldSelector === undefined && ++nodeLists === 2) throw new Error("no route to host");
+    return listed(o);
+  }) as typeof late.kube.listJson;
+  assert.equal(await down(["--all"], late.io), 1);
+  assert.ok(late.order.includes("Namespace/myinst"));
+  assert.match(
+    late.err.join(""),
+    /could not make sure .*no route to host[^]*kubectl label nodes --all query\.proof\..*\/query_pod-[^]*removed/,
+  );
 
   // With no right on the nodes: the refusal says that the record went, and the Instance stays, so the next run can do it.
   const refused = await world({ patchFails: true });

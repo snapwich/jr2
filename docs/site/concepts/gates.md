@@ -125,21 +125,25 @@ its key, as `invoke: { src: "review" }`.
   `delivers` that the Gate does not take at the state that invokes it.
 - **`hooks`** has a handler for each [Hook kind](../reference/glossary.md#hook-kind) and event key, such as
   `github: { "pull_request_review.submitted": handler }`. A delivery goes to each open Gate whose handlers hear its kind
-  and key. The handler compares the payload with the `meta`, and gives one event of `delivers`, or `undefined`. It is
+  and key. The handler compares the payload with the `meta`, and gives one event of `delivers`, `relook()`, or
+  `undefined`. `relook()` makes the look read again now, for a delivery that tells only that something changed. It is
   pure and synchronous.
 - **`look`** reads the fact that the Gate waits for. It reads once after the Gate opens, again after each restart of the
   Orchestrator, and every `every` (default `"10m"`) while the Gate is open, until the run takes the event that `until`
   gives. So a delivery that came before the Gate opened, or that was lost in an outage, does not stop the run. The read
-  is an `http` Effect marked `idempotent: true`, or a promise. A looked event has the Gate as its Sender and no Caller,
-  and the run's feed shows `looked`. `look: "none"` is for a Gate that hears a command, such as `/retry`, which no read
-  can find. A packaged Machine leaves its look `open`, and the composer binds it with
+  is an `http` Effect marked `idempotent: true`, a [Query](../reference/glossary.md#query), or a promise. `until` gets
+  each output of the Effect, so it can take a 404 as an answer. When that Effect did not pass, `jr2 gates` shows the
+  reason in `look.last`, and the Orchestrator's log also has a line `look-failed` with `reason=read-failed` and the
+  error, and the look reads again after `every` if `until` gives no event. A looked event has the Gate as its Sender and
+  no Caller, and the run's feed shows `looked`. `look: "none"` is for a Gate that hears a command, such as `/retry`,
+  which no read can find. A packaged Machine leaves its look `open`, and the composer binds it with
   `customize(machine, { gates: { <slot>: { look } } })`.
 - **`reply`** gives the text that the person who acted reads, for a kind whose answer a person reads: a Slack command or
   click, or a Discord interaction. `reply(outcome, { meta, caller })` is pure and synchronous. `outcome.state` is
-  `delivered`, with the event, or `refused`, with the reason. It runs after the run answers. It does not run for a Gate
-  whose handler gave `undefined`, because that Gate was not a target. It runs for every other target, and a handler that
-  threw is one of them: its `outcome` is `refused`, with the reason. It gives plain text or `undefined`. The Hook kind
-  escapes the text and shows it only to the person who acted.
+  `delivered`, with the event, `refused`, with the reason, or `relooked`, when the handler gave `relook()`. It runs
+  after the run answers. It does not run for a Gate whose handler gave `undefined`, because that Gate was not a target.
+  It runs for every other target, and a handler that threw is one of them: its `outcome` is `refused`, with the reason.
+  It gives plain text or `undefined`. The Hook kind escapes the text and shows it only to the person who acted.
 
 ### The answer that a person reads
 
@@ -149,7 +153,7 @@ For a chat command or click, the Hook's door answers 200 with one text in the ki
   Workflow name and then by run id. The door drops an empty text and a text that is the same as one before it. The text
   of a Source's `skipped` verdict shows only when no other target gave a text.
 - When no target gives a text, the door writes one: for example `Nothing in jr2 waits for this now.`, or that jr2 got
-  the delivery before.
+  the delivery before. For a Gate whose handler gave `relook()`, it is `<workflow> <run>: <gate> reads its fact again.`
 - Where the door's rules give 429 or 503, the person gets 200, and a line of the text says why. The hook log keeps the
   status of the rules.
 - The door cuts the text to the limit of the kind (Discord: 2000 characters; Slack: 4000).
@@ -162,7 +166,9 @@ A message that everyone in the channel sees is a change of shared state. Write i
 A Chart can invoke a Gate slot that its Open body lends in `lends.gates` (see [Charts](charts.md)). The Chart must
 declare each event of the slot's `delivers` in its `events`.
 
-[Answer a Gate from a forge](../guides/answer-a-gate-from-a-forge.md) shows a full example.
+[Answer a Gate from a forge](../guides/answer-a-gate-from-a-forge.md) shows a Hook that gives the answer.
+[Let the Gate read its own answer](../guides/answer-a-gate.md#let-the-gate-read-its-own-answer) shows a look with a
+Query, and a Hook that only gives `relook()`.
 
 ## Rules
 

@@ -124,28 +124,30 @@ The layers of `up`:
   one pasted on stdin ([ADR-0047](0047-the-git-ssh-key-source-is-the-users-choice.md)); a "no" stops the converge. A
   personal key never enters a cluster silently: only by that explicit, warned choice.
 - **The Fence**: `up` writes NetworkPolicies in the Instance's namespace and nothing else: the policy that denies all
-  traffic of each Sandbox and Command pod, before the first such pod, and the policies of the Instance's own pods
-  (ADR-0084). The Orchestrator's policy admits its ports 4000 and 9464 from each source, and 9443 from the Custodians
-  (ADR-0087). The operator writes the policy of each pair. Then `up` runs the Fence's Trial in that namespace, on one
-  proven node of each selection, also with `operator.manage: false`, and refuses to converge while the Fence does not
-  hold there. The Trial for the Proof, on each Sandbox node, is one of the Requirements (below). A cluster that enforces
-  no NetworkPolicy, or enforces it only some time after a pod starts, fails that one, and the refusal names the CNI as
-  the likely cause. `up` installs no CNI and no part of one. ADR-0084 states what the Trial proves and what it cannot
-  see.
+  traffic of each Sandbox and Command pod, before the first such pod, the policy that closes each script pod and query
+  pod, and the policies of the Instance's own pods (ADR-0084). The Orchestrator's policy admits its ports 4000 and 9464
+  from each source, and 9443 from the Custodians (ADR-0087). The operator writes the policy of each pair. Then `up` runs
+  the Fence's Trial in that namespace, on one proven node of each selection, also with `operator.manage: false`, and
+  refuses to converge while the Fence does not hold there. For an Instance with a Query, it also runs the network part
+  of the Trial of a query pod there. The Trial for the Proof, on each Sandbox node, is one of the Requirements (below).
+  A cluster that enforces no NetworkPolicy, or enforces it only some time after a pod starts, fails that one, and the
+  refusal names the CNI as the likely cause. `up` installs no CNI and no part of one. ADR-0084 states what the Trial
+  proves and what it cannot see.
 - **The Requirements** (ADR-0089): the Fence is one, and what the Machines of the Instance ask for decides which others
-  it needs. At each converge, `up` runs the Trial of each one on each Sandbox node, in `jr2-system` or in a namespace
-  that it makes for that Trial, writes the Proofs, and prints one line for each Requirement, below a line with the count
-  of the Sandbox nodes and their RuntimeClass. `jr2 status` shows the last record of these lines and runs no Trial. `up`
-  always asks for the full Level. A Requirement that no node proves, and for which the cluster's record accepts no lower
-  Level that covers the cause, is a refusal that names each node and the fact, and the command for the cluster's admin:
-  `jr2 cluster init` or `jr2 cluster accept` (below). `up` installs no runtime. With `operator.manage: false` it runs no
-  Trial for a Proof, writes no Proof and makes no pod in `jr2-system`, and it refuses when no node has the Proofs that
-  the Instance needs. A fault of one node, such as a `/dev/shm` that cannot hold one Sandbox's VM on jr2's Kata
-  (ADR-0085), leaves that node out, and `up` refuses only when no node can serve a Workspace. For Docker access, it
-  refuses each Machine whose `workspace()` asks for it when no Sandbox node has the Proofs that Docker access needs, and
-  names the Machine and the Requirement. It also sets the Pod Security level of the Instance's namespace, and applies
-  and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact
-  confirmation. With `operator.manage: false` it applies no such policy, and only reads and proves it (ADR-0085).
+  it needs. At each converge, `up` runs the Trial of each one on each Sandbox node, and that of a query pod on each node
+  where an ordinary pod of the Instance lands, in `jr2-system` or in a namespace that it makes for that Trial, writes
+  the Proofs, and prints one line for each Requirement, below a line with the count of the Sandbox nodes and their
+  RuntimeClass. `jr2 status` shows the last record of these lines and runs no Trial. `up` always asks for the full
+  Level. A Requirement that no node proves, and for which the cluster's record accepts no lower Level that covers the
+  cause, is a refusal that names each node and the fact, and the command for the cluster's admin: `jr2 cluster init` or
+  `jr2 cluster accept` (below). `up` installs no runtime. With `operator.manage: false` it runs no Trial for a Proof,
+  writes no Proof and makes no pod in `jr2-system`, and it refuses when no node has the Proofs that the Instance needs.
+  A fault of one node, such as a `/dev/shm` that cannot hold one Sandbox's VM on jr2's Kata (ADR-0085), leaves that node
+  out, and `up` refuses only when no node can serve a Workspace. For Docker access, it refuses each Machine whose
+  `workspace()` asks for it when no Sandbox node has the Proofs that Docker access needs, and names the Machine and the
+  Requirement. It also sets the Pod Security level of the Instance's namespace, and applies and proves the admission
+  policy `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact confirmation. With
+  `operator.manage: false` it applies no such policy, and only reads and proves it (ADR-0085).
 - **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, where ValidatingAdmissionPolicy is
   stable, and a Workspace or the Instance Custodian below 1.33, where the ServiceCIDR object states the Service range.
   It refuses a Workspace whose User Container or Docker daemon states no split of the Size's memory and cpu on a server
@@ -257,12 +259,13 @@ The layers of `up`:
     `up` applies nothing to a cluster that has no such CRD (ADR-0087). The checks run before `up` writes an object that
     the Orchestrator, the operator or a Custodian reads. Only these come before them, in this order: the namespace, its
     label and its Pod Security level; the admission policy of Docker access with its binding (ADR-0085); the
-    PriorityClasses; the policy that denies all traffic of each Sandbox; the images that `up` builds and delivers; the
-    Trials of what a Sandbox requires, each with objects of its own, and the Proofs (ADR-0084, ADR-0089). The operator
-    (its CRDs, RBAC and Deployment, its label and its rollout), agent-sandbox and jr2's policy of it, a deploy key and
-    the wait for its registration (ADR-0047), the trust bundle, each Secret of values, the converged ConfigMap and the
-    instance List come after every check passes. The ServiceMonitors come after the publish of the Assembly, as a List
-    of their own, so a refusal of their apply leaves the Instance and its Assembly in place.
+    PriorityClasses; the policy that denies all traffic of each Sandbox and the policy that closes each pod of a
+    function; the images that `up` builds and delivers; the Trials of what a Sandbox requires, each with objects of its
+    own, and the Proofs (ADR-0084, ADR-0089). The operator (its CRDs, RBAC and Deployment, its label and its rollout),
+    agent-sandbox and jr2's policy of it, a deploy key and the wait for its registration (ADR-0047), the trust bundle,
+    each Secret of values, the converged ConfigMap and the instance List come after every check passes. The
+    ServiceMonitors come after the publish of the Assembly, as a List of their own, so a refusal of their apply leaves
+    the Instance and its Assembly in place.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
     admission policy of Docker access stays. The operator, agent-sandbox, the Orchestrator, its Assembly and every pod
@@ -321,9 +324,11 @@ a Sandbox of another owner stayed `Running` after the controller went, 2026-11-2
 when the list fails, the CRD and the controller stay, and `down` names what it kept, why, and the commands that remove
 it. It never removes an agent-sandbox of another owner. `down` installs and removes nothing on a node, as `up` does:
 what `jr2 cluster init` installed stays until `jr2 cluster remove`. `--all` first deletes the cluster's record, then
-takes each Proof off each node, and then does the rest (ADR-0089 has the reason for the order). So its user needs
-`patch` on nodes. When a write of a node fails, the Instance and the operator are still there, and a later
-`jr2 down --all` does it all.
+takes each Proof off each node, then does the rest, and takes the Proofs off one more time when the operator's namespace
+is gone (ADR-0089 has the reason for the order). So its user needs `patch` on nodes. When a write of a node fails the
+first time, the Instance and the operator are still there, and a later `jr2 down --all` does it all. When one fails the
+last time, the rest is removed, and `down` ends with the exit code 1 and prints the `kubectl label nodes` command that
+takes the label off.
 
 ## `jr2 cluster init` prepares the nodes, for a person who may change them
 
@@ -333,16 +338,16 @@ the means of their choice, and names the RuntimeClasses for Sandboxes in the clu
 cluster on a laptop, a home lab, a cluster whose owner is the person at the keyboard.
 
 - **Three commands act on the Requirements of a cluster** (ADR-0089). `jr2 cluster prove` runs each Trial on each node,
-  for each RuntimeClass of the cluster's record, writes the Proofs, and installs nothing.
-  `jr2 cluster accept <requirement> <level>` writes a lower Level into the cluster's record, after it asks, and with the
-  full Level it takes the lower one back and asks nothing. `jr2 cluster init` prepares a cluster: it prints its steps as
-  a plan, asks one time, and runs them (ADR-0089 has the steps). It installs jr2's Kata, or with
+  for each RuntimeClass of the cluster's record, and the Trial of a query pod one time on each node, writes the Proofs,
+  and installs nothing. `jr2 cluster accept <requirement> <level>` writes a lower Level into the cluster's record, after
+  it asks, and with the full Level it takes the lower one back and asks nothing. `jr2 cluster init` prepares a cluster:
+  it prints its steps as a plan, asks one time, and runs them (ADR-0089 has the steps). It installs jr2's Kata, or with
   `--runtime-class <name>` it uses a RuntimeClass that exists and installs no runtime. Then it applies jr2's cluster
   policies, names each such RuntimeClass in the cluster's record, and does what `prove` does. Each choice is also a
   flag. With no person at the keyboard, `init` accepts no lower Level and names the `accept` command. `init`, `prove`
   and `remove` of jr2's Kata take a label selector, `-l`, and then act only on the nodes that it selects. The exit code
-  of `prove` and `init` is 1 when a node where a Trial ran can serve no Sandbox, when the operator's bound does not
-  hold, or when no Trial ran (ADR-0089).
+  of `prove` and `init` is 1 when a node where a Trial ran can serve no Sandbox, when a node where the Trial of a query
+  pod ran can serve no query pod, when the operator's bound does not hold, or when no Trial ran (ADR-0089).
 - **`up` needs none of them on a cluster that meets each Requirement, but with `operator.manage: false`.** On a cluster
   with no VM runtime, `up` refuses an Instance whose Machines have a Workspace until the admin runs `jr2 cluster init`
   or accepts the Level `node`, and the refusal prints the command. With `operator.manage: false`, `up` writes no Proof,

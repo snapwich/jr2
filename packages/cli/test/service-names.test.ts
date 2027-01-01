@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fullServiceName, shortServiceNameWarnings } from "../src/converge/service-names.ts";
+import { http, jr2Setup, query } from "@jr2/orchestrator";
+import { z } from "zod";
+import { dialedNamesOf, fullServiceName, shortServiceNameWarnings } from "../src/converge/service-names.ts";
 
 test("a single label is a short name of a cluster Service: its full form adds the namespace and svc.cluster.local", () => {
   assert.equal(fullServiceName("ops"), "ops.<namespace>.svc.cluster.local");
@@ -45,5 +47,14 @@ test("each warning names the entry, the host and the full form; each pair is war
     'mcp.local.url: the host "mcp" is a short name of a cluster Service — the dial guard looks a name up as it is ' +
       "written, with no search list, so a call there gets no answer; name its full form, " +
       "mcp.<namespace>.svc.cluster.local (ADR-0079, ADR-0084)",
+  ]);
+});
+
+test("the host of each call of a Query is dialed too, by the Instance Effector (ADR-0068, ADR-0090)", () => {
+  const uses = { runs: http({ method: "GET", url: "http://ci/runs", idempotent: true }) };
+  const look = query(async () => ({ n: 1 }), { output: z.object({ n: z.number() }), uses });
+  const machine = jr2Setup({ events: [], actors: { look } }).createMachine({ initial: "idle", states: { idle: {} } });
+  assert.deepEqual(dialedNamesOf([{ name: "w", machine }], undefined), [
+    { entry: 'workflow "w": http Effect "look.runs"', host: "ci", adr: "ADR-0068" },
   ]);
 });

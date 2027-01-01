@@ -121,7 +121,7 @@ func TestEachContainerOfASandboxHasTheSystemStore(t *testing.T) {
 // A Command pod has no preflight, so its container mounts jr2's bundle as the system store.
 func TestACommandPodHasTheSystemStore(t *testing.T) {
 	in := input(t)
-	cf := in.F.Commands["deploy"]
+	cf := in.F.Commands[deployID]
 	pod, err := CommandPod(in, command("cmd-deploy", "value-cmd-0123456789abcdef"), &cf, trustKeys())
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestEachTrustVariableIsJr2sOwn(t *testing.T) {
 				coder(m)["env"] = []any{map[string]any{"name": v.Name, "value": "x"}}
 			},
 			"a Command's env": func(m map[string]any) {
-				coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] =
+				coder(m)["commands"].(map[string]any)[deployID].(map[string]any)["env"] =
 					[]any{map[string]any{"name": v.Name, "value": "x"}}
 			},
 			"a Held secret's name": func(m map[string]any) {

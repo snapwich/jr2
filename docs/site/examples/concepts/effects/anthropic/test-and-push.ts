@@ -7,10 +7,10 @@ import {
   fail,
   isReady,
   jr2Setup,
+  passed,
   push,
   workspace,
   worktree,
-  type CommandOutput,
   type Workspaced,
 } from "@jr2/orchestrator";
 
@@ -31,8 +31,6 @@ type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
 
 // The Worktree that the coder, the tests and the push all name.
 const appTree = (context: BodyInput) => `${context.workspace.repos.app}/fix` as const;
-
-const passed = (output: CommandOutput): boolean => output.outcome === "exited" && output.code === 0;
 
 const body = jr2Setup({
   types: {} as { context: BodyInput; input: BodyInput },
@@ -81,7 +79,7 @@ const body = jr2Setup({
               actions: answer(({ event }) =>
                 passed(event.output)
                   ? "The tests pass."
-                  : `The tests fail:\n${"tail" in event.output ? event.output.tail : event.output.reason}`,
+                  : `The tests fail:\n${"stdout" in event.output ? event.output.stdout + event.output.stderr : event.output.reason}`,
               ),
             },
           },
@@ -92,7 +90,7 @@ const body = jr2Setup({
       invoke: {
         src: "publish",
         input: ({ context }) => ({ worktree: appTree(context) }),
-        onDone: [{ guard: ({ event }) => event.output.outcome === "pushed", target: "done" }, { target: "notPushed" }],
+        onDone: [{ guard: ({ event }) => passed(event.output), target: "done" }, { target: "notPushed" }],
       },
     },
     done: { type: "final" },

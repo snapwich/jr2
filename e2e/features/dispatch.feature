@@ -27,6 +27,26 @@ Feature: A run starts a run through a dispatch Effect
       And the dispatcher's output names the dispatched run
       And `jr2 status` of the dispatched run says it was dispatched by the dispatcher
 
+  Rule: watch --output prints what an Effect says of its work, each line with the slot
+    ADR-0009, ADR-0067. This tier has no Sandbox, so no program writes here: the line of a `dispatch` is the one output
+    that an Effect has with no cluster. It comes when the run started, and not when the Effect settles. The `@kind` tier
+    owns the output of a program.
+
+    Background:
+      Given a fresh instance
+      And the instance also has the "intake" workflow
+      And the instance also has the "dispatcher" workflow
+      And the orchestrator is serving
+
+    Scenario: jr2 watch --output prints the run that a dispatch started, while the dispatch waits for it
+      When the dispatcher starts with '{"target":"wait","hold":true}'
+      And the dispatcher is parked on its "go" Gate
+      And I start to watch that run with its output
+      And the dispatcher's "go" Gate is answered
+      Then the watch prints the line that the slot "wait" started the dispatched run
+      When the dispatched run's "finish" Gate takes the note "shipped"
+      Then the watch ends after the line "→ done"
+
   Rule: a wait settles with the callee's status and output
     With `wait`, the Effect settles when the callee's run ends, with its status in the store's own
     words and the callee Machine's output, which `GET /runs/<id>` serves for a settled run.

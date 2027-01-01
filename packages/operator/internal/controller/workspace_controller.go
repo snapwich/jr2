@@ -119,7 +119,7 @@ func (r *WorkspaceReconciler) now() metav1.Time {
 	return metav1.Now()
 }
 
-// PairSelector selects each object that the operator made for a pair: the cache of pods, Services,
+// PairSelector selects each object that the operator made for a pair: the cache of Services,
 // NetworkPolicies and Sandbox CRs holds only these (ADR-0001, "The operator caches
 // only jr2's pods"). The objects of a Trial of the Fence have the label keys of a pair, and a mark that
 // keeps them out (ADR-0084).
@@ -135,6 +135,21 @@ func PairSelector() labels.Selector {
 	return sel
 }
 
+// PodSelector selects each pod that the operator watches: those of a pair, and the pod of each function, which is of no
+// pair (ADR-0090). The pods of a Trial have the label keys of these pods, and a mark that keeps them out (ADR-0084).
+func PodSelector() labels.Selector {
+	role, err := labels.NewRequirement(ws.LabelRole, selection.In,
+		[]string{ws.RoleSandbox, ws.RoleCustodian, ws.RoleCommand, ws.RoleScript, ws.RoleQuery})
+	if err != nil {
+		panic(err)
+	}
+	trial, err := labels.NewRequirement(ws.LabelTrial, selection.DoesNotExist, nil)
+	if err != nil {
+		panic(err)
+	}
+	return labels.NewSelector().Add(*role, *trial)
+}
+
 // SandboxObject is an empty Sandbox CR of agent-sandbox, as an unstructured object.
 func SandboxObject() *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
@@ -142,13 +157,13 @@ func SandboxObject() *unstructured.Unstructured {
 	return u
 }
 
-// CacheOptions are the manager's cache options for this reconciler. sandbox is whether the
+// CacheOptions are the manager's cache options for the reconcilers. sandbox is whether the
 // cluster serves agent-sandbox's Sandbox kind (SandboxServed): a cache option for a kind that the
 // cluster does not serve stops the manager before it starts.
 func CacheOptions(sandbox bool) cache.Options {
 	sel := cache.ByObject{Label: PairSelector()}
 	by := map[client.Object]cache.ByObject{
-		&corev1.Pod{}:                 sel,
+		&corev1.Pod{}:                 {Label: PodSelector()},
 		&corev1.Service{}:             sel,
 		&networkingv1.NetworkPolicy{}: sel,
 	}

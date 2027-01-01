@@ -27,11 +27,19 @@ import {
   onGuestApi,
   providerOf,
 } from "../turns/guest-harness.ts";
-import { asMachine, customizeLine, partsOf, placedEffectsOf, workspacePodsOf } from "../authoring/parts.ts";
+import {
+  asMachine,
+  customizeLine,
+  partsOf,
+  placedEffectsOf,
+  withCallsOf,
+  workspacePodsOf,
+} from "../authoring/parts.ts";
 import { isGateSlot } from "../authoring/gate.ts";
 import { isStandingPool, standingPoolOf } from "../authoring/pool.ts";
 import { hookParts, isHook } from "../hook-kinds/door.ts";
 import { open } from "../turns/open.ts";
+import { functionRefusals } from "./functions.ts";
 import { refuseEffectSecrets, type PlacementWalk } from "./secret-placement.ts";
 import {
   admitUnder,
@@ -388,9 +396,9 @@ export function mcpRefusals(workflows: readonly LoadedWorkflow[], config: JR2Con
         }
       }
     }
-    // An `mcp` Effect names a server of the block, and a remote one: it runs in the Instance
+    // An `mcp` Effect, a call of a Query too, names a server of the block, and a remote one: it runs in the Instance
     // Effector, which starts no program (ADR-0079). An Open server is the Open-part refusal's.
-    for (const effect of partsOf([w.machine]).effects) {
+    for (const effect of withCallsOf(partsOf([w.machine]).effects)) {
       if (effect.kind !== "mcp" || effect.server === undefined) continue;
       const once = JSON.stringify(["effect", w.name, effect.path ?? null, effect.name]);
       if (seen.has(once)) continue;
@@ -925,7 +933,7 @@ export type AssemblyRefusalInput = {
  * The door's walk (ADR-0069): the refusals the Orchestrator can see in an Assembly it has already
  * imported. An import error, a missing `export const machine` and a Vocabulary error are the
  * caller's: they throw at import, before this runs. Here: a zod `input` that no door reads, every
- * Open part, a secret the config does not declare (or a literal one too short to scrub), a `file:`
+ * Open part, a Script or a Query that cannot run (ADR-0090), a secret the config does not declare (or a literal one too short to scrub), a `file:`
  * image context whose digest the mounted image map does not hold, and a Chart file that does not
  * admit under its wrapper (ADR-0070), each line naming the file. The door runs this after `jr2 up`
  * did its cluster work, so each check is true when the Assembly lands.
@@ -935,6 +943,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
     ...doorRefusals(input.workflows),
     ...standingPoolRefusals(input.workflows),
     ...openPartRefusals(input.workflows),
+    ...functionRefusals(input.workflows),
     ...nodeClassRefusals(input.workflows, input.config),
     ...scheduleRefusals(input.workflows, input.config),
     ...mcpRefusals(input.workflows, input.config),

@@ -8,7 +8,7 @@ collector deletes the pod. `jr2 up` installs the controller, or uses the install
 the operator, which composes each Sandbox and its Custodian from an object that the Orchestrator writes; an admission
 policy that refuses a second pod for a Sandbox ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md));
 and the operator's report of each pod's state to the Orchestrator
-([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). It uses no warm pools.
+([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). It uses no warm pools for Sandboxes.
 
 ## The Orchestrator asks, and composes nothing
 
@@ -16,8 +16,9 @@ The Orchestrator runs the Assembly: code that the Instance's author wrote, with 
 make a pod in a namespace can mount each Secret of that namespace into it. So a process that runs such code must not be
 able to make a pod, or to write the template of one.
 
-The Orchestrator's Role holds two kinds of `jr2.dev`, in its own namespace: `workspaces` and `commands`. It holds no
-verb on a pod, a Secret, a Service, a NetworkPolicy or a ConfigMap, and none on a `Sandbox` of agent-sandbox.
+The Orchestrator's Role holds kinds of `jr2.dev` alone, in its own namespace: `workspaces`, `commands`, and `functions`,
+whose objects ask for the pods of functions (below). It holds no verb on a pod, a Secret, a Service, a NetworkPolicy or
+a ConfigMap, and none on a `Sandbox` of agent-sandbox.
 
 A **Workspace object** asks for one Sandbox and its Custodian. It states only what differs from run to run:
 
@@ -33,10 +34,12 @@ A **Workspace object** asks for one Sandbox and its Custodian. It states only wh
 
 A **Command object** asks for one Command pod
 ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). It names its Workspace
-object, the Effect by its slot in the Assembly, and a random value, by which the Effector knows the pod's guest agent.
-From one Command object the operator makes one pod, one time, with the image and the secrets that the converged
-ConfigMap states for that slot, behind the Fence of the Workspace's Sandbox, and it writes the pod's phase into the
-object's status. The Orchestrator deletes the object when it has read the command's outcome.
+object, the command by its id in that Workspace, and a random value, by which the Effector knows the pod's guest agent.
+The id is made from the route to the command's Machine and from its slot there, so two Machines of one Workspace can
+each have a command at one slot name, each with its own secrets. From one Command object the operator makes one pod, one
+time, with the image and the secrets that the converged ConfigMap states under that id, behind the Fence of the
+Workspace's Sandbox, and it writes the pod's phase into the object's status. The Orchestrator deletes the object when it
+has read the outcome of the command, or, for a pinned Script, when the Script ends.
 
 **The facts of a Machine come from the converged ConfigMap, never from the object.** For each Assembly, `jr2 up` writes
 one immutable ConfigMap, `jr2-converged-<assembly hash>`, and keeps it while the Assembly is the current one or a live
@@ -50,8 +53,8 @@ matches none.
 
 ## The operator composes the pair
 
-The **operator** is jr2's controller of Workspace objects and Command objects. It runs once for the cluster, and it runs
-jr2's code only. From one Workspace object it makes these objects, in three steps:
+The **operator** is jr2's controller of each `jr2.dev` object that the Orchestrator writes. It runs once for the
+cluster, and it runs jr2's code only. From one Workspace object it makes these objects, in three steps:
 
 1. the pair's three NetworkPolicies, one for the Sandbox, one for the pair's Command pods and one for the Custodian, and
    the Custodian's Service ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so that no pod of the
@@ -119,10 +122,16 @@ Sandbox CR of a pair and writes what the Orchestrator needs into the status of t
 Custodian's address and public keys, the Sandbox pod's name and UID, each container's restarts and last end (its reason,
 exit code and message), and the conditions of scheduling (ADR-0063).
 
-**The operator's rights.** Its ClusterRole holds the two kinds of `jr2.dev` and their status, agent-sandbox's `Sandbox`,
-and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps and the
-cluster's record. It holds `list` on nodes and no right to change one: when it places a Sandbox, it reads the Proof of
-each node and leaves out a node whose Proof is of another node or of an older kernel
+**One process of the operator is active at one time,** the holder of a Lease. A process that ends waits for the end of
+each reconcile, then releases the Lease, and does nothing after that. So the next process starts its work about two
+seconds later and not after the 15 seconds in which a Lease expires: without the release, the first Script or Query
+after a `jr2 up` that changed the operator waited for that time. The kubelet kills a process that takes more than 10
+seconds to end. It releases nothing, and its Lease expires.
+
+**The operator's rights.** Its ClusterRole holds the kinds of `jr2.dev` that the Orchestrator writes and their status,
+agent-sandbox's `Sandbox`, and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the
+converged ConfigMaps and the cluster's record. It holds `list` on nodes and no right to change one: when it places a
+Sandbox, it reads the Proof of each node and leaves out a node whose Proof is of another node or of an older kernel
 ([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)). It holds `list` on Events, and no
 `get` and no `watch` of them: it reads the kubelet's `Evicted` Event of a pod of a pair, an Event that names the pod by
 kind, name and UID and that the kubelet wrote ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)).
@@ -154,6 +163,76 @@ admin runs `jr2 cluster init` again after each upgrade of the Kit. An object of 
 does not downgrade, must only name the operator's ServiceAccount, fail closed and deny. An operator with no policy
 writes pods in each namespace, `kube-system` too, so the policy is not optional in either mode. The ServiceAccount's
 name is fixed, `jr2-system/jr2-controller-manager`, as the packaged manifest names it.
+
+## The operator makes the pods of a function too
+
+The function of a Script runs in a **script pod**, and the function of a Query in a **query pod**
+([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). Each one is a pod of jr2's
+and no Sandbox: agent-sandbox does not run it, and it has no Custodian. The reason of the first section holds here too,
+so the Orchestrator only asks, with a **Function object**, and the operator makes each of these pods. The object names
+no image, no Secret, no volume and no node. It holds the Orchestrator's public key for that one pod and a random value,
+by which the Orchestrator knows the pod (ADR-0058). For a script pod it also names a Workspace, by the two ids of a
+Workspace object, and the operator takes the selection of that Workspace from the converged ConfigMap
+([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)). The operator
+gives the pod its one form ([ADR-0005](0005-sandbox-pod-composition.md)) and its RuntimeClass or none
+([ADR-0089](0089-jr2-states-what-a-sandbox-requires-of-its-cluster-and-proves-it.md)), and it copies the pod's address
+into the object's status. From one such object the operator makes one pod, one time, with no restart of its container,
+and it copies the address of that pod alone. A retry of a Query or of a pinned Script is a new object with a new name.
+The operator dials no such pod. The NetworkPolicy that closes these pods is there before each one (ADR-0084): no egress,
+and ingress from the Orchestrator alone.
+
+**An Instance keeps a pool of ready script pods.** It holds ready pods for each selection that a Workspace with a Script
+has, of a fixed size for each in the config, and it is empty for an Instance in which no Workflow has a Script
+(ADR-0052). That jr2 keeps no warm Sandbox is a rule for a Sandbox, which lives for a long time. A Script can be shorter
+than the start of a kernel. The pool holds only pods that ran no function and hold no Assembly, so a ready pod is the
+same for each Workspace of its selection, and a pod never goes back to the pool. Each ready pod has an object of its
+own, which the Orchestrator writes with a name, a public key and a random value as for each other pod of a function,
+before the pod exists. In place of a Workspace, that object names its selection by the hash of the Assembly and the name
+of the selection, and the operator reads the selection from the converged ConfigMap, never from the object. The operator
+writes the Levels of the pod's node into the object's status, and for a Workspace with Docker access the Orchestrator
+takes only a pod whose status has a kernel of its own (ADR-0052). The Orchestrator takes a ready pod with one write to
+that object, which names the Workspace object by its name and its UID, and the unit that the pod serves: the Scripts
+with no `pin`, or one pinned Script by the id of its Effect. A transition rule of the kind makes the API server refuse
+each later change or removal of these fields, of the public key and of the value. The Orchestrator never gives a pinned
+Script an object that it did not take for that Script: after a restart, a pod that served the Scripts with no `pin` of
+the same Workspace must not give the verdict of a pinned one. It sends nothing to the pod before that write, and nothing
+before the operator accepted the take (below). An object that names a Workspace is never ready again, also after a
+restart of the Orchestrator: without that, a function that the output of one Sandbox subverted could serve a second run.
+The Orchestrator deletes the object of each pod of a function, and the operator then deletes the pod. It sends a delete
+that the API server does not take again until the object is gone, because the pod can still be live, and the object of a
+pinned Script counts in the bound of its Workspace (below) while it exists. An Orchestrator that starts deletes the
+objects of runs that are not live, and the object of each Query and of each pinned Script that does not run any more, as
+its row says, and does so again each hour. `jr2 gc` deletes an object that no run can use, and each ready script pod of
+an Orchestrator that does not answer: such a pod ran no function, and with no Orchestrator it has no other end. The
+Workspace object owns the object of a script pod that it took, so the garbage collector deletes that object with the
+Workspace object, also when no Orchestrator lives. The pod of a Query has an `activeDeadlineSeconds` of its timeout and
+a margin, for the same case. A query pod has no pool.
+
+**The operator accepts each take, and the Orchestrator waits for that.** The operator watches no node, and it reads the
+Proofs of the node of a ready pod again each 30 seconds. So the Levels in the status of a ready pod can be 30 seconds
+old, and the Orchestrator does not know which lower Levels the cluster's admin accepted. After the take the operator
+compares the pod's selection, and the Proofs that its node has now, with what the Sandbox of that Workspace needs. When
+they agree, it writes the UID of the Workspace object into the status, and only then does the Orchestrator dial the pod.
+When they do not agree, it deletes the pod and refuses the object. Nothing went to that pod, so this is no lost run of
+the function: the Orchestrator deletes the object and asks for a new pod for that Workspace. The operator judges a pod
+that it made for a Workspace in the same way, and there it waits while the node has no known Proof, such as while
+`jr2 cluster prove` writes them again. A query pod has no take, and it waits in the same way: the operator writes the
+Levels of its node into the status, and the Orchestrator dials the pod only when they have the Proof that a query pod is
+closed (ADR-0089). The scheduler reads a label that can be older than the last start of the node. A Proof that the node
+loses after that does not count, as after a take that the operator accepted.
+
+**One Workspace object has at most 9 live script pods:** 1 for its Scripts with no `pin`, which share it, and 8 for its
+pinned Scripts, because the operator makes at most 8 Command pods for one Workspace at one time, and each pinned Script
+needs one. The Orchestrator holds the bound, before the take. A pinned Script above it waits, in the order of the asks,
+and `jr2 status` shows the reason; that wait is not in its timeout (ADR-0090). Without a bound, one Workspace that
+starts many pinned Scripts at one time could fill the Sandbox nodes with kernels. A pinned Script has its script pod
+before jr2 asks for its Command pod, so two of them never hold one pod each and wait for the other. The operator bounds
+the ready pods of the pool alone.
+
+**The operator holds the one bound on the Command pods of a Workspace.** The pods of its commands and of its pinned
+Scripts count together in those 8. A Command object above the bound waits, its status says why, and it gets its pod when
+one ends. The Effector has no bound of its own, so nothing that can still get a pod is refused. That wait is in the
+timeout of the command or of the Script, as each wait for a Command pod is (ADR-0068).
 
 ## The Custodian's images are the kit's; the Sandbox's are the author's
 
@@ -206,8 +285,9 @@ must follow what jr2 runs, not what the cluster runs.
   which each pod that it makes carries; it caches the Sandbox CRs whole. With 20 Sandbox CRs made at once on one kind
   cluster, each with one busybox pod of `10m`/`16Mi` on runc (not a Sandbox of jr2, and not on Kata), agent-sandbox had
   all pods Ready in 13.3–16.0 s (4 runs); the pod start, not the controller, set the time (2026-11-29).
-- **The operator caches only jr2's pods.** Its Pod, Service and NetworkPolicy caches select by jr2's own label, and it
-  caches the Workspace objects, the Command objects and the converged ConfigMaps whole.
+- **The operator caches only jr2's pods.** Its Service and NetworkPolicy caches select by jr2's own label of a pair, and
+  its Pod cache by the role of the pod, because the pod of a function is of no pair. It caches the `jr2.dev` objects
+  that the Orchestrator writes and the converged ConfigMaps whole.
 
 ## Known limitations
 

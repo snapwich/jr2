@@ -7,9 +7,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/snapwich/jr2/packages/custodian/internal/syscallfilter"
 )
 
-// The lines of the Fence's Trial that jr2 reads: packages/cli/testdata/trial-lines.cases.json holds each case, and a test
+// The lines of the Fence's Trial and of the Trial of a query pod that jr2 reads: packages/cli/testdata/trial-lines.cases.json holds each case, and a test
 // of packages/cli reads the same file with the real parser. Here the real printer prints each case of this package's
 // programs. The other programs are in packages/operator/internal/nodefacts.
 func TestTheTrialLines(t *testing.T) {
@@ -20,6 +22,13 @@ func TestTheTrialLines(t *testing.T) {
 	}
 	trial := func(seen ...fenceSeen) string {
 		line, err := fenceLine(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return line
+	}
+	function := func(r functionResult) string {
+		line, err := functionLine(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,6 +46,15 @@ func TestTheTrialLines(t *testing.T) {
 				FirstMs: &first, LastMs: &last, AtEnd: true},
 			fenceSeen{Name: "own tcp/443", Clause: clauseOwn, Verdict: verdictUnread, How: "no socket"}),
 		"fence-trial: a result that is too large for a termination message": trial(large),
+		"function-trial: each result of a call, and a thing that the pod holds": function(functionResult{
+			Dials: []fenceSeen{{Name: "out", Clause: clauseOutside, Verdict: verdictHolds, How: "timeout"}},
+			Calls: []syscallfilter.Call{{Call: syscallfilter.CallVsock, Result: syscallfilter.Refused},
+				{Call: syscallfilter.CallSocketcall32, Result: syscallfilter.Untried, Why: "arm64 does not have this call"},
+				{Call: syscallfilter.CallUnshare, Result: syscallfilter.Allowed},
+				{Call: syscallfilter.CallClone3, Result: syscallfilter.Unread, Why: "invalid argument"}},
+			Holds: []string{"the variable JR2_TOKEN"}}),
+		"function-trial: nothing dialed, asked or held": function(functionResult{
+			Dials: []fenceSeen{}, Calls: []syscallfilter.Call{}, Holds: []string{}}),
 	}
 
 	raw, err := os.ReadFile("../../../cli/testdata/trial-lines.cases.json")
@@ -50,7 +68,7 @@ func TestTheTrialLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range file.Cases {
-		if !strings.HasPrefix(c.Program, "fence-") {
+		if !strings.HasPrefix(c.Program, "fence-") && c.Program != "function-trial" {
 			continue
 		}
 		name := c.Program + ": " + c.Name

@@ -18,7 +18,7 @@ export { sentBy } from "./turns/party.ts";
 export type { HostInjectedInput } from "./turns/vocabulary.ts";
 
 // Gates: a Gate slot hears a Hook (ADR-0011).
-export { gate } from "./authoring/gate.ts";
+export { gate, relook } from "./authoring/gate.ts";
 export type { Delivered, GateLook, GateOutcome, GateReply } from "./authoring/gate.ts";
 
 // Failure: the Part a Machine invokes to fail its run, and the guard that tells a Failure from a
@@ -37,8 +37,8 @@ export type { Binding, RepoSlot } from "./authoring/parts.ts";
 // Effects: work a Machine does outside itself, as an actor slot (ADR-0067, ADR-0068, ADR-0071,
 // ADR-0079),
 // and what an author writes between a pick and that work.
-export { arg } from "./effects/effect.ts";
-export type { CommandOutput, LaterOutcome } from "./effects/effect.ts";
+export { arg, fileAt } from "./effects/effect.ts";
+export type { CommandOutput, ParsedCommandOutput, LaterOutcome } from "./effects/effect.ts";
 export { command } from "./effects/command-effect.ts";
 export { basic, bearer, file } from "./effects/http-parts.ts";
 export { http } from "./effects/http-effect.ts";
@@ -64,9 +64,14 @@ export type {
 export { dispatch } from "./effects/dispatch-effect.ts";
 export type { DispatchOutput } from "./effects/effect.ts";
 export { mcp } from "./effects/mcp-effect.ts";
-export type { McpOptions } from "./effects/mcp-effect.ts";
+export type { McpCallOptions, McpOptions, McpReadOptions } from "./effects/mcp-effect.ts";
 export type { McpCallOutput, McpOutput, McpReadOutput } from "./effects/effector-wire.ts";
+export { faultOf, passed, returnedOf } from "./effects/outcome.ts";
 export { answer, fromPick, paramsOf } from "./turns/pick.ts";
+export { ProgramError, script } from "./effects/script-effect.ts";
+export type { Program, ProgramOptions, ScriptOutput, Shell } from "./effects/script-effect.ts";
+export { CallError, query, retry } from "./effects/query-effect.ts";
+export type { Calls, QueryOutput, RetryOptions } from "./effects/query-effect.ts";
 
 // Steering: the Machine's free text to one of its Agents, which the Agent hears once (ADR-0002).
 export { steer } from "./authoring/steer.ts";
@@ -94,11 +99,13 @@ export { chartSchema, chartSchemaFor } from "./chart/chart.ts";
 // Config: `jr2.config.ts`, the deployment facts a Machine cannot carry (ADR-0050).
 export { defineConfig } from "./config/config.ts";
 export type {
+  FunctionsConfig,
   JR2Config,
   McpRemoteServer,
   McpServer,
   McpStdioServer,
   MetricsConfig,
+  ReadyScriptPods,
   RunsConfig,
   TracesConfig,
 } from "./config/config.ts";

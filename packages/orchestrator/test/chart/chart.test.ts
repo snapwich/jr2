@@ -35,17 +35,21 @@ import {
   type OpenBodyDeclaration,
 } from "../../src/authoring/open-body.ts";
 import { referencesOf, resolveReferences } from "../../src/chart/references.ts";
-import { toml } from "../_toml.ts";
+import { endable, toml } from "../_toml.ts";
 import { defineEvent } from "../../src/turns/define-event.ts";
 import { gate } from "../../src/authoring/gate.ts";
 import { arg } from "../../src/effects/effect.ts";
 import type { ExecPortFactory } from "../../src/turns/exec-port.ts";
-import { commandWith } from "../../src/effects/command-effect.ts";
+import { command, commandWith } from "../../src/effects/command-effect.ts";
 import { agent } from "../../src/turns/agent-slot.ts";
+import { http } from "../../src/effects/http-effect.ts";
+import { query } from "../../src/effects/query-effect.ts";
+import { script } from "../../src/effects/script-effect.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
 import { worktree } from "../../src/effects/worktree.ts";
 import { parse } from "smol-toml";
 import { openBody } from "../../src/chart/open-body-actor.ts";
+import { jr2Setup } from "../../src/authoring/setup.ts";
 
 const noPort: ExecPortFactory = () => {
   throw new Error("no exec in a door test");
@@ -167,7 +171,7 @@ test("1. nesting deeper than 8 is refused; exactly 8 admits", () => {
   const nested = (depth: number) => {
     let state: Record<string, unknown> = { type: "final" };
     for (let i = 1; i < depth; i++) state = { initial: "n", states: { n: state } };
-    return { initial: "n", states: { n: state } };
+    return endable({ initial: "n", states: { n: state } });
   };
   refusedOnce(nested(9), /^states: the Chart nests states 9 deep; at most 8$/);
   admits(nested(8));
@@ -286,7 +290,7 @@ test("3. a lent name the Chart wrapper no longer has is refused", () => {
 test("3. a guard that is not lent is refused", () => {
   refusedOnce(
     { initial: "a", states: { a: { always: { target: "b", guard: "isReady" } }, b: { type: "final" } } },
-    /^states\.a\.always\.guard: "isReady" is not a lent guard; lent guards: underLimit \(and jr2\.sentBy with params \{ id \}, jr2\.failure and jr2\.ready\)$/,
+    /^states\.a\.always\.guard: "isReady" is not a lent guard; lent guards: underLimit \(and jr2\.sentBy with params \{ id \}, jr2\.failure, jr2\.ready and jr2\.returned\)$/,
   );
 });
 
@@ -537,13 +541,15 @@ test("6. a # target needs the Chart's id, and names it", () => {
 });
 
 test("6. a .child target and a sibling path resolve", () => {
-  admits({
-    initial: "a",
-    states: {
-      a: { initial: "x", states: { x: {}, y: { type: "final" } }, on: { "agent.fault": ".y" } },
-      b: { always: "a.y" },
-    },
-  });
+  admits(
+    endable({
+      initial: "a",
+      states: {
+        a: { initial: "x", states: { x: {}, y: { type: "final" } }, on: { "agent.fault": ".y" } },
+        b: { always: "a.y" },
+      },
+    }),
+  );
 });
 
 test("6. a final state has no invoke", () => {
@@ -563,7 +569,7 @@ test("6. a state has no `output`: the door's line says that the Chart's `output`
     assert.deepEqual(report(chart), [`states.a.output: ${where}`]);
   }
   assert.deepEqual(
-    report({ initial: "a", states: { a: { initial: "x", states: { x: { type: "final", output: 1 } } } } }),
+    report(endable({ initial: "a", states: { a: { initial: "x", states: { x: { type: "final", output: 1 } } } } })),
     [`states.a.states.x.output: ${where}`],
   );
   // The grammar checks a state's `output` as a value and passes it on, so the door's other lines
@@ -658,7 +664,7 @@ test("6. one Agent invoked by two states that can be active together is refused,
   const turn = (target: string) => ({ invoke: { src: "coder", input: { prompt: "go" } }, on: { done: target } });
   // Two parallel regions.
   refusedOnce(
-    {
+    endable({
       events: DONE,
       id: "c",
       initial: "p",
@@ -671,7 +677,7 @@ test("6. one Agent invoked by two states that can be active together is refused,
           },
         },
       },
-    },
+    }),
     /^states\.p\.states\.l\.states\.t, states\.p\.states\.r\.states\.t: Agent "coder" would run two Turns at once: these states invoke it and can be active together .*: invoke another Agent in one of them$/,
   );
   // One inside the other.
@@ -721,35 +727,36 @@ test("6. a final state has no on", () => {
 
 test("6. a history state has no children", () => {
   refusedOnce(
-    {
+    endable({
       initial: "a",
       states: {
         a: { initial: "x", states: { x: { type: "final" }, h: { type: "history", states: { z: { type: "final" } } } } },
       },
-    },
+    }),
     /^states\.a\.states\.h\.states: a history state has no child states$/,
   );
 });
 
 test("6. a parallel state has no initial", () => {
   refusedOnce(
-    {
+    endable({
       initial: "p",
       states: { p: { type: "parallel", initial: "l", states: { l: { type: "final" }, r: { type: "final" } } } },
-    },
+    }),
     /^states\.p\.initial: a parallel state has no `initial`$/,
   );
 });
 
 test("6. an always cycle with one unguarded edge is refused; the same cycle fully guarded admits", () => {
-  const cycle = (guardFirst: boolean) => ({
-    initial: "a",
-    states: {
-      a: { always: guardFirst ? { target: "b", guard: "underLimit" } : "b" },
-      b: { always: { target: "c", guard: "underLimit" } },
-      c: { always: { target: "a", guard: { not: "underLimit" } } },
-    },
-  });
+  const cycle = (guardFirst: boolean) =>
+    endable({
+      initial: "a",
+      states: {
+        a: { always: guardFirst ? { target: "b", guard: "underLimit" } : "b" },
+        b: { always: { target: "c", guard: "underLimit" } },
+        c: { always: { target: "a", guard: { not: "underLimit" } } },
+      },
+    });
   refusedOnce(
     cycle(false),
     /^states\.a\.always: an `always` cycle \(a -> b -> c -> a\) has an unguarded edge; it would never end/,
@@ -759,7 +766,7 @@ test("6. an always cycle with one unguarded edge is refused; the same cycle full
 
 test("6. an always cycle across parallel regions is refused", () => {
   refusedOnce(
-    {
+    endable({
       id: "c",
       initial: "p",
       states: {
@@ -771,45 +778,47 @@ test("6. an always cycle across parallel regions is refused", () => {
           },
         },
       },
-    },
+    }),
     /an `always` cycle .* has an unguarded edge/,
   );
 });
 
 test("6. an always cycle through a history state is refused", () => {
   refusedOnce(
-    {
+    endable({
       initial: "a",
       states: { a: { initial: "x", states: { x: { always: "y" }, y: { always: "h" }, h: { type: "history" } } } },
-    },
+    }),
     /an `always` cycle .* has an unguarded edge/,
   );
 });
 
 test("6. a region's one-time always step beside another region's guarded loop admits", () => {
-  admits({
-    initial: "p",
-    states: {
-      p: {
-        type: "parallel",
-        states: {
-          L: {
-            initial: "a",
-            states: {
-              a: { always: { target: "b", guard: "underLimit" } },
-              b: { always: { target: "a", guard: "underLimit" } },
+  admits(
+    endable({
+      initial: "p",
+      states: {
+        p: {
+          type: "parallel",
+          states: {
+            L: {
+              initial: "a",
+              states: {
+                a: { always: { target: "b", guard: "underLimit" } },
+                b: { always: { target: "a", guard: "underLimit" } },
+              },
             },
+            R: { initial: "x", states: { x: { always: "y" }, y: {} } },
           },
-          R: { initial: "x", states: { x: { always: "y" }, y: {} } },
         },
       },
-    },
-  });
+    }),
+  );
 });
 
 test("6. an unguarded targetless always is a cycle of one", () => {
   refusedOnce(
-    { initial: "a", states: { a: { always: { actions: [{ type: "increment", path: "n" }] } } } },
+    endable({ initial: "a", states: { a: { always: { actions: [{ type: "increment", path: "n" }] } } } }),
     /^states\.a\.always: an `always` cycle \(a -> a\)/,
   );
 });
@@ -1065,6 +1074,168 @@ test("8. a lent dispatch with no input schema takes any object, the run's body; 
     /states\.a\.invoke\.input\.ticket: an Effect's input slot takes a string or a reference/,
   );
   assert.match(lines(invoking("typed", {})).join("\n"), /takes ticket; missing: ticket/);
+});
+
+test("8. a lent Script and a lent Query take the keys of their schema, each with any value (ADR-0070, ADR-0090)", () => {
+  const output = z.object({ ok: z.boolean() });
+  const ok = async () => ({ ok: true });
+  const uses = { runs: http({ method: "GET", url: "https://example.com", idempotent: true }) };
+  const input = z.object({ most: z.number() });
+  const withFunctions: LentParts = {
+    ...lent,
+    actors: {
+      ...lent.actors,
+      size: script(ok, { output, input }) as unknown as UnknownActorLogic,
+      pinned: script(ok, { output, pin: true }) as unknown as UnknownActorLogic,
+      ci: query(ok, { output, uses, input }) as unknown as UnknownActorLogic,
+      bare: query(ok, { output, uses }) as unknown as UnknownActorLogic,
+      loose: query(ok, { output, uses, input: z.record(z.string(), z.string()) }) as unknown as UnknownActorLogic,
+    },
+  };
+  const lends = { ...decl, lends: { ...decl.lends, effects: ["size", "pinned", "ci", "bare", "loose"] } };
+  const lines = (text: unknown, options?: AdmitOptions) => report(text, options, lends, withFunctions).join("\n");
+  assert.equal(lines(invoking("size", { most: 5 })), "");
+  assert.equal(lines(invoking("ci", { most: 5 })), "");
+  assert.equal(lines(invoking("ci", { most: { of: [1, 2] } })), "", "the schema reads the value, at the start");
+  assert.match(
+    lines(invoking("size", {})),
+    /the lent Effect "size" takes most, and optionally worktree; missing: most$/,
+  );
+  assert.match(
+    lines(invoking("size", { most: 5, worktree: 1 })),
+    /input\.worktree: an Effect's input slot takes a string/,
+  );
+  assert.match(lines(invoking("size", { most: 5 }), { repoSlots: ["app"] }), /missing: worktree$/);
+  assert.equal(lines(invoking("size", { most: 5, worktree: "/work/app/fix" }), { repoSlots: ["app"] }), "");
+  assert.match(lines(invoking("pinned", {})), /missing: sha, worktree$/);
+  assert.match(lines(invoking("ci", { most: 5, worktree: "/work/app" })), /takes most; not its input: worktree$/);
+  assert.equal(lines(invoking("bare", undefined)), "");
+  assert.match(lines(invoking("bare", { a: "b" })), /"bare" takes nothing; not its input: a$/);
+  assert.match(lines(invoking("loose", { a: "b" })), /not its input: a \(it states no `input` schema with named keys/);
+});
+
+/** A body that lends a cut, a command, a Script, a pinned Script and a Query. */
+const functionsBody = () => {
+  const output = z.object({ ok: z.boolean() });
+  const ok = async () => ({ ok: true });
+  const uses = { runs: http({ method: "GET", url: "https://example.com", idempotent: true }) };
+  const input = z.object({ ref: z.string(), most: z.number().optional(), deep: z.boolean().default(false) });
+  const effects = {
+    cut: worktree({ expect: "new" }),
+    tests: command(["pnpm", "test"]),
+    size: script(ok, { output, input }),
+    pinned: script(ok, { output, pin: true }),
+    ci: query(ok, { output, uses, input }),
+  } as unknown as Record<string, UnknownActorLogic>;
+  return {
+    body: { ...decl, lends: { ...decl.lends, effects: Object.keys(effects) } } as OpenBodyDeclaration,
+    parts: { ...lent, actors: { ...lent.actors, ...effects } } as LentParts,
+  };
+};
+
+test("8. a Chart can leave out a key that the schema of a lent function makes optional, or gives a default (ADR-0070)", () => {
+  const { body, parts } = functionsBody();
+  const lines = (text: unknown) => report(text, undefined, body, parts);
+  for (const src of ["size", "ci"]) {
+    assert.deepEqual(lines(invoking(src, { ref: "main" })), []);
+    assert.deepEqual(lines(invoking(src, { ref: "main", most: 3, deep: true })), []);
+    assert.match(lines(invoking(src, { most: 3 }))[0]!, /takes ref, and optionally most, deep.*; missing: ref$/);
+  }
+});
+
+test("8. a literal `sha` that is no full commit id is refused, and one in a reference waits for its start", () => {
+  const { body, parts } = functionsBody();
+  const lines = (sha: unknown) =>
+    report(invoking("pinned", { worktree: "/work/app/default", sha }), { inputKeys: ["sha"] }, body, parts);
+  assert.deepEqual(lines("a".repeat(40)), []);
+  assert.deepEqual(lines("0123456789abcdef".repeat(4)), []);
+  assert.deepEqual(lines("{{input.sha}}"), []);
+  assert.deepEqual(lines({ $ref: "input.sha" }), []);
+  for (const sha of ["main", "HEAD", "", "abc1234", "A".repeat(40), "a".repeat(41), `${"a".repeat(40)}\n`]) {
+    assert.deepEqual(lines(sha), [
+      `states.a.invoke.input.sha: "${sha}" is not a full commit id; write one: 40 or 64 characters, each 0 to 9 or a to f`,
+    ]);
+  }
+  assert.match(lines(7)[0]!, /input\.sha: an Effect's input slot takes a string or a reference$/);
+  assert.ok(lines("x".repeat(5000))[0]!.length < 500);
+});
+
+test("8. a lent Script names a Worktree of the Workspace: another path is refused", () => {
+  const { body, parts } = functionsBody();
+  const lines = (worktree: string, repoSlots = ["app"]) =>
+    report(invoking("size", { ref: "main", worktree }), { repoSlots }, body, parts);
+  assert.deepEqual(lines("/work/app/default"), []);
+  for (const path of ["/etc", "/work/app", "/work/app/fix/..", "/work/app/..", "/work/app/a/b", "../default"]) {
+    assert.deepEqual(lines(path), [
+      `states.a.invoke.input.worktree: "${path}" is not a Worktree path: /work/<slot>/<name>`,
+    ]);
+  }
+  assert.deepEqual(lines("/work/app/fix\nmore"), [
+    'states.a.invoke.input.worktree: "/work/app/fix\\nmore" is not a Worktree path: /work/<slot>/<name>',
+  ]);
+  assert.match(lines("/work/web/fix")[0]!, /names no Repo Slot of this Workspace; its Repo Slots: app$/);
+  assert.match(lines("/work/app/fix", [])[0]!, /names no Repo Slot of this Workspace; its Repo Slots: none$/);
+});
+
+test("3. a name that is not lent is refused also when a prototype or another Machine has it", () => {
+  const { body, parts } = functionsBody();
+  const other = { ...parts, actors: { ...parts.actors, secret: parts.actors.size! } };
+  // `secret` is a Script of the wrapper that the body does not lend.
+  for (const src of ["secret", "constructor", "__proto__", "toString", "outer/size", "size (lent)"]) {
+    const [line, ...more] = report(invoking(src, { ref: "main" }), undefined, body, other);
+    assert.ok(line!.startsWith(`states.a.invoke.src: "${src}" is not a lent actor or an Agent of this Chart; lent: `));
+    assert.match(line!, /cut \(Effect\), tests \(Effect\), size \(Effect\), pinned \(Effect\), ci \(Effect\)/);
+    assert.deepEqual(more, []);
+  }
+});
+
+test("8. a key that reaches a prototype, and an input that nests too deep, are refused before a schema reads them", () => {
+  const { body, parts } = functionsBody();
+  const head = 'initial = "a"\n[states.a.invoke]\nsrc = "size"\n[states.a.invoke.input]\nref = "main"\n';
+  for (const key of ["constructor", "__proto__", "prototype"]) {
+    for (const at of [key, `most.${key}`]) {
+      assert.deepEqual(report(`${head}${at} = 1\n`, undefined, body, parts), [
+        `states.a.invoke.input.${at}: a key named "${key}" is refused anywhere in a Chart`,
+      ]);
+    }
+  }
+  const [deep] = report(`${head}most = ${"[".repeat(80)}${"]".repeat(80)}\n`, undefined, body, parts);
+  assert.match(deep!, /the text nests deeper than 64 objects and lists here$/);
+  assert.match(
+    report(`${head}most = "${"x".repeat(70_000)}"\n`, undefined, body, parts)[0]!,
+    /^\(chart\): the text is \d+ bytes; this Open body's ceiling is/,
+  );
+});
+
+test("3. a guard on an outcome that the invoke cannot have is refused: `jr2.returned` is for a lent function, and a function is never `ready`", () => {
+  const { body, parts } = functionsBody();
+  const cut = { path: "/work/app/fix", branch: "fix" };
+  const routed = (src: string, input: object | undefined, guard: unknown, on = "onDone") => ({
+    initial: "a",
+    states: {
+      a: { invoke: { src, ...(input ? { input } : {}), [on]: [{ guard, target: "b" }, { target: "b" }] } },
+      b: { type: "final" },
+    },
+  });
+  const lines = (...args: Parameters<typeof routed>) => report(routed(...args), undefined, body, parts);
+  const main = { ref: "main" };
+  for (const src of ["size", "ci"]) {
+    assert.deepEqual(lines(src, main, "jr2.returned"), []);
+    assert.deepEqual(lines(src, main, { type: "jr2.returned" }), []);
+    assert.deepEqual(lines(src, main, { and: [{ not: "jr2.returned" }, "underLimit"] }), []);
+    assert.deepEqual(lines(src, main, "jr2.ready"), [
+      `states.a.invoke.onDone.0.guard: "jr2.ready" is for a cut, and "${src}" is never \`ready\`: its outcome is returned, threw, invalid, timeout or unknown; write "jr2.returned" for \`returned\``,
+    ]);
+  }
+  const not = (path: string) =>
+    `states.a.invoke.${path}: "jr2.returned" is only for the \`onDone\` of a lent Script or a lent Query, and it is never true here; lent Scripts and Queries: size, pinned, ci`;
+  assert.deepEqual(lines("cut", cut, "jr2.ready"), []);
+  assert.deepEqual(lines("cut", cut, "jr2.returned"), [not("onDone.0.guard")]);
+  assert.deepEqual(lines("tests", undefined, { not: "jr2.returned" }), [not("onDone.0.guard.not")]);
+  assert.deepEqual(lines("size", main, { type: "jr2.returned" }, "onError"), [not("onError.0.guard.type")]);
+  assert.match(lines("size", main, { type: "jr2.returned", params: { x: 1 } })[0]!, /that guard takes no params/);
+  // An invoke that has a line of its own gets no second one.
+  assert.equal(lines("linter", main, "jr2.returned").length, 1);
 });
 
 test("8. an Agent takes a prompt and its Dials, nothing else", () => {
@@ -1823,6 +1994,91 @@ test("the briefing is true: a Chart made only from its patterns admits, for a bo
       .join("\n"),
   ].join("\n");
   assert.deepEqual(report(text, { repoSlots: ["app"] }, cutDecl, cutLent), []);
+});
+
+test("the briefing is true: a Chart made only from its patterns admits, for a body that lends a Script and a Query (ADR-0070)", () => {
+  const { body, parts } = functionsBody();
+  // A planner's pick has its Chart field before the Machine that lends the parts exists.
+  const field = chartSchemaFor(body);
+  assert.match(chartBriefingOf(field)!, /its lent name, and/, "with no Machine, no name is one of a function");
+  const planner = (declaration: OpenBodyDeclaration, effects: Record<string, unknown>) =>
+    jr2Setup({
+      guards: parts.guards as never,
+      actions: parts.actions as never,
+      delays: parts.delays as never,
+      actors: { ...lent.actors, ...effects, body: openBody(declaration) } as never,
+    }).createMachine({ id: "planner", initial: "a", states: { a: {} } } as never);
+  planner(body, parts.actors);
+  const briefing = chartBriefingOf(field)!;
+  assert.match(briefing, /its lent name \(`size`, `pinned`, `ci`\), and/);
+  assert.equal(field.description, briefing);
+  assert.equal((z.toJSONSchema(z.object({ chart: field })) as any).properties.chart.description, briefing);
+  assert.match(briefing, /a path below `event\.output` is refused/);
+  assert.match(
+    report(
+      {
+        initial: "a",
+        states: {
+          a: {
+            invoke: {
+              src: "size",
+              input: { ref: "main" },
+              onDone: { target: "b", actions: [{ type: "set", path: "x", from: "{{event.output.value}}" }] },
+            },
+          },
+          b: { type: "final" },
+        },
+      },
+      undefined,
+      body,
+      parts,
+    ).join("\n"),
+    /event\.output\.value: an `onDone` transition supplies event\.output, whole/,
+  );
+  for (const pattern of ['guard = "jr2.returned"', '"{{event.output}}"', "`returned` (with `value`)"]) {
+    assert.ok(briefing.includes(pattern), pattern);
+  }
+  const text = `
+initial = "counting"
+
+[states.counting.invoke]
+src = "size"
+
+[states.counting.invoke.input]
+ref = "main"
+
+[[states.counting.invoke.onDone]]
+guard = "jr2.returned"
+target = "done"
+
+[[states.counting.invoke.onDone.actions]]
+type = "set"
+path = "size"
+from = "{{event.output}}"
+
+[[states.counting.invoke.onDone]]
+target = "done"
+
+[[states.counting.invoke.onDone.actions]]
+type = "set"
+path = "size"
+from = "{{event.output}}"
+
+[states.done]
+type = "final"
+
+[output]
+size = "{{context.size}}"
+`;
+  assert.deepEqual(report(text, undefined, body, parts), []);
+  const none = chartBriefingOf(chartSchemaFor({ ...body, lends: { agents: ["coder"] } }))!;
+  assert.doesNotMatch(none, /Script|Query|jr2\.returned/, "a body that lends no Effect says nothing of a function");
+  // A rule on a function, for a body that lends a cut and a command alone, is a rule that no Chart there can use.
+  const plain = { ...body, lends: { ...body.lends, effects: ["cut", "tests"] } };
+  planner(plain, { cut: parts.actors.cut, tests: parts.actors.tests });
+  const said = chartBriefingOf(chartSchemaFor(plain))!;
+  assert.doesNotMatch(said, /Script|Query|jr2\.returned/);
+  assert.match(said, /jr2\.ready/);
 });
 
 test("the grammar's JSON Schema ids are jr2's own, so an author's id beside it never collides", () => {

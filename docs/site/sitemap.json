@@ -242,6 +242,11 @@
               "source": "page"
             },
             {
+              "slug": "guides/set-the-pods-of-scripts-and-queries",
+              "title": "Set the pods of Scripts and Queries",
+              "source": "page"
+            },
+            {
               "slug": "guides/upgrade-the-kit-version",
               "title": "Upgrade the Kit version",
               "source": "page"
@@ -304,6 +309,16 @@
             {
               "slug": "guides/run-a-command-or-call-a-url",
               "title": "Run a command or call a URL with an Effect",
+              "source": "page"
+            },
+            {
+              "slug": "guides/run-a-script",
+              "title": "Run a Script",
+              "source": "page"
+            },
+            {
+              "slug": "guides/read-with-a-query",
+              "title": "Read with a Query",
               "source": "page"
             },
             {

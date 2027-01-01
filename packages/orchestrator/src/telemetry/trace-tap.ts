@@ -15,6 +15,7 @@ import {
   callOf,
   COMPACTED_KIND,
   EFFECT_ERROR_OUTCOMES,
+  MAX_PART_SPANS,
   MAX_SPAN_EVENTS,
   modelParts,
   RUN_ERROR_STATUSES,
@@ -783,7 +784,62 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
           "jr2.effect.slot": event.slot,
           "jr2.effect.outcome": outcome,
           "jr2.effect.id": event.effectId,
+          "jr2.script.programs": kind === "script" ? (event.parts ?? 0) : undefined,
+          "jr2.query.calls": kind === "query" ? (event.parts ?? 0) : undefined,
           "error.type": isOneOf(EFFECT_ERROR_OUTCOMES, outcome) ? outcome : undefined,
+        },
+      }),
+    );
+  };
+
+  const effectSpanOf = (event: { runId: string; effectId: string }): string =>
+    spanIdOf(event.runId, "effect", event.effectId);
+
+  const onFunctionStarted = (event: Extract<TapEvent, { type: "function-started" }>): void => {
+    emit(
+      make(event.runId, "function-wait", {
+        key: event.effectId,
+        parentSpanId: effectSpanOf(event),
+        name: spanName("function-wait"),
+        start: Math.min(event.startedAt, event.at),
+        end: event.at,
+        values: { "jr2.effect.kind": event.labels.kind, "jr2.effect.id": event.effectId },
+      }),
+    );
+  };
+
+  const onProgramEnded = (event: Extract<TapEvent, { type: "program-ended" }>): void => {
+    if (event.nth > MAX_PART_SPANS) return;
+    emit(
+      make(event.runId, "program", {
+        key: spanKey(event.function, event.program),
+        parentSpanId: effectSpanOf(event),
+        name: spanName("program"),
+        start: Math.min(event.startedAt, event.at),
+        end: event.at,
+        values: {
+          "jr2.program.outcome": event.labels.outcome,
+          "jr2.program.code": event.code,
+          "jr2.effect.id": event.effectId,
+        },
+      }),
+    );
+  };
+
+  const onCallEnded = (event: Extract<TapEvent, { type: "call-ended" }>): void => {
+    if (event.nth > MAX_PART_SPANS) return;
+    emit(
+      make(event.runId, "call", {
+        key: spanKey(event.function, event.request, event.startedAt),
+        parentSpanId: effectSpanOf(event),
+        name: spanName("call", event.labels.kind),
+        start: Math.min(event.startedAt, event.at),
+        end: event.at,
+        values: {
+          "jr2.call.name": event.name,
+          "jr2.call.outcome": event.labels.outcome,
+          "jr2.call.status": event.status,
+          "jr2.effect.id": event.effectId,
         },
       }),
     );
@@ -857,6 +913,12 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
         return onGateClosed(event);
       case "effect-ended":
         return onEffectEnded(event);
+      case "function-started":
+        return onFunctionStarted(event);
+      case "program-ended":
+        return onProgramEnded(event);
+      case "call-ended":
+        return onCallEnded(event);
       case "workspace-started":
         return onWorkspaceStarted(event);
       case "workspace-placed":
@@ -870,6 +932,10 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
       case "refusals":
       case "workspace-ready":
       case "workspace-peak":
+      case "script-pod-taken":
+      case "function-refused":
+      case "read-ended":
+      case "pool-ended":
       case "hook-delivery":
       case "run-restored":
       case "save-failed":

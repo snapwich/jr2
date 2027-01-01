@@ -53,10 +53,10 @@ reaches this body depends on where the wrapper sits and no type can see that
 
 ## An Effect runs in its Workspace: the Sandbox, the Effector or a Command pod
 
-An Effect in the body (ADR-0067) resolves the same ambient handles an Agent does. A `command` that names no secret runs
-in the enclosing Workspace's Sandbox, as the Agent's user. A `push` and an `http` whose body is a Worktree file run in
-the Effector of that Workspace's Custodian, the pod's `effector` container, and a `command` that names a secret runs in
-a Command pod of that Workspace ([ADR-0005](0005-sandbox-pod-composition.md),
+An Effect in the body (ADR-0067) resolves the same ambient handles an Agent does. A `command` with no secret, no `pin`
+and no `files` runs in the enclosing Workspace's Sandbox, as the Agent's user. A `push` and an `http` whose body is a
+Worktree file run in the Effector of that Workspace's Custodian, the pod's `effector` container, and a `command` with a
+secret, a `pin` or `files` runs in a Command pod of that Workspace ([ADR-0005](0005-sandbox-pod-composition.md),
 [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)); the Command pod's image is the
 Sandbox Image unless the Workspace states one (`effector: { image }`). Each one's Worktree follows the Turn's rule
 (ADR-0057): its input names it, and under Repo Slots it must. A push goes to the Binding of its Repo Slot, the one slot

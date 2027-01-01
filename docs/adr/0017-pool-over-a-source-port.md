@@ -42,14 +42,19 @@ The pool draws from a **Source** port in one of three forms:
 - **Pull**: `next({ active, settled, input }) → item | null`, plus an optional `wake` event def (for `jr2 send`) and
   `pollEvery` (the set changes under the Pool). `input` is the Pool's input and `settled` holds the ids of the finished
   and failed items, so a Source can fan out over a plan with no state of its own.
-- **Read**: `read`, an `http` Effect marked `idempotent: true` or a promise (`pool()` refuses another Effect,
-  [ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md), as a Gate's look does),
-  and `items`, which turns its answer into the items in order (by default the answer itself, when it is a list). The
-  read's input is the Pool's input. It is the re-queried set, read through an Effect, so the read can spend a secret
-  that the Instance Effector holds
+- **Read**: `read`, an `http` Effect marked `idempotent: true`, a Query
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)) or a promise (`pool()`
+  refuses another Effect, [ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md),
+  as a Gate's look does), and `items`, which turns its answer into the items in order. By default the items are the
+  answer itself, when it is a list: what a promise gives, or the `value` of an Effect that gives one, which is a Query,
+  or an `http` with an `output` schema (ADR-0067). The read's input is the Pool's input. It is the re-queried set, read
+  through an Effect, so the read can spend a secret that the Instance Effector holds
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), which a `next` in the
-  Orchestrator cannot. A promise read holds no secret, and the default tier reads with one. A failed read gives no
-  items.
+  Orchestrator cannot. A promise read holds no secret, and the default tier reads with one. A read failed when its
+  promise rejects, or when its output is one for which `passed(output)` is false (ADR-0067), as for the read of a look
+  (ADR-0011). A read that waits for a query pod has not failed: the wait is not in the Query's timeout (ADR-0090). A
+  failed read starts no item, and it does not say that the set is empty: a standing Pool reads again, at its `pollEvery`
+  or after 10 minutes when it has none, and a Pool that does not stand does not end `drained` on it (below).
 - **Push**: `item`, a zod schema, and `hooks` whose handlers carry each item. Nothing can be read again: each item comes
   in a delivery, and the Pool holds it (below).
 
@@ -59,15 +64,15 @@ waited is not in the next read. A handler of a Source has the shape of a Gate's 
 `{ payload, caller, delivery, input }`. It gives `reread()`, `carry(item)` or `skip(reason)`, and never a bare
 `undefined`: a delivery that brings nothing has a reason that a person can read in the Hook's answer, the hook log and
 `jr2 hooks`. A throw is a skip with the error as its reason. `skip` is for a Source's handlers only; a Gate's handler
-gives an event or `undefined`. A verdict that the Source's form cannot take (`carry` from a pull or a read Source,
-`reread` from a push Source) and an item that the `item` schema refuses are each a skip, with the reason. **An item
-whose `itemId` throws or gives no id gets no worker, in each form of Source.** In a delivery to a push Source, it is a
-skip with the reason. In a read, the read skips that item, with a `pool` mark `skipped` on the feed that says which item
-and why, and it claims the rest. A read at each `pollEvery` finds the item again, so jr2 marks each such item one time
-in a run's life. Else one item with no id would make each read give no items, with no mark, and no item of that Source
-would start. A `next` gives one item at a time, so its item with no id ends the run `error`, and the streak below pauses
-the Pool when that does not stop. Mechanically the push half is the Pool's `source` Gate, which heard only `wake`
-before, so the Hook's fan-in reaches it as it reaches any open Gate (ADR-0011). A Source may also give
+gives an event, `relook()` or `undefined` (ADR-0011). A verdict that the Source's form cannot take (`carry` from a pull
+or a read Source, `reread` from a push Source) and an item that the `item` schema refuses are each a skip, with the
+reason. **An item whose `itemId` throws or gives no id gets no worker, in each form of Source.** In a delivery to a push
+Source, it is a skip with the reason. In a read, the read skips that item, with a `pool` mark `skipped` on the feed that
+says which item and why, and it claims the rest. A read at each `pollEvery` finds the item again, so jr2 marks each such
+item one time in a run's life. Else one item with no id would make each read give no items, with no mark, and no item of
+that Source would start. A `next` gives one item at a time, so its item with no id ends the run `error`, and the streak
+below pauses the Pool when that does not stop. Mechanically the push half is the Pool's `source` Gate, which heard only
+`wake` before, so the Hook's fan-in reaches it as it reaches any open Gate (ADR-0011). A Source may also give
 `reply(verdict, { caller })`: pure, from its own verdict to plain text or `undefined`, which the person who acted on a
 chat service reads, and nobody else; a `skipped` text shows only when no other target gave one (ADR-0011). The verdict
 is the line of `sources`, and for `held`, `existing` and `hold-full` also the parsed `item`. A paused Pool has no run,
@@ -156,9 +161,9 @@ run is still live (`status: "live"`) is sent again under its key, so the wait fo
 
 **`standing: true` makes a Pool of runs stand.** It is two things:
 
-- **Parking.** A standing Pool never ends by itself. It has no `drained` and no `deadlocked` end, no output and no
-  `failures` mode. When it has no work it waits for a delivery, a `reread` or its `pollEvery`. An item that ends is a
-  `settled` mark on the feed, with the run's status.
+- **Parking.** A standing Pool never ends by itself. It has no `drained`, no `deadlocked` and no `unread` end, no output
+  and no `failures` mode. When it has no work it waits for a delivery, a `reread` or its `pollEvery`. An item that ends
+  is a `settled` mark on the feed, with the run's status.
 - **The standing run.** jr2 keeps one live run of the Workflow under the current Assembly
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). Nobody starts it: jr2
   starts it at boot and at the publish that adds it, and `jr2 run` of it is refused, except to resume it (below). A
@@ -245,7 +250,7 @@ the callee's run ends and the label stays, the key keeps the item from a second 
 the callee (or the person) removes the label. A drifted callee holds its key for `runs.retain`, and nothing starts that
 item again without a person.
 
-## Terminal triage is three-valued, surfaced as status
+## Terminal triage is four-valued, surfaced as status
 
 Forced by parking-is-retention (ADR-0012) plus workflows whose children park on gates (escalation, human review). It
 holds for a Pool that does not stand:
@@ -253,6 +258,8 @@ holds for a Pool that does not stand:
 - **drained** — source empty and all children settled → final, or the run ends `failed` when items failed (below);
 - **deadlocked** — open-but-never-ready items with nothing progressing → surfaced distinctly (jr exit 2), not an
   indistinguishable idle poll, or the run ends `failed` when items failed (below);
+- **unread** — the last read of a read Source failed and no child is live, so the pool does not know if work is left →
+  the run ends `failed`, also when no item failed (below);
 - **waiting** — children parked in gates → the run stays open and the gates list is the "what needs me" surface (jr exit
   3).
 
@@ -273,13 +280,15 @@ push. That breaks parking-is-retention for work that did not fail. A defect in a
 The option `failures: "fail" | "report"` says how a pool ends when one or more items failed. It catches each worker's
 Failure in both modes, so one failed item never stops its siblings. With `"fail"`, the default, a pool that ends
 `drained` or `deadlocked` with failures invokes `fail` with the reason `"<n> of <m> items failed"` and the detail
-`{ status, items, failures }`, so the run ends `failed` and `jr2 run` exits 1. At either end no worker is live, because
-a pool with a live worker parks, so the Failure deletes no sibling's Sandbox. With `"report"`, the pool ends `done` and
-`failures` in its output says which items did not succeed: for a pool whose job is to try each item, where a failed item
-is a correct answer. The default is `"fail"` because `done` means that the work succeeded (ADR-0073), and a CI loop must
-not exit 0 while every item failed. The deadlock is the usual end of a dependency backlog with a failure: a Source over
-a tracker keeps the failed item open, so its dependents never become ready. The `status` in the detail tells the two
-ends apart, and the two details have one shape.
+`{ status, items, failures }`, so the run ends `failed` and `jr2 run` exits 1. A pool that ends `unread` invokes `fail`
+too, with the failed read as the reason and a detail of the same shape, also when no item failed: nobody read the set,
+so the work did not succeed. At each of these ends no worker is live, because a pool with a live worker parks, so the
+Failure deletes no sibling's Sandbox. With `"report"`, a pool that ends `drained` or `deadlocked` ends the run `done`,
+and `failures` in its output says which items did not succeed: for a pool whose job is to try each item, where a failed
+item is a correct answer. The default is `"fail"` because `done` means that the work succeeded (ADR-0073), and a CI loop
+must not exit 0 while every item failed. The deadlock is the usual end of a dependency backlog with a failure: a Source
+over a tracker keeps the failed item open, so its dependents never become ready. The `status` in the detail tells the
+ends apart.
 
 ## Tests
 
@@ -292,6 +301,9 @@ daylight saving time, each refusal, and a standing Pool over it across a hand-ov
 
 ## Considered options
 
+- **A failed read as an empty read**: it gives no items, and the Pool goes on as after any read that found nothing.
+  Rejected: a Pool that does not stand then ends `drained`, with no items and no failures, which looks the same as "no
+  work".
 - **An Intake**: a kit-shipped `intake({ routes })`, each `route({ start, input, hooks, look, cap })`, that jr2 keeps as
   a **Standing Workflow**. Rejected: it needs three concepts (Intake, route, Start) and two GLOSSARY terms, and reuses
   nothing that an author knows about a Pool, though it is a Pool inside. It writes the mapping from a delivery to a

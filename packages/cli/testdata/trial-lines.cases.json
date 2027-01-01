@@ -5,19 +5,27 @@
       "program": "kernel-read",
       "name": "the node's kernel",
       "line": "jr2.kernel-read {\"kernel\":\"6.12.0\",\"bootId\":\"11111111-1111-4111-8111-111111111111\"}",
-      "read": { "kernel": "own" }
+      "read": {
+        "kernel": "own"
+      }
     },
     {
       "program": "kernel-read",
       "name": "a fact that was not read",
       "line": "jr2.kernel-read {\"kernel\":\"6.12.0\",\"bootId\":\"\",\"kernelWhy\":\"open boot_id: permission denied\"}",
-      "read": { "kernel": "unread", "why": "open boot_id: permission denied" }
+      "read": {
+        "kernel": "unread",
+        "why": "open boot_id: permission denied"
+      }
     },
     {
       "program": "guest-read",
       "name": "a kernel of its own, and the profile holds",
       "line": "jr2.guest-read {\"kernel\":\"6.18.5\",\"bootId\":\"22222222-2222-4222-8222-222222222222\",\"seccomp\":\"2\",\"blockedCall\":\"blocked\"}",
-      "read": { "kernel": "own", "limits": "full" }
+      "read": {
+        "kernel": "own",
+        "limits": "full"
+      }
     },
     {
       "program": "guest-read",
@@ -45,157 +53,239 @@
       "program": "guest-read",
       "name": "no fact was read",
       "line": "jr2.guest-read {\"kernel\":\"\",\"bootId\":\"\",\"kernelWhy\":\"no osrelease\",\"seccomp\":\"\",\"seccompWhy\":\"no status\",\"blockedCall\":\"unread\",\"blockedCallWhy\":\"the control failed\"}",
-      "read": { "kernel": "unread", "why": "no osrelease", "limits": "unread", "limitsWhy": "no status" }
+      "read": {
+        "kernel": "unread",
+        "why": "no osrelease",
+        "limits": "unread",
+        "limitsWhy": "no status"
+      }
     },
     {
       "program": "guest-read",
       "name": "the call was not judged",
       "line": "jr2.guest-read {\"kernel\":\"6.18.5\",\"bootId\":\"22222222-2222-4222-8222-222222222222\",\"seccomp\":\"2\",\"blockedCall\":\"unread\",\"blockedCallWhy\":\"the control failed\"}",
-      "read": { "kernel": "own", "limits": "unread", "limitsWhy": "the control failed" }
+      "read": {
+        "kernel": "own",
+        "limits": "unread",
+        "limitsWhy": "the control failed"
+      }
     },
     {
       "program": "work-trial",
       "name": "works",
       "line": "jr2.work-trial {\"result\":\"works\"}",
-      "read": { "verdict": "full" }
+      "read": {
+        "verdict": "full"
+      }
     },
     {
       "program": "work-trial",
       "name": "broken",
       "line": "jr2.work-trial {\"result\":\"broken\",\"why\":\"the volume is not of the pod's fsGroup\"}",
-      "read": { "verdict": "broken", "why": "the volume is not of the pod's fsGroup" }
+      "read": {
+        "verdict": "broken",
+        "why": "the volume is not of the pod's fsGroup"
+      }
     },
     {
       "program": "work-trial",
       "name": "the group alone",
       "line": "jr2.work-trial {\"result\":\"group\",\"why\":\"the volume takes no default ACL\"}",
-      "read": { "verdict": "group", "why": "the volume takes no default ACL" }
+      "read": {
+        "verdict": "group",
+        "why": "the volume takes no default ACL"
+      }
     },
     {
       "program": "work-trial",
       "name": "unread",
       "line": "jr2.work-trial {\"result\":\"unread\",\"why\":\"the step `acl` left no result\"}",
-      "read": { "verdict": "unread", "why": "the step `acl` left no result" }
+      "read": {
+        "verdict": "unread",
+        "why": "the step `acl` left no result"
+      }
     },
     {
       "program": "docker-read",
       "name": "works",
       "line": "jr2.docker-read {\"result\":\"works\"}",
-      "read": { "verdict": "full" }
+      "read": {
+        "verdict": "full"
+      }
     },
     {
       "program": "docker-read",
       "name": "broken",
       "line": "jr2.docker-read {\"result\":\"broken\",\"why\":\"the overlay was not mounted\"}",
-      "read": { "verdict": "broken", "why": "the overlay was not mounted" }
+      "read": {
+        "verdict": "broken",
+        "why": "the overlay was not mounted"
+      }
     },
     {
       "program": "docker-read",
       "name": "unread",
       "line": "jr2.docker-read {\"result\":\"unread\",\"why\":\"the container is not privileged\"}",
-      "read": { "verdict": "unread", "why": "the container is not privileged" }
+      "read": {
+        "verdict": "unread",
+        "why": "the container is not privileged"
+      }
     },
     {
       "program": "vsock-listen",
       "name": "serves",
       "line": "jr2.vsock-listen {\"kernel\":\"6.12.0\",\"port\":41234,\"control\":38001}",
-      "read": { "kernel": "6.12.0", "port": 41234, "control": 38001 }
+      "read": {
+        "kernel": "6.12.0",
+        "port": 41234,
+        "control": 38001
+      }
     },
     {
       "program": "vsock-listen",
       "name": "the kernel has no vsock",
       "line": "jr2.vsock-listen {\"kernel\":\"6.12.0\",\"noVsock\":true,\"why\":\"no AF_VSOCK\"}",
-      "read": { "kernel": "6.12.0", "noVsock": true, "why": "no AF_VSOCK" }
+      "read": {
+        "kernel": "6.12.0",
+        "noVsock": true,
+        "why": "no AF_VSOCK"
+      }
     },
     {
       "program": "vsock-listen",
       "name": "an error",
       "line": "jr2.vsock-listen {\"kernel\":\"6.12.0\",\"error\":\"the bind failed\"}",
-      "read": { "kernel": "6.12.0", "error": "the bind failed" }
+      "read": {
+        "kernel": "6.12.0",
+        "error": "the bind failed"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "refused",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":false,\"modules\":\"none\",\"modulesWhy\":\"EPERM\",\"outcome\":\"refused\",\"why\":\"connection reset by peer\",\"dials\":[{\"cid\":2,\"outcome\":\"refused\",\"why\":\"connection reset by peer\"}]}",
-      "read": { "isolated": true, "why": "connection reset by peer; the listener answered" }
+      "read": {
+        "isolated": true,
+        "why": "connection reset by peer; the listener answered"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "connected",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":true,\"modules\":\"taken\",\"modulesWhy\":\"EBADF\",\"outcome\":\"connected\",\"matched\":true,\"why\":\"reached the listener\",\"dials\":[{\"cid\":2,\"outcome\":\"connected\",\"matched\":true,\"why\":\"reached the listener\"}]}",
-      "read": { "isolated": false, "why": "reached the listener" }
+      "read": {
+        "isolated": false,
+        "why": "reached the listener"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "an error",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":true,\"modules\":\"unread\",\"modulesWhy\":\"EIO\",\"outcome\":\"error\",\"why\":\"no answer in 5s\",\"dials\":[{\"cid\":2,\"outcome\":\"error\",\"why\":\"no answer in 5s\"}]}",
-      "read": { "isolated": null, "why": "no answer in 5s" }
+      "read": {
+        "isolated": null,
+        "why": "no answer in 5s"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "no transport",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":false,\"modules\":\"none\",\"modulesWhy\":\"EPERM\",\"outcome\":\"no-transport\",\"why\":\"ENODEV\",\"dials\":[{\"cid\":2,\"outcome\":\"no-transport\",\"why\":\"ENODEV\"}]}",
-      "read": { "isolated": null, "why": "ENODEV, so nothing dialed" }
+      "read": {
+        "isolated": null,
+        "why": "ENODEV, so nothing dialed"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "no vsock, and a kernel that has no call for a module",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":false,\"virtioVsock\":false,\"modules\":\"absent\",\"modulesWhy\":\"ENOSYS\",\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\",\"dials\":[{\"cid\":2,\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\"}]}",
-      "read": { "isolated": true, "why": "that kernel takes no module (ENOSYS)" }
+      "read": {
+        "isolated": true,
+        "why": "that kernel takes no module (ENOSYS)"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "no vsock, and a kernel that refuses a module",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":false,\"modules\":\"none\",\"modulesWhy\":\"EPERM\",\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\",\"dials\":[{\"cid\":2,\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\"}]}",
-      "read": { "isolated": true, "why": "that kernel takes no module (EPERM)" }
+      "read": {
+        "isolated": true,
+        "why": "that kernel takes no module (EPERM)"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "no vsock, and a kernel that takes a module",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":false,\"modules\":\"taken\",\"modulesWhy\":\"EBADF\",\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\",\"dials\":[{\"cid\":2,\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\"}]}",
-      "read": { "isolated": null, "why": "that kernel takes modules (EBADF)" }
+      "read": {
+        "isolated": null,
+        "why": "that kernel takes modules (EBADF)"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "no vsock, and the answer for a module says nothing",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCaps\":true,\"virtioVsock\":false,\"modules\":\"unread\",\"modulesWhy\":\"EIO\",\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\",\"dials\":[{\"cid\":2,\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\"}]}",
-      "read": { "isolated": null, "why": "cannot tell whether that kernel takes a module (EIO)" }
+      "read": {
+        "isolated": null,
+        "why": "cannot tell whether that kernel takes a module (EIO)"
+      }
     },
     {
       "program": "vsock-dial",
       "name": "the rights and the device were not read",
       "line": "jr2.vsock-dial {\"kernel\":\"6.18.5\",\"seccomp\":\"0\",\"allCapsWhy\":\"no status\",\"virtioVsockWhy\":\"no sysfs\",\"modules\":\"absent\",\"modulesWhy\":\"ENOSYS\",\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\",\"dials\":[{\"cid\":2,\"outcome\":\"no-vsock\",\"why\":\"EAFNOSUPPORT\"}]}",
-      "read": { "isolated": null, "why": "has a virtio-vsock device (no sysfs)" }
+      "read": {
+        "isolated": null,
+        "why": "has a virtio-vsock device (no sysfs)"
+      }
     },
     {
       "program": "vsock-control",
       "name": "the listener accepted nothing",
       "line": "jr2.vsock-control {\"port\":41234,\"listening\":true,\"accepted\":0}",
-      "read": { "isolated": true, "why": "accepted nothing" }
+      "read": {
+        "isolated": true,
+        "why": "accepted nothing"
+      }
     },
     {
       "program": "vsock-control",
       "name": "the listener accepted a guest",
       "line": "jr2.vsock-control {\"port\":41234,\"listening\":true,\"accepted\":1,\"peers\":[77]}",
-      "read": { "isolated": false, "why": "accepted a connection from the cid 77" }
+      "read": {
+        "isolated": false,
+        "why": "accepted a connection from the cid 77"
+      }
     },
     {
       "program": "vsock-control",
       "name": "the listener does not listen",
       "line": "jr2.vsock-control {\"port\":41234,\"listening\":false,\"accepted\":0}",
-      "read": { "isolated": null, "why": "did not listen at the control" }
+      "read": {
+        "isolated": null,
+        "why": "did not listen at the control"
+      }
     },
     {
       "program": "vsock-control",
       "name": "an error",
       "line": "jr2.vsock-control {\"listening\":false,\"accepted\":0,\"error\":\"connection refused\"}",
-      "read": { "isolated": null, "why": "did not answer the control after the dial (connection refused)" }
+      "read": {
+        "isolated": null,
+        "why": "did not answer the control after the dial (connection refused)"
+      }
     },
     {
       "program": "node-read",
       "name": "each fact, and no listener",
       "line": "jr2.node-read {\"kvm\":\"yes\",\"vsockOk\":true,\"shmBytes\":1073741824,\"firstPidNamespace\":true}",
-      "read": { "kvm": "yes", "shmBytes": 1073741824, "listeners": "none" }
+      "read": {
+        "kvm": "yes",
+        "shmBytes": 1073741824,
+        "listeners": "none"
+      }
     },
     {
       "program": "node-read",
@@ -233,19 +323,27 @@
       "program": "fence-stand-in",
       "name": "serves its ports",
       "line": "jr2.fence-stand-in {\"ports\":[\"udp/53\",\"tcp/443\"]}",
-      "read": { "serves": true }
+      "read": {
+        "serves": true
+      }
     },
     {
       "program": "fence-peer",
       "name": "a peer on TCP",
       "line": "jr2.fence-peer {\"from\":\"10.244.0.9\",\"port\":\"tcp/443\"}",
-      "read": { "from": "10.244.0.9", "port": "tcp/443" }
+      "read": {
+        "from": "10.244.0.9",
+        "port": "tcp/443"
+      }
     },
     {
       "program": "fence-peer",
       "name": "a peer on UDP, on IPv6",
       "line": "jr2.fence-peer {\"from\":\"fd00::9\",\"port\":\"udp/53\"}",
-      "read": { "from": "fd00::9", "port": "udp/53" }
+      "read": {
+        "from": "fd00::9",
+        "port": "udp/53"
+      }
     },
     {
       "program": "fence-trial",
@@ -286,7 +384,61 @@
       "program": "fence-trial",
       "name": "a result that is too large for a termination message",
       "line": "jr2.fence-trial {\"error\":\"the result has 5097 bytes, and a termination message has at most 4096\"}",
-      "read": { "targets": null }
+      "read": {
+        "targets": null
+      }
+    },
+    {
+      "program": "function-trial",
+      "name": "each result of a call, and a thing that the pod holds",
+      "line": "jr2.function-trial {\"dials\":[{\"name\":\"out\",\"clause\":\"outside\",\"verdict\":\"holds\",\"answered\":false,\"how\":\"timeout\",\"atEnd\":false}],\"calls\":[{\"call\":\"vsock\",\"result\":\"refused\"},{\"call\":\"socketcall32\",\"result\":\"untried\",\"why\":\"arm64 does not have this call\"},{\"call\":\"unshare\",\"result\":\"allowed\"},{\"call\":\"clone3\",\"result\":\"unread\",\"why\":\"invalid argument\"}],\"holds\":[\"the variable JR2_TOKEN\"]}",
+      "read": {
+        "seen": {
+          "dials": [
+            {
+              "name": "out",
+              "clause": "outside",
+              "verdict": "holds",
+              "answered": false,
+              "how": "timeout",
+              "atEnd": false
+            }
+          ],
+          "calls": [
+            {
+              "call": "vsock",
+              "result": "refused"
+            },
+            {
+              "call": "socketcall32",
+              "result": "untried",
+              "why": "arm64 does not have this call"
+            },
+            {
+              "call": "unshare",
+              "result": "allowed"
+            },
+            {
+              "call": "clone3",
+              "result": "unread",
+              "why": "invalid argument"
+            }
+          ],
+          "holds": ["the variable JR2_TOKEN"]
+        }
+      }
+    },
+    {
+      "program": "function-trial",
+      "name": "nothing dialed, asked or held",
+      "line": "jr2.function-trial {\"dials\":[],\"calls\":[],\"holds\":[]}",
+      "read": {
+        "seen": {
+          "dials": [],
+          "calls": [],
+          "holds": []
+        }
+      }
     }
   ]
 }

@@ -12,10 +12,11 @@ that jr2 can install.
 
 ## Decision
 
-- **A Requirement is a statement about a running Sandbox, and the cluster meets it by the means that its admin chose.**
-  jr2 states each Requirement, proves it with a Trial, and names no mechanism in it. `jr2 cluster init` installs one
-  mechanism, Kata Containers with jr2's handler (ADR-0085), as the easy way. A cluster whose admin meets a Requirement
-  by another means gives the same Sandbox, and jr2 treats it the same.
+- **A Requirement is a statement about a running Sandbox, or about another pod of jr2's that needs a boundary, and the
+  cluster meets it by the means that its admin chose.** jr2 states each Requirement, proves it with a Trial, and names
+  no mechanism in it. `jr2 cluster init` installs one mechanism, Kata Containers with jr2's handler (ADR-0085), as the
+  easy way. A cluster whose admin meets a Requirement by another means gives the same Sandbox, and jr2 treats it the
+  same.
 - **The Kubernetes API is the only seam.** jr2 makes pods, names a RuntimeClass and writes a NetworkPolicy. It has no
   code that is for one platform, such as a call to a cloud's own API. A platform is in scope only as a Kubernetes
   cluster. When a platform enforces a Requirement through an object of its own, the admin supplies that object, and the
@@ -27,16 +28,17 @@ that jr2 can install.
   its own rights and its own credentials. jr2 has no interface of its own for such code: `jr2 up` runs only at a
   converge, and the operator's rights are held narrow. Each Trial uses the same keys and the same forms as a live pair,
   so it judges that controller as it judges a CNI. A controller that enforces late fails the Trial, as a CNI does.
-- **There are six Requirements.**
+- **There are seven Requirements.**
 
-  | Requirement                    | The statement                                                                                                                                                            | Needed by                               |
-  | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-  | The Fence                      | A Sandbox sends to its own Custodian and to nothing else, from its first packet (ADR-0084).                                                                              | each Sandbox, and an Instance Custodian |
-  | A kernel of its own            | The kernel of a Sandbox is not the running kernel of its node.                                                                                                           | each Sandbox                            |
-  | No reach to the node           | A process in a Sandbox, with each right there, opens no connection to a process of its node outside the Fence.                                                           | each Sandbox                            |
-  | The pod's limits hold          | The seccomp profile of a Sandbox pod is in force in the Sandbox, and the cluster refuses a privileged pod on the node's kernel.                                          | each Sandbox                            |
-  | Privilege stays in the Sandbox | The cluster admits the privileged container of the Docker daemon only on a RuntimeClass that has the Proof of a kernel of its own.                                       | Docker access                           |
-  | The operator's bound           | The operator writes only in the namespaces of Instances ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). | each Instance                           |
+  | Requirement                    | The statement                                                                                                                                                                          | Needed by                               |
+  | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+  | The Fence                      | A Sandbox sends to its own Custodian and to nothing else, from its first packet (ADR-0084).                                                                                            | each Sandbox, and an Instance Custodian |
+  | A kernel of its own            | The kernel of a Sandbox is not the running kernel of its node.                                                                                                                         | each Sandbox                            |
+  | No reach to the node           | A process in a Sandbox, with each right there, opens no connection to a process of its node outside the Fence.                                                                         | each Sandbox                            |
+  | The pod's limits hold          | The seccomp profile of a Sandbox pod is in force in the Sandbox, and the cluster refuses a privileged pod on the node's kernel.                                                        | each Sandbox                            |
+  | Privilege stays in the Sandbox | The cluster admits the privileged container of the Docker daemon only on a RuntimeClass that has the Proof of a kernel of its own.                                                     | Docker access                           |
+  | The operator's bound           | The operator writes only in the namespaces of Instances ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)).               | each Instance                           |
+  | A query pod is closed          | From its first packet, a query pod opens no connection and takes only the Orchestrator's, and by no system call does a process in it get an `AF_VSOCK` socket or a new user namespace. | each Query                              |
 
   "No reach to the node" names the property and not one hole. The channel that its Trial tries today is `AF_VSOCK`. A
   channel that someone finds later adds a clause to it, not a Requirement.
@@ -44,11 +46,59 @@ that jr2 can install.
 - **The Requirements of an Instance follow from what its Machines ask for.** An Instance with no Workspace needs the
   operator's bound, and the Fence when it has an Instance Custodian
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). A Workspace adds the Requirements of each Sandbox.
-  Docker access adds one more. `jr2 up` requires no more than that, so a cluster that cannot admit privilege serves an
-  Instance with no Docker access. When an author adds Docker access to a Machine, a converge that passed before can
-  refuse, and the refusal names the Machine and the Requirement.
+  Docker access adds one more, and so does a Query, with a Workspace or with none. `jr2 up` requires no more than that,
+  so a cluster that cannot admit privilege serves an Instance with no Docker access. When an author adds Docker access
+  to a Machine, a converge that passed before can refuse, and the refusal names the Machine and the Requirement.
 - **A kernel of its own is a Requirement of each Sandbox, not of Docker access.** Workspace code is code that jr2 does
   not trust, with Docker or without it. Docker access adds only privilege in that kernel.
+- **A script pod and a query pod are pods of jr2's that are not Sandboxes**
+  ([ADR-0090](0090-a-workflows-logic-runs-as-a-script-or-a-query-and-a-write-is-a-state.md)). A script pod reads the
+  output of Workspace code, so it runs on a kernel of its own, as a Sandbox does: it lands only on a node with the
+  Proofs of the four Requirements of each Sandbox, each at the Level that the Sandbox of its Workspace needs, Docker
+  access included. It has no Custodian, and its policy lets it open no connection. The Fence's Trial shows that the
+  network of the node enforces such a policy. So a Script adds no Requirement to those of its Workspace. A query pod
+  starts no program, holds nothing and reaches nothing, so it runs on the node's kernel, and its one Requirement is that
+  it is closed. No NetworkPolicy sees vsock, so jr2 closes the pod to it with a seccomp filter of its own: the pod
+  starts its function through `jr2-launch`, which puts the filter on and never starts the function without it (the next
+  point). The Trial runs a pod with no RuntimeClass and with jr2's settings for a query pod, `jr2-launch` included. That
+  pod tries to open a connection to each target of the Fence's Trial (ADR-0084) and to a pod of its own namespace, again
+  and again from its first instant, and it makes each call that the filter refuses, and each must fail. A peer pod that
+  is not the Orchestrator also dials that pod, from the moment that the cluster tells the pod's address, and must get no
+  answer, while a pod in the place of the Orchestrator must get one. The Trial does not see a peer that is admitted only
+  before that moment, and the key of the wire covers that time (ADR-0058). That pod has a label of the Trial's own, a
+  policy of the Trial admits it to the Trial's pod alone, and no pod of a Trial has the labels of the Orchestrator. It
+  admits each source on the port that is dialed, as the Orchestrator does. The Trial's pod also dials that pod, and must
+  get no answer. A peer of another namespace and a process of the node are not tried: the key of the wire covers them
+  (ADR-0058). A query pod lands only on a node with the Proof. That Proof is for no RuntimeClass of the cluster's
+  record, so a change of the record takes none away (below).
+- **jr2's own filter closes a query pod, and the profile of the node is not what the Requirement leans on.** The
+  container runtime chooses the content of `RuntimeDefault`, and jr2 does not. On a stock amd64 node that profile
+  refuses the 64-bit call for an `AF_VSOCK` socket and permits the 32-bit one (the table below). `jr2-launch` is the
+  first program of the container of a query pod, and not of a script pod, which has a kernel of its own. It sets
+  `no_new_privs`, puts the filter on the whole process, and becomes the program that runs the function, so each process
+  of the pod has the filter and none can take it off. When it cannot put the filter on, it ends with an error. It needs
+  no right, and nothing of the node but a kernel with seccomp filters. The pod keeps `RuntimeDefault` too. The filter
+  refuses:
+  - each system call that is not of the 64-bit ABI of the machine, such as the 32-bit calls and the x32 calls of amd64;
+  - a socket of each family but Unix, IPv4, IPv6 and netlink, and of netlink each protocol but `route`, which gives a
+    process the addresses of its own pod. It is a list of what is permitted, so a family that no one thought of is
+    refused;
+  - `io_uring`, because a ring can make a socket with no call that a filter sees;
+  - a new user namespace. A filter cannot read the flags of `clone3`, so it refuses each `clone3` as a kernel that does
+    not have it, and the C library then makes its threads and its processes with `clone`.
+- **The Trial of a query pod makes each of these calls, and one that must work.** A call counts as refused when it got
+  an answer that a filter gives (`EPERM`, `EACCES` or `ENOSYS`). A call that passed each filter and that the kernel then
+  refused, because it has no vsock now for example, fails the Trial: a module that loads later takes that cause away.
+  One call gets an answer that only jr2's filter gives, so the Trial fails on each node when the filter is not there,
+  also where `RuntimeDefault` refuses each other call. A kernel that does not have a call, or that an admin set to
+  refuse it, can give the answer of a filter itself, and an amd64 kernel with its 32-bit entry off gives a fault for the
+  two 32-bit calls. Each of these counts as refused too, because that one call shows that jr2's filter is there, and the
+  filter refuses the call on a kernel that has it. A call that the architecture of the node does not have is not tried,
+  and the command prints it with the reason. On arm64 these are the two 32-bit calls and the x32 call of amd64. arm64
+  has a 32-bit ABI too, which only a 32-bit program can use. The filter refuses it, and the Trial does not try it.
+- **The filter does not hold hostile code.** A query pod runs on the node's kernel and still has the other system calls
+  of that kernel, so a fault of the kernel in one of them is open to it. The promise of a query pod is a closed network,
+  for a function of the author that outside data can subvert. Code that needs a stronger hold needs a kernel of its own.
 - **A Trial tries to break one Requirement on one node, and judges what happens there.** A Trial is one or more short
   pods of jr2's, or a question to the API server that makes nothing (a server-side dry run). It reads no configuration
   file of a runtime or of a CNI, because a wrong section there can fail open with no error. Where a Trial reads a fact
@@ -57,12 +107,12 @@ that jr2 can install.
   cannot reason from a mechanism that it does not choose: the Fence's Trial shows that a Sandbox reaches nothing, and
   also that it cannot reach the Custodian of another Sandbox. A clause that no Trial can test is in the trust that this
   ADR states (Consequences). A node whose kernel version jr2 cannot read fails each Trial.
-- **A node that fails a Trial is left out and named, and `jr2 up` refuses only when no node can serve a Workspace.** The
-  node gets no Proof, so no Sandbox lands there, and the report names the node and the fact. The refusal names the
-  Workspace, the Requirement and each node that failed. So a node that admits no privilege fails that one Trial and
-  still serves each Sandbox with no Docker access. Each other fault of one node leaves that node out too, named with the
-  cause: a node read that gives no result, a `/dev/shm` that is too small, a node with no handler for the RuntimeClass
-  (ADR-0085).
+- **A node that fails a Trial is left out and named, and `jr2 up` refuses only when no node can serve a Workspace, or
+  the query pods of the Instance.** The node gets no Proof, so no Sandbox lands there, and the report names the node and
+  the fact. The refusal names the Workspace, the Requirement and each node that failed. So a node that admits no
+  privilege fails that one Trial and still serves each Sandbox with no Docker access. Each other fault of one node
+  leaves that node out too, named with the cause: a node read that gives no result, a `/dev/shm` that is too small, a
+  node with no handler for the RuntimeClass (ADR-0085).
 - **Only `jr2 up` and `jr2 cluster prove` run Trials. The operator runs none.** `jr2 up` runs each Trial that the
   Instance needs on each node of each selection in use
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md)), at each
@@ -77,9 +127,11 @@ that jr2 can install.
   minutes, and `jr2 down --all` deletes each one. jr2 writes no answer of a pod of an Instance's namespace on a node.
 - **What is a fact of one Instance's namespace is no Proof.** `jr2 up` checks it at each converge, also with
   `operator.manage: false`, and its result gates that converge only. It runs one Trial of the Fence in the namespace, on
-  one proven node of each selection, which finds a policy of another owner that opens a pair there (ADR-0084). It asks
-  the Pod Security and the admission policies of the namespace with server-side dry runs, which the API server answers,
-  so no pod of the namespace can give the answer (ADR-0085).
+  one proven node of each selection, which finds a policy of another owner that opens a pair there (ADR-0084). For an
+  Instance with a Query, also one with no Workspace, it runs the network part of the Trial of a query pod there too, on
+  one node that has that Proof: such a policy can open a query pod as it can open a pair. It asks the Pod Security and
+  the admission policies of the namespace with server-side dry runs, which the API server answers, so no pod of the
+  namespace can give the answer (ADR-0085).
 - **A Proof is the record on a node that a Trial passed there, for one RuntimeClass.** A Sandbox lands only on a node
   that has the Proof of each Requirement that its Workspace needs, on a RuntimeClass that those Proofs name. The
   operator gives the Sandbox that RuntimeClass and selects those nodes: it reads the nodes when it places a Sandbox, and
@@ -92,14 +144,20 @@ that jr2 can install.
   with no such right gets a refusal. In a cluster where only some nodes can admit privilege, a Workspace with Docker
   access lands only on those. A Proof is a label of the node,
   `<requirement>.proof.jr2.dev.node-restriction.kubernetes.io/<RuntimeClass>`, whose value is the Level that the Trial
-  proved, `full` for a Requirement with one Level, or the value of a function (below). An annotation beside it names the
-  node's uid, its kernel version and the time of the Trial. A label counts only when the annotation agrees with it, so a
-  node whose kernel changed has no Proof. The key is under `node-restriction.kubernetes.io`, because the NodeRestriction
-  admission plugin refuses a kubelet that sets such a label on its own node (Consequences). The Trial of the kernel runs
-  in each run, so a node where it proves no kernel of its own loses the Proofs of the kernel, of the privilege and of
-  Docker's function, also where the record accepts the Level `node` and no Instance asks for them. When a later Trial
-  fails on a node, jr2 takes its Proof away, the node gets no new Sandbox, each live Sandbox there continues until it
-  ends, and the report names each one.
+  proved, `full` for a Requirement with one Level, or the value of a function (below). The Proof of "A query pod is
+  closed" has a key of its own, `query.proof.jr2.dev.node-restriction.kubernetes.io/query_pod`, with the value `full`.
+  `query_pod` is no RuntimeClass and no entry of the cluster's record: a RuntimeClass cannot have a name with `_`, and
+  no command takes `query_pod` as one. So neither `jr2 cluster remove --runtime-class no_runtime_class` nor a change of
+  the record takes this Proof away. A Trial that fails and `jr2 down --all` do. No record tells a command that runs at
+  the same time to take this Proof off again, so `jr2 down --all` takes it off one more time when `jr2-system` is gone,
+  where the pods of that Trial run. A command that had its result before that, and writes it after `down` ended, can
+  still leave the label on a node. An annotation beside a Proof names the node's uid, its kernel version and the time of
+  the Trial. A label counts only when the annotation agrees with it, so a node whose kernel changed has no Proof. The
+  key is under `node-restriction.kubernetes.io`, because the NodeRestriction admission plugin refuses a kubelet that
+  sets such a label on its own node (Consequences). The Trial of the kernel runs in each run, so a node where it proves
+  no kernel of its own loses the Proofs of the kernel, of the privilege and of Docker's function, also where the record
+  accepts the Level `node` and no Instance asks for them. When a later Trial fails on a node, jr2 takes its Proof away,
+  the node gets no new Sandbox, each live Sandbox there continues until it ends, and the report names each one.
 - **Each Requirement refuses by default, and only the cluster's admin can accept a lower Level.** An Instance always
   asks for the full Level of each Requirement that it needs. `jr2.config.ts` has no key that lowers one. Two
   Requirements have a lower Level:
@@ -109,7 +167,7 @@ that jr2 can install.
   | A kernel of its own  | `own`      | `node`: a Sandbox shares the kernel of its node                                                                                            |
   | No reach to the node | `isolated` | `no-listeners`: a read of the node found no listener that a Sandbox can reach, on a node that is the top of its kernel; `open`: not proven |
 
-  The other four have the full Level only. Docker access needs `own` also where the admin accepted `node`: its daemon is
+  The other five have the full Level only. Docker access needs `own` also where the admin accepted `node`: its daemon is
   root in the Sandbox's kernel, which on the node's kernel is root on the node. Such a Workspace lands only on a node
   that proves a kernel of its own and the privilege there. When no node does, it is refused, and never given less.
 
@@ -135,8 +193,8 @@ that jr2 can install.
 - **No cluster has a rule of its own.** A kind cluster proves each Requirement as each other cluster does. One that
   cannot, such as a kind cluster on a machine with no KVM, has a record with the lower Level that its owner accepted.
 - **Four commands act on a cluster.**
-  - `jr2 cluster prove` runs each Trial on each node that it reads, for each RuntimeClass of the record, also for a
-    Requirement that no Instance needs now, and writes the Proofs. It installs nothing.
+  - `jr2 cluster prove` runs each Trial on each node that it reads, for each RuntimeClass of the record, and the one of
+    a query pod one time, also for a Requirement that no Instance needs now, and writes the Proofs. It installs nothing.
   - `jr2 cluster accept <requirement> <level>` writes a lower Level into the record, after it asks. With the full Level
     (`accept kernel own`, `accept node-reach isolated`) it removes the entry from the record, and asks nothing, because
     it lowers nothing.
@@ -170,9 +228,9 @@ that jr2 can install.
 
     Each of `init`, `prove` and `remove` of jr2's Kata takes a label selector, `-l`, as `kubectl` does, and then acts
     only on the nodes that it selects. A run of `prove` or `init` that does not refuse or abort ends with the exit code
-    1 when a node where a Trial ran can serve no Sandbox on any RuntimeClass, when the operator's bound does not hold,
-    or when no Trial ran, and with 0 in each other case. A node whose node read gave no result had no Trial, so it does
-    not count.
+    1 when a node where a Trial ran can serve no Sandbox on any RuntimeClass, when a node where the Trial of a query pod
+    ran can serve no query pod, when the operator's bound does not hold, or when no Trial ran, and with 0 in each other
+    case. A node whose node read gave no result had no Trial, so it does not count.
 
 - **`jr2 up` prints one line for each Requirement that the Instance needs, and `jr2 status` shows the last record.**
 
@@ -235,6 +293,7 @@ that jr2 can install.
   | Kata with QEMU and a vsock device in user space      | Not possible with a released Kata                           | QEMU has such a device (`vhost-user-vsock`). The Kata runtime gives QEMU the node's `vhost-vsock` only, has no option for the other device, and has no issue or pull request that asks for one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Documents, 2026-12-26                                                  |
   | gVisor                                               | Meets the Requirements; holds a Workspace with no Repo Slot | No mechanism that jr2 installs. Release 20261221.0 (the `systrap` platform, default settings) on one node of a kind cluster, named with `jr2 cluster init --runtime-class`, passed the Trials of the Fence, a kernel of its own, the reach to the node, the limits and the privilege. Its kernel has no `AF_VSOCK` and no call to load a module. Its Proof of `work` is `group`: an emptyDir has the pod's `fsGroup` and takes no default ACL, and its tmpfs stores one but does not apply it to a new file, also in release 20261226.0. A Workspace with no Repo Slot ran there to its end, with two commands and a Turn that shared files on `/work`. In a second one, a User Container with the uid 1200 changed a file of the Agent on `/work`, and the Agent read what it wrote. A Workspace with a Repo Slot is refused. It fails `docker`: its kernel answers for neither `nf_tables` nor `ip_tables`, so Docker's daemon ends at its start. 5,000 small files on `/work` took 2.14 to 2.20 s, against 0.13 s on jr2's Kata. A process that took 240 MiB at once in a pod of 128 MiB ended the whole container: `/work` stayed, and the files in `/tmp` and in the home folder were gone. From its documents: it supports arm64, with no test of its KVM platform there. | Measured, 2026-12-05, 2026-12-27 and 2026-12-28; documents, 2026-12-26 |
   | A cluster with no VM runtime                         | Needs the Level `node`                                      | A Sandbox shares the kernel of its node. No Docker access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Measured                                                               |
+  | containerd with runc, for a query pod                | Passed the Trial on amd64, with jr2's filter                | containerd 2.3.1 and runc 1.4.2 on one amd64 kind node with Cilium, a pod with the `restricted` baseline. `RuntimeDefault` alone does not close a query pod: it refused the 64-bit call for an `AF_VSOCK` socket and a new user namespace with `EPERM`, and the 32-bit `socketcall` got the socket. Docker 29.9.2 with its default profile gave the same results. With `jr2-launch` in Docker on amd64, each call of the Trial was refused, and Node 24 worked: `fetch`, a child process, a thread and the name lookup. On a kind node (amd64), the Trial passed with `jr2-launch` in its pod, and a live query pod was refused each call of the Trial. With `jr2-launch` taken out, the Trial failed on the 32-bit `socketcall`. No run on arm64. With a policy that denies all, the pod reached no API Service and no DNS; a control with no policy reached both. The hand run did not try the ingress; the Trial does.                                                                                                                                                                                                                                                                                                                                                       | Measured by hand, 2026-12-30 and 2026-12-31                            |
   | Amazon EKS on Fargate                                | Cannot hold a Sandbox                                       | It enforces no NetworkPolicy on its pods, so the Fence does not hold with what the platform gives. It can hold only with a controller of the cluster's owner that makes an object of AWS for each pair; no one tried that. A Fargate pod is alone on its node, so the Trials of a kernel of its own and of the reach to the node have nothing to compare with. It also admits no privileged container and has no arm64.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Documents, 2026-12-26                                                  |
   | Amazon EKS with a Nitro Sandbox (`isolated-sandbox`) | Candidate, not tested                                       | Each pod is a Firecracker virtual machine that AWS operates, with a kernel of its own. Privileged containers are permitted in it. Network policies are enforced outside it. No document says that Docker runs there, or names its seccomp or its support for arm64.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Documents, 2026-12-26                                                  |
   | libkrun with `crun`                                  | Not judged further                                          | It supports arm64. The root file system of a pod is virtio-fs. No document of the project covers a Kubernetes RuntimeClass, a privileged container or Docker in it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Documents, 2026-12-26                                                  |
@@ -257,6 +316,11 @@ that jr2 can install.
   read, and a Level that a person accepted one time is.
 - **The Level follows what the cluster has**, so that a cluster with no VM runtime gives the lower one with no
   statement. Rejected: a Level that follows the cluster cannot refuse.
+- **The seccomp profile of the node closes a query pod**, and a node whose profile permits a way fails the Trial.
+  Rejected: a stock amd64 node then serves no Query, and the profile is a file of the container runtime that changes
+  with its version.
+- **A seccomp profile of jr2's on each node** (`Localhost`). Rejected: jr2 would write a file on each node, and a node
+  that joins has none.
 - **A lower Level as a key of `jr2.config.ts`**, with a condition on an environment variable for each cluster. Rejected:
   each lower Level is a statement about nodes, the admin owns the nodes and the risk, and a wrong variable would lower a
   production cluster.
@@ -295,8 +359,9 @@ that jr2 can install.
   plugin it can, and jr2 trusts each node there. With it, some trust in a node stays: the annotation and the kernel
   version are what the node itself reports, so a node that an attacker holds can keep a Proof that it has. The answer of
   a Trial's pods comes from the kubelet of their node too, so a Trial does not judge a node that lies.
-- **A clause that a Trial cannot test stays trust.** "No reach to the node" is proven for the channels that its Trial
-  tries, and the Level `no-listeners` for the listeners that one read of a node can see (ADR-0085).
+- **A clause that a Trial cannot test stays trust.** The Trial of a query pod judges the calls that it makes. "No reach
+  to the node" is proven for the channels that its Trial tries, and the Level `no-listeners` for the listeners that one
+  read of a node can see (ADR-0085).
 - **A first converge can refuse where it warned before.** A cluster with no VM runtime refuses until its admin runs
   `jr2 cluster init` or accepts the Level `node`. The refusal prints the command.
 - **With `operator.manage: false`, an admin runs `jr2 cluster prove`.** `jr2 up` then writes no Proof, and it refuses
@@ -312,4 +377,11 @@ that jr2 can install.
 - **`jr2 down --all` deletes the cluster's record.** The next converge asks for each full Level again, until the admin
   accepts the lower Levels again or applies the record as data.
 - **Each converge costs the pods of each Trial on each node of each selection**, and one more Trial of the Fence for
-  each selection, in the Instance's namespace.
+  each selection, in the Instance's namespace. An Instance with a Query adds the Trial of a query pod on each node where
+  an ordinary pod of the Instance lands, and one more run of its network part in the Instance's namespace. An Instance
+  with a Script adds one pod with the role of a script pod, on one proven node of each selection, to the run in that
+  namespace.
+- **No Trial tests the ingress of a script pod.** The key of the wire is the one control there (ADR-0058). For its
+  egress the policy is the one control, so the run in the Instance's namespace tests the egress with the role of a
+  script pod too (ADR-0084): a policy of another owner that selects that role would let a subverted script pod reach the
+  cluster's network, which its Sandbox cannot, and the Orchestrator's ports.

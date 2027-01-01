@@ -74,10 +74,12 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   object gets 404, and the cache calls no server for it. It downloads the object from the Repo's LFS server with the
   entry's credential (ADR-0051), checks its size and its SHA-256, keeps it, and sends it. An upload from the Sandbox
   gets 403: a `push` uploads. So any checkout in the Sandbox's `/work` works, of any commit, as it does in a clone with
-  no LFS. A credentialed `command` is the exception: its Command pod holds a clone where each large file is its pointer
-  (ADR-0067). An object that the remote cannot give and the cache does not hold fails git-lfs's checkout, with jr2's
-  line in the answer. A cold attach can download for longer than one HTTP request may wait, so `POST /attach` answers
-  202 while the attach runs, and the Orchestrator asks again with the same body until it ends.
+  no LFS. Each Command pod that holds a clone is the exception: there each large file is its pointer
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). Such a pod runs a `command`
+  with a secret or with `pin`, or the programs of a pinned Script. An object that the remote cannot give and the cache
+  does not hold fails git-lfs's checkout, with jr2's line in the answer. A cold attach can download for longer than one
+  HTTP request may wait, so `POST /attach` answers 202 while the attach runs, and the Orchestrator asks again with the
+  same body until it ends.
 - **Names.** `fetch` is what an Agent, a human and the cache do; an _ask_ is what makes the cache fetch. The url that a
   human reads in `git remote -v` is the Repo's url, never the cache key: a key is a derived folder name, never chosen by
   a human (ADR-0051).

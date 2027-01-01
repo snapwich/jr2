@@ -720,6 +720,49 @@
     "verdict": "accept"
   },
   {
+    "name": "a spawn in a folder with no link",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12190a0367697412060a014112016252022f77200028024a003800"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a spawn with two folders: a decoder takes the last one",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121c0a0367697412060a01411201621a012f52022f77200028024a003800"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["spawn.cwd_no_link"]
+  },
+  {
+    "name": "a spawn with no folder",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 12150a0367697412060a0141120162200028024a003800"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["spawn.folder"]
+  },
+  {
+    "name": "a folder with no link that is not clean",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 121c0a0367697412060a014112016252052f772f2e2e200028024a003800"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["spawn.cwd_no_link"]
+  },
+  {
     "name": "a secret whose name leaves the folder",
     "at": "guest",
     "pieces": [
@@ -1276,5 +1319,84 @@
     ],
     "verdict": "value",
     "paths": ["memory_kill.guard.top.name"]
+  },
+  {
+    "name": "a file whose text holds a secret by its name",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca013e0a0e2f72756e2f6a72322f66696c657312062e6e706d72631a120a102f2f722f3a5f61757468546f6b656e3d1a0b12096e706d2d746f6b656e1a030a010a"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "an empty file of a command",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca01170a0e2f72756e2f6a72322f66696c65731205656d707479"
+      }
+    ],
+    "verdict": "accept"
+  },
+  {
+    "name": "a file that leaves the folder of the files",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca011b0a0e2f72756e2f6a72322f66696c657312042e2e2f781a030a0161"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["fill_file.path"]
+  },
+  {
+    "name": "a part whose secret leaves the folder of the secrets",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca011b0a0e2f72756e2f6a72322f66696c65731201781a0612042e2e2f78"
+      }
+    ],
+    "verdict": "value",
+    "paths": ["fill_file.parts.secret"]
+  },
+  {
+    "name": "a part that is neither a text nor a secret",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca01150a0e2f72756e2f6a72322f66696c65731201781a00"
+      }
+    ],
+    "verdict": "absent",
+    "paths": ["fill_file.parts.part"]
+  },
+  {
+    "name": "a file of more parts than its bound",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca0197200a0e2f72756e2f6a72322f66696c6573120178"
+      },
+      {
+        "hex": "1a020a00",
+        "times": 1025
+      }
+    ],
+    "verdict": "value",
+    "paths": ["fill_file.parts"]
+  },
+  {
+    "name": "a part that is a text and a secret",
+    "at": "guest",
+    "pieces": [
+      {
+        "hex": "0801 ca011b0a0e2f72756e2f6a72322f66696c65731201781a060a0161120162"
+      }
+    ],
+    "verdict": "twice",
+    "paths": ["fill_file.parts.secret"]
   }
 ]

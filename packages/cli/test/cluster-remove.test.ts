@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clusterRemove } from "../src/cluster-remove.ts";
+import { clusterForget, clusterRemove } from "../src/cluster-remove.ts";
 import { cluster } from "../src/commands/cluster.ts";
 import { KATA_NODE_LABEL, KATA_RUNTIME_CLASS } from "../src/converge/kata-install.ts";
 import type { NodeObject } from "../src/converge/nodes.ts";
@@ -413,4 +413,27 @@ test("each removal takes off its nodes also the Proofs of a RuntimeClass that th
   k.cleaned = ["a"];
   assert.equal((await remove(k)).code, 0);
   assert.deepEqual(labelsOf(k), []);
+});
+
+test("the Proof of a query pod is of no RuntimeClass: no change of the record takes it, and no flag names it (ADR-0089)", async () => {
+  const k = await proven("a");
+  const change = { node: "a", uid: "u-a", kernel: "6.6.87", taken: [] };
+  const query = { runtimeClass: "query_pod", requirement: "query", level: "full", at: AT } as const;
+  await writeProofs(asKube(k), { ...change, proven: [query] }, {});
+  const opts = { log: () => {} };
+  await assert.rejects(clusterForget(asKube(k), { ...opts, runtimeClasses: ["query_pod"] }), /names query_pod/);
+  await clusterForget(asKube(k), { ...opts, runtimeClasses: ["other"] });
+  assert.deepEqual(classes(k).sort(), [KATA_RUNTIME_CLASS, "query_pod"]);
+  // The end of a command whose Trials ran when the record named another RuntimeClass.
+  const results = [{ node: "a", runtimeClass: "query_pod", requirement: "query", level: "full" }] as const;
+  const now = await recordProofs(asKube(k), {
+    nodes: k.nodes,
+    results,
+    record: { runtimeClasses: ["third"], accepted: {} },
+    at: AT,
+  });
+  assert.deepEqual(now, results);
+  assert.ok(classes(k).includes("query_pod"));
+  await takeProofs(asKube(k), { nodes: k.nodes, kept: [], queryPod: true });
+  assert.deepEqual(classes(k), []);
 });

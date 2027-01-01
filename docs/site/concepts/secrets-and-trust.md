@@ -7,8 +7,8 @@ jr2 keeps each credential of the `secrets` list, the key of `harness.provider.ap
 the [Sandbox](../reference/glossary.md#sandbox), where [Workspace code](../reference/glossary.md#workspace-code) runs. A
 [Custodian](../reference/glossary.md#custodian), outside the Sandbox, holds the credentials that the work of a Workspace
 uses. The [Orchestrator](../reference/glossary.md#orchestrator) holds the keys of jr2's own. A
-[Command pod](../reference/glossary.md#command-pod) holds only the Effect secrets that its one command names. A
-[Held secret](../reference/glossary.md#held-secret) is a credential that the work of an
+[Command pod](../reference/glossary.md#command-pod) holds only the Effect secrets that its one command names, and none
+when it names none. A [Held secret](../reference/glossary.md#held-secret) is a credential that the work of an
 [Agent](../reference/glossary.md#agent) uses: `proxy`, a container of the Custodian, holds it, and the
 [Harness](../reference/glossary.md#harness) holds only its [Stand-in](../reference/glossary.md#stand-in). An
 [Effect secret](../reference/glossary.md#effect-secret) is a credential that an
@@ -256,26 +256,54 @@ only what is there at that time.
 
 An Effector holds the value of each Effect secret that its Effects name, as a file of its own mount. The Effector of a
 Workspace's Custodian holds the secrets of each `http` Effect whose body is a Worktree file, and of each `command` that
-names a secret, that the Workspace's body invokes. It also holds the push credentials of the Workspace's Repos. The
-Instance Effector holds the secrets of each other `http` Effect, of each `mcp` Effect and of the Hooks. The Orchestrator
-never holds the value, and no Workspace code runs in an Effector. [Effects](effects.md) tells which Effects run in which
-Effector.
+names a secret, in its `secrets` or in the text of a file, that the Workspace's body invokes. It also holds the push
+credentials of the Workspace's Repos. The Instance Effector holds the secrets of each other `http` Effect, of each `mcp`
+Effect and of the Hooks. The Orchestrator never holds the value, and no Workspace code runs in an Effector. The Instance
+Effector also makes each call of a [Query](../reference/glossary.md#query), and holds its secret. [Effects](effects.md)
+tells which Effects run in which Effector.
 
 A `command` that names an Effect secret can run the Agent's code, such as `npm run deploy`. Thus it does not run in the
-Effector. It runs in a [Command pod](../reference/glossary.md#command-pod): a pod of its own, on a clone of one commit
-of the Agent's branch. The pod holds the Effect secrets that the command names, and no other secret: no key of jr2's, no
-push credential and no other Effect secret. It is behind the Fence of the Workspace's Sandbox.
+Effector. It runs in a [Command pod](../reference/glossary.md#command-pod): a pod of its own, which the Agent cannot
+reach. The definition says what the program works on: a clone of one commit of the Agent's branch, the files that it
+names, or an empty folder. The pod holds the Effect secrets that the command names, and no other secret: no key of
+jr2's, no push credential and no other Effect secret. It is behind the Fence of the Workspace's Sandbox. A `command`
+with a `pin` or `files` runs in a Command pod too, and holds no secret when it names none.
+
+The function of a [Script](../reference/glossary.md#script) or of a Query holds no secret. It runs in a pod of its own,
+with no network, that only the Orchestrator connects to
+([Architecture](architecture.md#the-script-pod-and-the-query-pod)). Four facts stay true, and you write the Workflow for
+them. [Run a Script](../guides/run-a-script.md) and [Read with a Query](../guides/read-with-a-query.md) tell how, and
+[Effects](effects.md#where-a-false-value-reaches-a-write) names each place where a false value reaches a write:
+
+- **A value of a Script is the word of the Sandbox.** An Agent can change the files and the programs there. With
+  `pin: true`, the programs run on a clean clone of one commit, but a program of that commit is code of the Agent too.
+  It can change what a later program of the same Script reads. So read each fact that you need before you start it.
+- **A Query with `reads: true` can send what its function decides.** The mark is your statement, and the server can do a
+  write. Give the call a token that can only read.
+- **A Query sees what its tokens read.** What the function returns goes to the Machine, and a line that it logs goes to
+  the feed of the run.
+- **The pod of a function holds the code of each Workflow of the Instance.** Do not write a secret in a Workflow.
 
 The Effector removes each Effect secret that it holds from what it returns, in the forms that it sent and in common
 encodings. It does not find a changed form of an Effect secret, such as a hash or a part of it.
 
 A `command` whose program runs a file of the commit gives its Effect secrets to that file. Examples are `npm publish`,
 which runs the scripts of the package, `make release` and `./scripts/deploy.sh`. The Agent writes the commit. Thus the
-file can write a secret in a changed form, and the `tail` of the output gives it to your Machine, and to each Agent that
-your Machine gives the output to. The Agent then has the secret. To prevent this, set `tail: 0` on such a `command`.
-Then the output has no tail: it gives how the command ended and its exit code, and nothing that the program wrote. The
-Agent cannot read why the command failed. A `command` whose program runs no file of the commit, such as
+file can write a secret in a changed form. `stdout` or `stderr` then gives it to your Machine, and to each Agent that
+your Machine gives the output to. The feed of the run gives it to each Caller with `read` on the Workflow. To prevent
+this, set `tail: 0` on such a `command`. Then nothing that the program wrote leaves the Custodian of the Workspace: the
+output has no `stdout` and no `stderr`, and gives how the command ended and its exit code. The feed gives the same, and
+no text of the program. So neither the Agent nor you can read there why the command failed. For the same reason, a
+`command` with an Effect secret takes no `output` schema. A `command` whose program runs no file of the commit, such as
 `terraform apply` on the files of the commit, does not give its secret to the Agent.
+
+A person approves a commit or a file, and the Agent can change its folder after that. Two options make a credentialed
+`command` use only what the person approved:
+
+- `pin: true` runs it on a clean clone of the commit that the input names.
+- The expected `sha256` of a file in `files`. When the file has a different one, jr2 starts nothing. Take the hash from
+  a place apart from the Sandbox, because the Agent can change what a program of the Sandbox prints. The hash shows that
+  the bytes are the approved ones. It does not show which commit they were built from.
 
 ## Git credentials
 
@@ -445,6 +473,7 @@ kept copy with `GET /runs/:runId/conversations`.
 - [Use a hosted provider or a gateway](../guides/use-a-hosted-provider.md)
 - [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md)
 - [Run a command or call a URL with an Effect](../guides/run-a-command-or-call-a-url.md)
+- [Run a Script](../guides/run-a-script.md) and [Read with a Query](../guides/read-with-a-query.md)
 - [Give an Agent MCP tools](../guides/give-an-agent-mcp-tools.md)
 - [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md)
 - [Open the Console](../guides/open-the-console.md)

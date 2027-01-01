@@ -1,0 +1,7 @@
+{
+  "state": "settled",
+  "answer": {
+    "call": "exists",
+    "exists": false
+  }
+}

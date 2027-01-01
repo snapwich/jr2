@@ -102,7 +102,7 @@ func TestTheTrialLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range file.Cases {
-		if strings.HasPrefix(c.Program, "fence-") {
+		if strings.HasPrefix(c.Program, "fence-") || c.Program == "function-trial" {
 			continue
 		}
 		name := c.Program + ": " + c.Name
