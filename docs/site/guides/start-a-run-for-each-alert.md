@@ -43,6 +43,8 @@ Save `workflows/alerts.ts`:
 - The worker is `dispatch("triage", { input, wait: true })`, so each alert is a run of its own of `triage`.
 - `itemId` is the key of the run. A second delivery of the same alert finds the run of the first one, and starts no
   second run.
+- `itemTitle` gives each run its [title](../reference/glossary.md#run-title), so the list of the runs shows the title of
+  each alert.
 - `standing: true`: jr2 starts the run of the Pool, and keeps one live run of it.
 
 ## Declare the Hook

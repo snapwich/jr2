@@ -741,8 +741,11 @@ export type DispatchOutput =
 export type ScriptProgram = {
   /** The number of its request in the run of the function. */
   n: number;
-  /** The program (the first entry of its argv), bounded. Its arguments are on the feed alone. */
+  /** The program (the first entry of its argv), bounded. */
   program: string;
+  /** Its command line, as a person writes it in a shell, on one line, bounded. Its `env` and its `stdin` are nowhere in the
+   * record. Absent: a row of an older jr2. */
+  line?: string;
   /** How it ended. `timeout`: its own timeout. `killed`: a signal ended it. `not-started`: it is not found, or its folder is
    * not there. `unknown`: jr2 cannot tell. Absent: it runs, or, when the Script ended, jr2 ended it with the Script. */
   outcome?: "exited" | "timeout" | "killed" | "not-started" | "unknown";
@@ -792,9 +795,11 @@ export type FunctionSpent = {
  * output: a restore whose transition was not saved delivers it; once that transition is saved, the
  * output less its tail is the record of what ran (`dropSavedTails`). `aborted`: its state exited
  * while it ran. A row replaces the one before it; that of an Effect of a state is never dropped. `look`: the Effect is a
- * read of the look of the Gate at this place, so jr2 can drop its row (ADR-0067).
+ * read of the look of the Gate at this place, so jr2 can drop its row (ADR-0067). `child`: the Machine that invokes the
+ * Effect, by its actor path below the root of the run, joined by `/`, for the status of the run. Absent: the root. The host
+ * keeps it from the row before.
  */
-export type EffectRow = RowByState & { look?: string };
+export type EffectRow = RowByState & { look?: string; child?: string };
 
 type RowByState =
   /** A cut at a Handoff keeps what the ledger check found (ADR-0080): a restore asks the same

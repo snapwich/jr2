@@ -123,6 +123,7 @@ const SURFACE_TYPES = [
   "SourceVerdict",
   "ThinkingLevel",
   "Tick",
+  "TitlesConfig",
   "TracesConfig",
   "UserContainer",
   "Workspaced",

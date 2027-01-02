@@ -45,6 +45,10 @@ import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPreflight } from "./preflight.ts";
 
+/** The model of `titles` in the tier's config (ADR-0031), and the one title that it writes. */
+export const TITLE_MODEL = "model-title";
+export const SCRIPTED_TITLE = "What the team does next";
+
 /** One request body as the provider received it. `tools` is where the Menu is visible: the whole
  * Menu, the same on every Turn of the conversation (ADR-0029; as `mcp__jr2__<name>`, the
  * model-facing name `menu-tools.ts` mints), plus the Working tools the definition's `workspace` left
@@ -54,7 +58,8 @@ export type RecordedCall = {
   tools: string[];
   /** The model id the request named — `<model>` after the provider prefix (ADR-0018). */
   model?: string;
-  /** True for a turn request; false for `jr2 up`'s converge-time preflight (`isPreflight`). */
+  /** True for a turn request; false for `jr2 up`'s converge-time preflight (`isPreflight`), and for the
+   * question for a run's title. */
   stream: boolean;
   /** The whole body, serialized — where a tool RESULT is visible (the messages a step asserts on). */
   raw: string;
@@ -172,7 +177,7 @@ export async function startFakeProvider(opts: {
       const call: RecordedCall = {
         tools,
         ...(body.model ? { model: body.model } : {}),
-        stream: body.stream === true && !preflight,
+        stream: body.stream === true && !preflight && body.model !== TITLE_MODEL,
         raw,
         seq,
       };
@@ -183,6 +188,15 @@ export async function startFakeProvider(opts: {
         // proving the endpoint can do tool calling at all. Answered as a stream, as a Turn is.
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         streamToolCall(res, "ping", "{}");
+        return;
+      }
+      if (body.model === TITLE_MODEL) {
+        // The model of `titles` (ADR-0031): answered at once, because no step releases it.
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        const chunk = (choice: object): string =>
+          `data: ${JSON.stringify({ id: "title", object: "chat.completion.chunk", model: TITLE_MODEL, choices: [{ index: 0, ...choice }] })}\n\n`;
+        res.write(chunk({ delta: { role: "assistant", content: SCRIPTED_TITLE }, finish_reason: null }));
+        res.end(`${chunk({ delta: {}, finish_reason: "stop" })}data: [DONE]\n\n`);
         return;
       }
       if (!call.stream) {

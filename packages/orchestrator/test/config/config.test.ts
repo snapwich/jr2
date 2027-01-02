@@ -22,6 +22,7 @@ import { join } from "node:path";
 import {
   KIT_VERSION,
   checkMetrics,
+  checkTitles,
   checkTraces,
   defineConfig,
   gitTokenSecretName,
@@ -634,6 +635,24 @@ test("loadConfig checks traces (ADR-0087): endpoint is a literal http: or https:
   ];
   for (const [traces, expected] of refused) {
     assert.throws(() => checkTraces(traces, "f"), expected, JSON.stringify(traces));
+  }
+});
+
+test("loadConfig checks titles (ADR-0031): one model, as <provider>/<modelId>", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));
+  const config = { titles: { model: "vllm/org/qwen4-35b" } };
+  await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify(config)};\n`);
+  assert.deepEqual(await loadConfig(dir), config);
+  await writeFile(join(dir, "jr2.config.ts"), `export default { titles: { model: "" } };\n`);
+  for (const [titles, expected] of [
+    ["vllm/qwen", /f at titles: expected an object/],
+    [[], /f at titles: expected an object/],
+    [{}, /f at titles\.model: undefined is not a <provider>\/<modelId>/],
+    [{ model: "qwen" }, /f at titles\.model: "qwen" is not a <provider>\/<modelId>/],
+    [{ model: "vllm/" }, /is not a <provider>\/<modelId>/],
+    [{ model: "vllm/q", prompt: "x" }, /f at titles\.prompt: not a field/],
+  ] as Array<[unknown, RegExp]>) {
+    assert.throws(() => checkTitles(titles, "f"), expected, JSON.stringify(titles));
   }
 });
 

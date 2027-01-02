@@ -25,6 +25,7 @@ import {
   rereadSelected,
   REREAD_LIMIT,
   runSteps,
+  shownCode,
   shownText,
   usageView,
   workspaceFigures,
@@ -277,10 +278,10 @@ test("the steps of a run are in time order, and an Incident that no conversation
     steps.map((s) => [s.kind, s.agent ?? null, s.text, s.end, s.tone]),
     [
       ["run", null, "run started", "", "dim"],
-      ["function", null, "apply", "returned", "dim"],
+      ["effect", null, "apply", "returned", "dim"],
       ["agent", "reviewer", "Bump one", "fault", "bad"],
       ["agent", "reviewer", "", "clear", "ok"],
-      ["function", null, "look", "threw", "bad"],
+      ["effect", null, "look", "threw", "bad"],
       ["incident", null, "", "orchestrator-restart", "bad"],
       ["agent", "reviewer", "", "open", "live"],
       ["run", null, "run ended", "done", "ok"],
@@ -393,4 +394,76 @@ test("the page reads an ended run again only while its record waits for a late f
   // No selection, or no record known (no credential, or a record with none of it).
   assert.equal(rereadSelected(applyFrame(waits, { kind: "selectRun", runId: null }), 0), false);
   assert.equal(rereadSelected(applyFrame(waits, { kind: "token", state: "invalid" }), 0), false);
+});
+
+test("a Script's step has its command lines, each with the end that says something (ADR-0090)", () => {
+  const at = "2026-11-06T10:00:00.000Z";
+  const programs = [
+    { n: 2, program: "git", line: "git status", outcome: "exited", code: 0 },
+    { n: 3, program: "npm", line: "npm run 'a b'", outcome: "exited", code: 2 },
+    { n: 4, program: "sleep", line: "sleep 9", outcome: "killed", signal: "SIGKILL" },
+    { n: 5, program: "old", outcome: "timeout" },
+    { n: 6, program: "x", line: "x \u202e" },
+  ];
+  const step = (outcome: string) =>
+    runSteps(
+      { functions: [{ kind: "script", slot: "s", child: "", outcome, at, programs, programsDropped: 1 }] },
+      [],
+      null,
+    )[0]!;
+  assert.deepEqual(
+    step("running").commands!.map((c) => [c.line, c.end, c.tone]),
+    [
+      ["git status", "", "dim"],
+      ["npm run 'a b'", "exit 2", "bad"],
+      ["sleep 9", "killed by SIGKILL", "bad"],
+      ["old", "timeout", "bad"],
+      ["x \ufffd", "running", "live"],
+    ],
+  );
+  assert.equal(step("returned").commands!.at(-1)!.end, "ended with the Script");
+  assert.equal(step("returned").older, 1);
+});
+
+test("the code of a function shows from the margin, with its lines and its tabs, and with no hidden character", () => {
+  assert.equal(shownCode("async ($) => {\r\n    a();\n\n      b();\n  }"), "async ($) => {\n  a();\n\n    b();\n}");
+  assert.equal(shownCode("() => {\n\t\tx;\n\t}"), "() => {\n\tx;\n}");
+  assert.equal(shownCode("a\u202eb\u0000"), "a\ufffdb\ufffd");
+});
+
+test("an Effect's step says how it ended by the fact of its kind, and why it did not do its work (ADR-0067)", () => {
+  const ends = [
+    { outcome: "response", status: 201, passed: true },
+    { outcome: "response", status: 404, passed: false },
+    { outcome: "pushed", passed: true },
+    { outcome: "refused", passed: false, reason: "the branch moved" },
+    { outcome: "exited", code: 2, passed: false },
+    { outcome: "killed", signal: "SIGKILL", passed: false },
+    { outcome: "settled", status: "failed", passed: false },
+    { outcome: "returned", passed: false },
+    { outcome: "aborted" },
+    { outcome: "running" },
+  ];
+  const effects = ends.map((end, n) => ({
+    kind: "http",
+    slot: "s",
+    child: "",
+    at: `2026-11-06T10:00:0${n}.000Z`,
+    ...end,
+  }));
+  assert.deepEqual(
+    runSteps({ effects }, [], null).map((s) => [s.kind, s.end, s.tone, ...(s.why ? [s.why] : [])]),
+    [
+      ["effect", "201", "dim"],
+      ["effect", "404", "bad"],
+      ["effect", "pushed", "dim"],
+      ["effect", "refused", "bad", "the branch moved"],
+      ["effect", "exit 2", "bad"],
+      ["effect", "killed by SIGKILL", "bad"],
+      ["effect", "failed", "bad"],
+      ["effect", "error", "bad"],
+      ["effect", "aborted", "dim"],
+      ["effect", "running", "live"],
+    ],
+  );
 });

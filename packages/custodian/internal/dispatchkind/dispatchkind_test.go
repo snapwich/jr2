@@ -202,6 +202,28 @@ func TestOnBehalfOfRidesItsHeaderAndIsAbsentWhenUnset(t *testing.T) {
 	}
 }
 
+func TestTheTitleRidesItsHeaderAsItIsAndIsAbsentWhenUnset(t *testing.T) {
+	o, srv := fake()
+	defer srv.Close()
+	r := runner(t, srv, "ops")
+	req := request(srv.URL, "review", false)
+	req.Title = "Gr%C3%B6%C3%9Fe%20100%25"
+	if out := r.Run(context.Background(), req); out.Outcome != wire.OutcomeStarted {
+		t.Fatalf("got %+v", out)
+	}
+	bare := request(srv.URL, "triage", false)
+	bare.DispatchedBy.Effect = "ledger-row-2"
+	if out := r.Run(context.Background(), bare); out.Outcome != wire.OutcomeStarted {
+		t.Fatalf("got %+v", out)
+	}
+	if got := o.starts[0].Header.Get(TitleHeader); got != req.Title {
+		t.Fatalf("the start's %s is %q", TitleHeader, got)
+	}
+	if _, set := o.starts[1].Header[http.CanonicalHeaderKey(TitleHeader)]; set {
+		t.Fatalf("a start with no title sent the header: %v", o.starts[1].Header)
+	}
+}
+
 func TestASlashedNameIsOneEncodedSegment(t *testing.T) {
 	o, srv := fake()
 	defer srv.Close()

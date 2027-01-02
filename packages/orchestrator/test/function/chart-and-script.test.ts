@@ -83,7 +83,8 @@ test("a Chart runs a lent Script: the pod walks to the function of the file, and
   assert.deepEqual(others, []);
   const { kind, slot, child, outcome, programs } = ran!;
   assert.deepEqual([kind, slot, child, outcome], ["script", "says", "0.outer.running/body", "returned"]);
-  assert.deepEqual(programs, [{ n: 1, program: process.execPath, outcome: "exited", code: 0 }]);
+  const line = `${process.execPath} -e 'process.stdin.pipe(process.stdout)'`;
+  assert.deepEqual(programs, [{ n: 1, program: process.execPath, line, outcome: "exited", code: 0 }]);
   assert.equal(rig.pods.length, 1);
   // Its metrics have the name of the Workflow, which a Chart does not choose, and never a name of the Chart (ADR-0087).
   const label = `workflow=${CHARTED}`;

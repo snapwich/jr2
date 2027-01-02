@@ -80,6 +80,73 @@ export function placesOf(doc: MachineBodyDoc | null, live: readonly RunChild[]):
   return places;
 }
 
+/** One box of the diagram: a state, or a child Machine, which has the states below it. */
+export type Box = {
+  /** The diagram's node (canvas.ts's scope and the state id). */
+  nodeId: string;
+  depth: number;
+  /** The state; of a child Machine, its root. */
+  state: MachineStateDoc;
+  /** The Machine that the state is of; of a child Machine, itself. */
+  body: MachineBodyDoc;
+  scope: string;
+  child?: ChildMachineDoc;
+  /** The id of the live instance that a child Machine's box is of. */
+  instance?: string;
+  /** The box is in the first copy of each child Machine that it is in, so a list with only these has
+   *  each state once. */
+  first: boolean;
+  path: Segment[];
+};
+
+/** Each box of `doc` but the root, which has none, in the order of the diagram's states, for the
+ *  instances that are live. */
+export function boxesOf(doc: MachineBodyDoc, live: readonly RunChild[]): Box[] {
+  const boxes: Box[] = [];
+  type In = Pick<Box, "body" | "scope" | "depth" | "first" | "path"> & { live: readonly RunChild[] };
+  const state = (s: MachineStateDoc, at: In): void => {
+    const { live: children, ...box } = at;
+    boxes.push({ ...box, nodeId: at.scope + s.id, state: s });
+    const inner = { ...at, depth: at.depth + 1 };
+    for (const nested of s.states) state(nested, inner);
+    for (const cm of s.children) {
+      const body = cm.machine;
+      if (!body) continue;
+      const copies: Array<RunChild | null> = children.filter((c) => c.src === cm.src);
+      if (!copies.length) copies.push(null);
+      copies.forEach((copy, i) => {
+        const inside: In = {
+          body,
+          scope: `${at.scope}${copy ? copy.id : `~${cm.src}`}/`,
+          depth: inner.depth,
+          first: at.first && i === 0,
+          path: [...at.path, copy ? copy.id : cm.via === "spawn" ? null : cm.label],
+          live: copy?.children ?? [],
+        };
+        const { live: _live, ...head } = inside;
+        boxes.push({
+          ...head,
+          nodeId: inside.scope + body.root.id,
+          state: body.root,
+          child: cm,
+          ...(copy ? { instance: copy.id } : {}),
+        });
+        for (const nested of body.root.states) state(nested, { ...inside, depth: inside.depth + 1 });
+      });
+    }
+  };
+  for (const s of doc.root.states) state(s, { body: doc, scope: "", depth: 0, first: true, path: [], live });
+  return boxes;
+}
+
+/** Whether `child`, the actor path of a Machine as the run's record has it (joined by `/`, and empty
+ *  for the root), is `path`. An actor's id can have a `/` of its own, so the whole text is compared. */
+export function isAtPath(path: readonly Segment[], child: string): boolean {
+  if (!path.includes(null)) return path.join("/") === child;
+  const text = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${path.map((s) => (s === null ? ".+" : text(s))).join("/")}$`, "s").test(child);
+}
+
 /** Whether `path`, one invoke's actor path, is at `place`. */
 function at(place: Place, path: readonly string[]): boolean {
   if (path.length !== place.path.length + 1 || path[path.length - 1] !== place.invoke) return false;

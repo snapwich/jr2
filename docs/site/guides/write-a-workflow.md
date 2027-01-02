@@ -64,6 +64,37 @@ Give the same type to `types.output`.
 A final state inside a compound state can have an `output` without a root `output`. The `onDone` of that compound state
 gets it as `event.output`. A Machine with no `output`, such as `rollout`, is also correct.
 
+## Describe what a name does not say
+
+The person who reads the Machine in the Console sees the names of its states. Add a `description` to a state or to a
+transition when its name and its place do not tell that person what occurs there. The Console shows the text in its
+[Machine tab](open-the-console.md#read-a-machine). jr2 does not change what it does because of it.
+
+```ts
+choosing: {
+  description: "Goes through the Dependabot updates, the oldest first.",
+  invoke: { src: "nextUpdate" },
+  on: {
+    "agent.fault": {
+      description: "The update stays, and the PR says that no Agent reviewed it.",
+      target: "planning",
+    },
+  },
+},
+```
+
+Write one as you write a comment in code, only where it gives information:
+
+- Say what the state does to the world, or why it is there: "Resets release/next to master and builds it. Stops if a
+  person committed to that branch."
+- On a transition, say when the Machine takes it, if its guard has no name that says it, or what the result is for the
+  work.
+- Write no text that says the name again, such as "The final state" on `done` or "Runs the tests" on `testing`.
+- Write for a person who did not write the Machine. Use one or two sentences.
+
+Most states need no description. Write more when the person asks for more. An event has its own `description`, in
+`defineEvent`: an Agent reads that one, and the Console shows it too.
+
 ## Fail the run
 
 A final state means that the work succeeded: the run ends `done`. When the Machine could not do its work, invoke

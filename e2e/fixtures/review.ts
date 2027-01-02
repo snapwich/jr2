@@ -74,10 +74,15 @@ export const machine = jr2Setup({
         }),
       },
       on: {
-        request_review: { target: "humanReview", actions: assign({ summary: ({ event }) => event.summary }) },
+        request_review: {
+          description: "The coder says that the work is complete.",
+          target: "humanReview",
+          actions: assign({ summary: ({ event }) => event.summary }),
+        },
       },
     },
     humanReview: {
+      description: "A person reads the summary and decides.",
       invoke: {
         src: "gate",
         input: ({ context }) => ({

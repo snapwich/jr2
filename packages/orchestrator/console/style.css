@@ -117,7 +117,8 @@ button.link:disabled {
 .small {
   font-size: 12px;
 }
-.agent-icon {
+.agent-icon,
+.gear-icon {
   width: 13px;
   height: 13px;
   vertical-align: -2px;
@@ -125,11 +126,19 @@ button.link:disabled {
   flex-shrink: 0;
 }
 .agent-icon path,
-path.agent-icon {
+.gear-icon path,
+path.agent-icon,
+path.gear-icon {
   fill: none;
   stroke: var(--agent);
   stroke-width: 1.3;
   stroke-linejoin: round;
+}
+.gear-icon path {
+  stroke: currentColor;
+}
+path.gear-icon {
+  stroke: var(--blue);
 }
 /* How a Turn, a Script or a run ended. */
 .tone--ok,
@@ -166,6 +175,7 @@ main {
 }
 
 #center {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -193,6 +203,9 @@ main {
 }
 #run-incidents:hover {
   filter: brightness(1.1);
+}
+.status--active {
+  color: var(--text);
 }
 .status--done {
   color: var(--phosphor);
@@ -275,6 +288,9 @@ main {
 }
 .legend-agent {
   color: var(--agent);
+}
+.legend-effect {
+  color: var(--blue);
 }
 .zoom[hidden],
 #legend[hidden] {
@@ -430,25 +446,153 @@ main {
   color: var(--amber);
 }
 
+/* The Machine tab: all the states, and one state. */
+#machine-description,
+#state-description {
+  line-height: 1.55;
+}
+#state-list li {
+  border-top: 1px solid var(--line-soft);
+}
+.state-row {
+  display: block;
+  width: 100%;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+.state-row:hover {
+  background: var(--raised);
+}
+.state-name {
+  display: block;
+  font-weight: 600;
+}
+.state-name--machine {
+  color: var(--blue);
+}
+.state-says {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+.state-back {
+  margin-top: 10px;
+}
+#state-view h2 {
+  margin: 12px 0 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+#state-description {
+  margin-top: 12px;
+  font-size: 14px;
+}
+.runs-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  overflow-wrap: anywhere;
+}
+.runs-name {
+  color: var(--blue);
+}
+.runs-name--agent {
+  color: var(--agent);
+}
+.runs-line .calls {
+  flex: 0 0 100%;
+  margin: 0;
+  padding-left: 18px;
+}
+.code {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.code summary,
+.ran summary {
+  cursor: pointer;
+}
+.code summary {
+  color: var(--blue);
+}
+.code pre {
+  max-height: 340px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  background: var(--ink);
+  font: 12px/1.5 var(--mono);
+  tab-size: 2;
+  overflow-wrap: normal;
+}
+.ran > p,
+.ran > ol {
+  margin: 2px 0 8px;
+  padding: 0 8px 0 101px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ran > ol > li {
+  overflow-wrap: anywhere;
+}
+.ran code {
+  font-family: var(--mono);
+}
+.event-group + .event-group {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.event-name {
+  font-weight: 600;
+}
+.event-name--done,
+.event-name--always {
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.event-says {
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+.exit {
+  margin-top: 8px;
+}
+.exit-target {
+  display: block;
+}
+.exit-why {
+  display: block;
+  padding-left: 16px;
+  line-height: 1.45;
+}
+
 /* The steps of the run, in time order. */
 #run-steps {
   margin-top: 8px;
 }
 .step {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) auto;
-  gap: 10px;
+  /* The time, the sign, what it is, and how it ended: the names are in one column, with a sign or not. */
+  grid-template-columns: 64px 13px minmax(0, 1fr) auto;
+  gap: 8px;
   padding: 5px 8px;
   overflow-wrap: anywhere;
 }
-.step--function,
+.step--effect,
 .step--run {
   color: var(--text-dim);
 }
 button.step {
   width: 100%;
   margin: 3px 0;
-  padding: 7px 8px;
+  /* With the border, as far in as a step that is no button. */
+  padding: 7px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: var(--raised);
@@ -456,6 +600,10 @@ button.step {
 }
 button.step:hover {
   color: var(--text);
+}
+.step-why {
+  display: block;
+  color: var(--red);
 }
 .step-agent {
   display: block;
@@ -467,30 +615,8 @@ button.step.selected,
   background: var(--phosphor-soft);
 }
 
-.older-assembly {
-  font-size: 11px;
-  margin-right: 6px;
-}
-.run-reason {
-  flex-basis: 100%;
-  font-size: 11px;
-  white-space: normal;
-}
-.run-when {
-  flex-basis: 100%;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
 .run-incidents {
   color: var(--red);
-}
-.runs-head {
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  cursor: default;
 }
 
 /* ---- The bottom drawer: the selected run's conversations (ADR-0023, ADR-0032) ---- */
@@ -784,6 +910,12 @@ button.step.selected,
 }
 .state--agent.state--faulted > rect:first-of-type {
   stroke: var(--red);
+}
+.agent-badge {
+  cursor: pointer;
+}
+.agent-badge:hover > rect {
+  filter: brightness(1.15);
 }
 .agent-badge > rect {
   fill: var(--phosphor);
@@ -1086,7 +1218,7 @@ ul {
   max-width: 320px;
 }
 
-/* ---- The fleet rail: workflows, each expandable to its runs ---- */
+/* ---- The fleet rail: a line for each workflow, and a few runs of the selected one ---- */
 
 .wf {
   margin: 2px 0;
@@ -1100,80 +1232,215 @@ ul {
 
 .wf-head {
   display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+.wf-line {
+  flex: 1;
+  display: flex;
   align-items: baseline;
-  gap: 6px;
-  padding: 6px 8px;
-  cursor: pointer;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  text-align: left;
 }
-.wf-head:hover .wf-name {
-  color: var(--phosphor);
-}
+.wf-line:hover .wf-name,
 .wf--selected .wf-name {
   color: var(--phosphor);
 }
-.wf-caret {
-  border: none;
-  padding: 0 2px;
-  color: var(--text-dim);
+/* How the newest run that ended did end. */
+.wf-last {
+  font-size: 10px;
+}
+.wf-last.status--none {
+  color: var(--line);
 }
 .wf-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text);
   letter-spacing: 0.03em;
 }
 .wf-count {
   color: var(--text-dim);
   font-size: 11px;
+  white-space: nowrap;
+}
+.wf-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 0 8px 6px 26px;
 }
 .wf-start-btn {
-  margin-left: auto;
   font-size: 11px;
   padding: 0 6px;
 }
 
+/* The few runs of the selected workflow, and the links to the Runs page. */
 .wf-runs {
-  padding: 0 4px 6px 18px;
+  padding: 0 6px 8px 12px;
 }
-.wf-runs li {
-  padding: 5px 8px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
+.rail-run {
   display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 8px;
+  border-color: transparent;
+  text-align: left;
 }
-.wf-runs li:hover {
-  border-color: var(--line);
-}
-.wf-runs li.selected {
+.rail-run.selected {
   border-color: var(--phosphor);
   background: var(--phosphor-soft);
 }
-.wf-runs .run-id {
+.rail-run-head,
+.rail-run-says {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 10px;
+}
+.rail-run-head .run-id {
   color: var(--text);
 }
-.wf-runs .run-status {
-  margin-left: auto;
-  font-size: 11px;
+.rail-run-says .run-id {
   color: var(--text-dim);
 }
-.wf-runs li.selected .run-status {
-  color: var(--phosphor);
+/* A title in the rail has at most two lines, and its whole text in the hover. */
+.rail-run .run-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text);
 }
-.wf-runs .run-status.status--error {
-  color: var(--red);
+.runs-link {
+  margin-top: 6px;
+  padding: 0 8px;
 }
-.wf-runs .run-status.status--failed {
-  color: var(--orange);
+.runs-link[aria-current],
+#all-runs[aria-current] {
+  color: var(--text);
+  text-decoration: none;
+  cursor: default;
 }
-.wf-runs .run-status.status--done {
-  color: var(--phosphor);
+
+/* ---- The Runs page: it lies over the graph, which stays mounted below it ---- */
+
+.choice {
+  display: flex;
+  flex-wrap: wrap;
 }
-/* Runs this page watched finish. Dimmed, but still selectable: where a run ENDED is worth reading,
-   and it is the client's own memory — a reload starts empty (ADR-0014/0022). */
-.wf-runs li.settled .run-id {
+.choice button {
+  margin-left: -1px;
+  padding: 3px 11px;
+  border-radius: 0;
   color: var(--text-dim);
+}
+.choice button[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--phosphor);
+}
+.upper--runs #drawer {
+  display: none;
+}
+.upper--runs #run-bar {
+  flex-wrap: nowrap;
+  height: 42px;
+}
+#runs-page {
+  position: absolute;
+  inset: 42px 0 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: var(--ink);
+}
+#runs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+#runs-filters select,
+#runs-filters input {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--ink-2);
+  color: var(--text);
+  font: inherit;
+}
+#runs-find {
+  flex: 1 1 180px;
+  max-width: 320px;
+}
+#runs-rows {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 12px 24px;
+}
+#runs-rows #runs-live-only {
+  color: var(--text);
+}
+#runs-rows p {
+  padding: 12px 8px 0;
+}
+#runs-rows h3 {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 14px 8px 6px;
+  background: var(--ink);
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.run-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 100px 84px 108px 140px;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  text-align: left;
+}
+.runs-of-all .run-line {
+  grid-template-columns: 150px minmax(0, 1fr) 72px 100px 84px 108px 140px;
+}
+.run-line:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.run-line .run-title + .run-id {
+  margin-left: 12px;
+  color: var(--text-dim);
+}
+/* As wide as its text when there is space: it gives way before a control goes to a second line. */
+#run-bar .run-title {
+  flex: 1 1 0;
+  min-width: 12ch;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.run-line-why {
+  margin-left: 12px;
+  font-size: 12px;
+}
+#runs-more {
+  margin: 16px 8px;
+  padding: 5px 12px;
 }
 
 .gate-badge {

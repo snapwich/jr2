@@ -1,5 +1,5 @@
-// The nav: breadcrumb (the address, made clickable: the fleet, the Workflow, the run), the fleet-wide
-// attention badge, the feed state, and the credential box (ADR-0032). The token INPUT is
+// The nav: breadcrumb (the address, made clickable: the fleet, the Workflow, the run or the
+// Runs page), the fleet-wide attention badge, the feed state, and the credential box (ADR-0032). The token INPUT is
 // uncontrolled — its value is the reader's secret, never state — seeded once from sessionStorage
 // and committed on the change event; the store carries only the token's STATE, which is what the
 // badge renders, and the Caller that `GET /whoami` said it is.
@@ -68,7 +68,10 @@ export function Nav(props: {
               store.workflow,
             ),
       ),
-      store.selectedRunId !== null
+      store.runsPage.open
+        ? [h("span", { key: "sep", class: "dim" }, "/"), h("span", { key: "runs", id: "crumb-runs" }, "runs")]
+        : null,
+      store.selectedRunId !== null && !store.runsPage.open
         ? [
             h("span", { key: "sep", class: "dim" }, "/"),
             h("span", { key: "run", id: "crumb-run", title: store.selectedRunId }, store.selectedRunId.slice(0, 8)),

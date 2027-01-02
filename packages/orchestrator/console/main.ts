@@ -1,12 +1,13 @@
 // The jr2 Console — one shell, master–detail (ADR-0032). The left rail is the FLEET (every
-// registered workflow, each expandable to its runs); the center is the selected workflow's Machine,
+// registered workflow, and a few runs of the selected one); the center is the selected workflow's Machine,
 // fetched from GET /workflows/:name/machine, laid out with elkjs (loaded as a UMD script ->
 // window.ELK), rendered as nested SVG (canvas.ts) and live-highlighted by the selected run; the
-// run bar above it says how the selected run is; the right panel has the run's record, its steps, the
+// run bar above it says how the selected run is, and changes the center to the Runs page, which has
+// each run of the workflow; the right panel has the run's record, its steps, the
 // Machine's seats and the Gate inbox; the drawer below is the selected run's kept conversations, one
 // tab for each Agent slot, with the Steering box.
 //
-// The ADDRESS carries the selection (address.ts): `/`, `/workflows/:name` and
+// The ADDRESS carries the selection (address.ts): `/`, `/workflows/:name`, `/workflows/:name/runs` and
 // `/workflows/:name/runs/:runId` serve these same bytes, and `?conversation=` names the open
 // conversation. The store is the source: after each frame the page writes the address of what it
 // shows, as a new history entry for a person's act and in place for a change that nobody asked for;
@@ -24,7 +25,7 @@
 // `GET /whoami` what the credential may do, and renders only the controls its scopes open
 // (ADR-0078): start (POST /workflows/:name/runs), the Gate cards (GET /gates read again on each
 // frame, POST /runs/:id/gates/:gate/events), cancel (POST /runs/:id/events), the ended runs in the
-// rail (GET /runs?status=ended), the conversations (GET /runs/:id/conversations and its routes,
+// rail and the Runs page (GET /runs), the conversations (GET /runs/:id/conversations and its routes,
 // ADR-0023), the Steering box (GET /runs/:id/agents, POST /runs/:id/steering). Any later 401 drops
 // the whole page back to observer mode. That is ADR-0032 end to end — the bands themselves never
 // moved.
@@ -57,13 +58,14 @@ import {
   failureReason,
   machineDocSource,
   may,
+  mayListRuns,
   selectedDocSource,
+  runTitle,
   selectedRunDrift,
   type CallerView,
   type Frame,
   type InboxGate,
   type ObservedRun,
-  type RunSummaryView,
   type Store,
   type HeldLine,
   type StarterView,
@@ -71,7 +73,8 @@ import {
   type WorkflowListing,
 } from "./store.ts";
 import { formatAddress, parseAddress, type Address } from "./address.ts";
-import { recordOf, rereadSelected } from "./run-record.ts";
+import { recordOf, rereadSelected, shownText } from "./run-record.ts";
+import { readRuns, RUNS_PAGE, RUNS_REFRESH_MAX, type RunsAnswer, type RunsFilter } from "./runs-list.ts";
 import { readSse, type AgentLine, type ConversationEntry, type ConversationRow } from "./conversation.ts";
 import {
   authorizeUrl,
@@ -87,7 +90,7 @@ import {
   type PendingLogin,
 } from "./login.ts";
 import { reveal, zoomFit, zoomIn, zoomOut, zoomReset } from "./canvas.ts";
-import type { MachineDoc } from "./machine.ts";
+import { codeIdsOf, type FunctionCode, type MachineDoc } from "./machine.ts";
 import { App, type AppApi, type MachineView } from "./components/app.ts";
 
 let store: Store = emptyStore();
@@ -119,11 +122,15 @@ function dispatch(frame: Frame, push = false): void {
   // A frame can change which doc the pane draws: a new selection, a run selected, a run that now
   // binds a Chart. The check is a key compare; only a change fetches.
   void syncMachine();
+  void syncCode();
   // A frame can change the selected run, or the slot the bottom drawer shows: read what it needs.
   syncTalk();
   // A new selection: read its details (waits, picks, failure, starter, record) and, for an ended
   // run, its last status, so the graph lights where it ended.
   if (store.selectedRunId !== before.selectedRunId) readSelected();
+  // The Runs page opened, or its filter moved: read its rows.
+  const { open, filter } = store.runsPage;
+  if (open && (!before.runsPage.open || filter !== before.runsPage.filter)) readRunsPage();
 }
 
 // ---- The address (ADR-0032) ---------------------------------------------------------------------
@@ -138,11 +145,16 @@ function writeAddress(push: boolean): void {
   const address = addressOf(store);
   const path = formatAddress(address);
   if (path !== location.pathname + location.search) {
-    if (push) history.pushState({}, "", path);
+    // A change of the Runs page's filter is no new page: Back goes to where the person came from.
+    const at = parseAddress(location.pathname);
+    const refined = address.runs !== undefined && at.runs !== undefined;
+    if (push && !refined) history.pushState({}, "", path);
     else history.replaceState({}, "", path);
   }
-  const { workflow, runId } = address;
-  document.title = `jr2 · ${workflow ?? "Console"}${runId === null ? "" : ` · ${runId.slice(0, 8)}`}`;
+  const { workflow, runId, runs } = address;
+  const named = runId === null ? null : (runTitle(store, runId)?.text ?? runId.slice(0, 8));
+  const page = runs ? " · runs" : named === null ? "" : ` · ${shownText(named)}`;
+  document.title = `jr2 · ${workflow ?? (runs ? "all Workflows" : "Console")}${page}`;
 }
 
 // ---- The credential (ADR-0032) ------------------------------------------------------------------
@@ -195,7 +207,8 @@ async function validateToken(): Promise<void> {
   // Seed the inbox, the ended runs, the conversations and the run details from what the page
   // already holds: the frames that carried them came before the credential, so they read nothing.
   refreshInbox();
-  if (store.workflow) void refreshHistory(store.workflow);
+  refreshLasts();
+  refreshRuns();
   if (store.selectedRunId) void refreshTalk(store.selectedRunId);
   readSelected();
 }
@@ -353,6 +366,7 @@ let inboxAgain = false;
  *  state entry and closes with its exit, and every entry/exit lands a frame. A delivery's success
  *  is the next read coming back without the card; nothing here concludes anything on its own. */
 function refreshInbox(): void {
+  refreshWaits("waits");
   // Observer mode, or a Caller with no `answer`: the server would refuse the read (ADR-0032).
   if (!may(store, "answer")) return;
   if (inboxReading) {
@@ -378,6 +392,22 @@ function refreshInbox(): void {
       }
     }
   })();
+}
+
+/** Read the live runs with an open Gate, of each Workflow that the Caller may read: the rail's count
+ *  of the runs that wait for a person. The inbox has only the Gates that the Caller may answer. Asked
+ *  with each read of the inbox, one at a time. */
+const refreshWaits = coalesced(async () => {
+  if (!may(store, "read")) return;
+  const serial = tokenSerial;
+  const answer = await listRuns("has=gates&limit=500");
+  if (answer && serial === tokenSerial) dispatch({ kind: "waits", runs: answer.runs });
+});
+
+/** One answer of `GET /runs`, or null when the server gave none. */
+async function listRuns(query: string): Promise<RunsAnswer> {
+  const res = await gfetch(`/runs?${query}`);
+  return res?.ok ? ((await res.json()) as RunsAnswer) : null;
 }
 
 // ---- Run details: waits, picks, failure, starter, record (frame-triggered) ----------------------
@@ -451,24 +481,87 @@ function readSelected(): void {
   void refreshRun(id, store.workflow);
 }
 
-// ---- The ended runs of the selection (ADR-0009, ADR-0032) ---------------------------------------
+// ---- The runs of the selection (ADR-0009, ADR-0032) ---------------------------------------------
 
 /** Serial of the history reads, so an answer for a Workflow the reader left is dropped. */
 let historySerial = 0;
 
-/** Read the selected Workflow's ended runs (`GET /runs?status=ended&workflow=`), the first page:
- *  what the rail lists under the live runs. Needs `read`; without it the rail lists live runs only. */
+/** Read the selected Workflow's newest runs (`GET /runs`), the first page of the ended ones and of the
+ *  live ones: what the rail lists, and when each live run started. Needs `read`; without it the rail
+ *  lists live runs only, with no time. The Runs page shows the same runs, so it is read again too. */
 async function refreshHistory(workflow: string): Promise<void> {
   if (!may(store, "read", workflow)) return;
   const serial = ++historySerial;
   try {
-    const res = await gfetch(`/runs?status=ended&workflow=${encodeURIComponent(workflow)}`);
-    if (!res?.ok || serial !== historySerial) return;
-    const { runs } = (await res.json()) as { runs: RunSummaryView[] };
-    dispatch({ kind: "history", workflow, runs });
+    const of = `workflow=${encodeURIComponent(workflow)}`;
+    const [ended, live] = await Promise.all([listRuns(`status=ended&${of}`), listRuns(`status=live&${of}`)]);
+    if (!ended || serial !== historySerial) return;
+    dispatch({ kind: "history", workflow, runs: ended.runs, live: live?.runs ?? [] });
+    readRunsPage();
   } catch {
     // transient — the next snapshot reads again
   }
+}
+
+/** Read the runs that the page shows: the selected Workflow's, or the Runs page of them all. */
+function refreshRuns(): void {
+  if (store.workflow) void refreshHistory(store.workflow);
+  else readRunsPage();
+}
+
+/** Read how the newest ended run of each unselected Workflow ended: the dot of its rail row. */
+async function readLasts(): Promise<void> {
+  const serial = tokenSerial;
+  for (const workflow of store.workflows) {
+    if (workflow === store.workflow || !may(store, "read", workflow)) continue;
+    const answer = await listRuns(`status=ended&limit=1&workflow=${encodeURIComponent(workflow)}`);
+    if (serial !== tokenSerial) return;
+    if (answer) dispatch({ kind: "lastEnded", workflow, status: answer.runs[0]?.status ?? null });
+  }
+}
+
+/** {@link readLasts}, one round at a time. */
+const lastsRead = coalesced(() => readLasts());
+function refreshLasts(): void {
+  lastsRead("lasts");
+}
+
+/** The reads of the Runs page, one after the other: a next page starts after the rows that the read
+ *  before it left. */
+let runsReads: Promise<void> = Promise.resolve();
+let runsAsked = false; // a read of the rows from the first one is in the queue
+
+/** Read the Runs page's rows again from the first one, as many as it shows; with `more`, the next page
+ *  after them. */
+function readRunsPage(more = false): void {
+  if (!more) {
+    if (runsAsked) return;
+    runsAsked = true;
+  }
+  runsReads = runsReads
+    .then(async () => {
+      if (!more) runsAsked = false;
+      const { workflow, runsPage } = store;
+      if (!runsPage.open || !mayListRuns(store)) return;
+      const { filter, rows, next } = runsPage;
+      if (more && !next) return;
+      const shown = rows?.length ?? 0;
+      if (!more && shown > RUNS_REFRESH_MAX) return;
+      const page = more
+        ? await readRuns(listRuns, workflow, filter, RUNS_PAGE, next!)
+        : await readRuns(listRuns, workflow, filter, Math.max(RUNS_PAGE, shown));
+      if (!page) return;
+      dispatch({
+        kind: "runsList",
+        workflow,
+        filter,
+        rows: more ? [...(rows ?? []), ...page.rows] : page.rows,
+        next: page.next,
+      });
+    })
+    .catch(() => {
+      // transient — the next snapshot reads again
+    });
 }
 
 // ---- The Assembly (ADR-0069) --------------------------------------------------------------------
@@ -692,10 +785,14 @@ async function follow(runId: string, instanceId: string): Promise<void> {
 // Both resolve to an inline error string for the shared form to render, or null when the write
 // landed — the components never see a Response.
 
-async function startRun(name: string, body: Record<string, unknown>): Promise<string | null> {
+/** Start a run. `title` is what the person typed for it (ADR-0009): empty gives none. */
+async function startRun(name: string, body: Record<string, unknown>, title: string): Promise<string | null> {
   const res = await gfetch(`/workflows/${encodeURIComponent(name)}/runs`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(title ? { "jr2-title": encodeURIComponent(title) } : {}),
+    },
     body: JSON.stringify(body),
   });
   if (!res) return "unauthorized — the page dropped to observer";
@@ -785,11 +882,12 @@ let feedSpoke = false;
  * Move the selection: store, address, feed, diagram. `push` is a click (a new history entry, when the
  * address moves). Popstate and the boot restore an address without writing one. `runId`: a string is
  * the run that a row, a card or an address chose; `null` is the Machine alone; absent, the page
- * follows the first live run. `conversation`: what an address says of the drawer (`null`: closed).
+ * follows the newest live run. `conversation`: what an address says of the drawer (`null`: closed).
+ * `runs`: the Runs page with this filter; absent, the graph.
  */
 async function selectWorkflow(
   name: string | null,
-  opts: { push?: boolean; runId?: string | null; conversation?: string | null } = {},
+  opts: { push?: boolean; runId?: string | null; conversation?: string | null; runs?: RunsFilter } = {},
 ): Promise<void> {
   const moved = name !== store.workflow;
   // Re-selecting the selection (a popstate re-fire) with its diagram in hand keeps the feed.
@@ -815,7 +913,9 @@ async function selectWorkflow(
 
 /** Show what the address selects: the boot and popstate. */
 function readAddress(at: Address, boot = false): Promise<void> {
-  // At the boot, an address with no run follows the first live run. Back to such an address is the
+  // The Runs page's address says nothing of a run: the page keeps the one it has for the graph.
+  if (at.runs) return selectWorkflow(at.workflow, { runs: at.runs });
+  // At the boot, an address with no run follows the newest live run. Back to such an address is the
   // Machine alone, as the person had it.
   const runId = at.runId ?? (boot ? undefined : null);
   return selectWorkflow(at.workflow, { runId, conversation: at.conversation });
@@ -833,14 +933,17 @@ let shownKey: string | null = null;
 
 /** The doc of `source`; `"none"` when jr2 says that it has none, and null when the read failed (the
  *  next selection reads again). */
-async function fetchDoc(source: { key: string; path: string }): Promise<MachineDoc | "none" | null> {
+async function fetchDoc(source: { key: string; path: string; code: string }): Promise<MachineDoc | "none" | null> {
   const cached = docs.get(source.key);
   if (cached) return cached;
   try {
     const res = await fetch(source.path);
     if (res.status === 404) return "none";
     const doc = res.ok ? ((await res.json()) as MachineDoc) : null;
-    if (doc) docs.set(source.key, doc);
+    if (doc) {
+      docs.set(source.key, doc);
+      codeOf.set(doc, source.code);
+    }
     return doc;
   } catch {
     return null;
@@ -890,6 +993,31 @@ async function syncMachine(): Promise<void> {
   // one subgraph per instance.
   view = { doc, placeholder: null, note: note ?? notDrawnNotice(doc) ?? opaqueNotice(doc) };
   rerender();
+  void syncCode();
+}
+
+/** The route of the code of each doc's Scripts and Queries (ADR-0090). */
+const codeOf = new WeakMap<MachineDoc, string>();
+/** The selected state, and the route that the page read for it: a read that failed goes again for the next state. */
+let codeAsked: string | null = null;
+
+/** Read the code of the doc's Scripts and Queries when a state is selected, for a Caller that may read it. */
+async function syncCode(): Promise<void> {
+  const { doc } = view;
+  const path = doc && codeOf.get(doc);
+  if (!path || store.selectedNodeId === null || !may(store, "read", doc.workflow)) {
+    codeAsked = null;
+    return;
+  }
+  const ask = `${store.selectedNodeId} ${path}`;
+  if (ask === codeAsked || codeIdsOf(doc).every((id) => store.code.has(id))) return;
+  codeAsked = ask;
+  try {
+    const res = await gfetch(path);
+    if (res?.ok) dispatch({ kind: "code", ...((await res.json()) as { code: Record<string, FunctionCode> }) });
+  } catch {
+    // transient — the next selected state reads again
+  }
 }
 
 /** Say so when a run's doc could not draw a Chart the run binds (ADR-0070, D-B): its Open body then
@@ -970,8 +1098,8 @@ function connectFeed(name: string): void {
 // ---- Fleet snapshots ----------------------------------------------------------------------------
 // The unselected workflows have no feed — never more than one EventSource. They get REST snapshots
 // (`GET /workflows/:name/runs`) on an interval and on tab focus, folded through the same reducer.
-// Each round reads the inbox once more (it is fleet-wide), the Assembly, the selection's ended
-// runs and conversations, and an ended selected run whose record is not whole yet.
+// Each round reads the inbox once more (it is fleet-wide), the Assembly, how the last run of each
+// unselected workflow ended, the selection's runs and conversations, and an ended selected run whose record is not whole yet.
 
 const SNAPSHOT_MS = 10_000;
 
@@ -1009,7 +1137,8 @@ async function snapshotFleet(): Promise<void> {
   }
   void refreshAssembly();
   refreshInbox();
-  if (store.workflow) void refreshHistory(store.workflow);
+  refreshLasts();
+  refreshRuns();
   if (store.selectedRunId) void refreshTalk(store.selectedRunId);
   rereadEnded();
   for (const name of store.workflows) {
@@ -1029,6 +1158,7 @@ const api: AppApi = {
   deliverGate,
   cancelRun,
   steer,
+  moreRuns: () => readRunsPage(true),
   setToken,
   login: (issuer) => void login(issuer),
   onScale: (pct) => {

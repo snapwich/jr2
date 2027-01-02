@@ -465,6 +465,20 @@ export type LiveSetRequest = { live: LiveConversation[] };
 /** What `PUT /agents` answers (200): how many conversations this statement freed. */
 export type LiveSetResponse = { freed: number };
 
+// ---- The title of a run (`POST /title` — ADR-0031) ---------------------------------------------
+// One question to a model, and its one answer: no conversation, no Agent and no Submission, so
+// nothing is kept. Only the Instance Harness answers it. The Orchestrator asks it after the start of
+// a run that got no title, and the run does not wait for the answer.
+
+/** What `POST /title` accepts. `model` is a `<provider>/<modelId>` specifier, `description` the one of
+ * the Workflow's Machine, and `input` the run's input as JSON text, which the Orchestrator bounds. */
+export type TitleRequest = { model: string; workflow: string; description?: string; input: string };
+
+/** What `POST /title` answers (200): the model's text, as it wrote it. The Orchestrator makes one
+ * line of it. Else `{ error }`: 400 for a question that no retry helps, 502 for a model that gave no
+ * answer, and 503 from a Harness that drains. */
+export type TitleResponse = { title: string };
+
 // ---- The pod's guard kills (`GET /memory-kills` — ADR-0061, ADR-0062) -------------------------
 // Every guard kill, kept pod-scoped. A stream is read only while the Orchestrator waits on a
 // Submission, and that wait stops when the Agent's state exits — so a kill while no Submission

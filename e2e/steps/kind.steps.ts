@@ -60,6 +60,7 @@ import {
   verifyOnPushRemote,
 } from "../lib/seed.ts";
 import { isSettled } from "../lib/run-settled.ts";
+import { SCRIPTED_TITLE, TITLE_MODEL } from "../lib/fake-provider.ts";
 import { requireTierRecord } from "../lib/cluster-record.ts";
 import { targetAnswered } from "../lib/fence-bytes.ts";
 import { E2EWorld } from "./world.ts";
@@ -2149,6 +2150,26 @@ function selects(sel: LabelSelector, labels: Record<string, string>): boolean {
  * the pod is read, and the union of their ingress rules is one rule: the Orchestrator's pods, on the
  * Harness's port and the Effector's port (ADR-0058).
  */
+Then(
+  "the model of `titles` read {string} and wrote the title of the run",
+  async function (this: E2EWorld, text: string): Promise<void> {
+    type Titled = { title?: string; titleGenerated?: true };
+    let status: Titled = {};
+    // The run does not wait for its title, so the title can come after the steps before this one.
+    for (let i = 0; i < 60 && status.title === undefined; i++) {
+      if (i > 0) await sleep(500);
+      await this.runCli(["status", this.runId!]);
+      status = this.resultJson<Titled>();
+    }
+    assert.deepEqual([status.title, status.titleGenerated], [SCRIPTED_TITLE, true]);
+    const asked = this.provider!.calls.filter((c) => c.model === TITLE_MODEL && c.tools.length === 0);
+    assert.ok(
+      asked.some((c) => c.raw.includes(text)),
+      "the title's model read the run's input",
+    );
+  },
+);
+
 Then(
   "the Instance Custodian runs the Instance Harness, its proxy and the Instance Effector, and its policy admits the Orchestrator alone",
   async function (this: E2EWorld): Promise<void> {

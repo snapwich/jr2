@@ -168,6 +168,20 @@ test("every request fixture is what a definition encodes", () => {
         instance: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
       },
     ),
+    // The run's title (ADR-0009), percent-encoded, as its header carries it.
+    "request.dispatch-title.json": dispatchStartOf(
+      dispatchParts("review", { target: { url: "https://ops.example.com/", token: secret("ops-instance") } }),
+      { ticket: "PROJ-7", note: null, labels: ["ci", 1, true] },
+      {
+        run: "0b7e3c1a-5d2f-4e8b-9c6a-1f2e3d4c5b6a",
+        slot: "review",
+        effect: "3f1c7a52-1b2d-4c8e-9a0f-6b5d4e3c2a19",
+        depth: 1,
+        instance: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      },
+      undefined,
+      "Größe 100%",
+    ),
     // A key-only ask (ADR-0071): the slot's schema refused the body, so the start carries none.
     "request.dispatch-key-only.json": dispatchStartOf(
       dispatchParts("review", { target: { url: "https://ops.example.com/", token: secret("ops-instance") } }),

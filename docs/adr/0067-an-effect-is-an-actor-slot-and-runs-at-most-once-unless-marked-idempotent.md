@@ -511,24 +511,27 @@ does: it starts the run through the run host and holds no secret.
   to run again. No row of an Effect of a state is dropped: each settled or aborted row keeps the Effect's id, kind and
   outcome for the run's life, the record of what the run's Effects did. A Gate's look reads for the life of its Gate,
   and no restore reads the row of its read (ADR-0011), so jr2 keeps the rows of the newest 20 ended reads of each look
-  and drops the older ones. A settled row's output tail is dropped once the save that carries its transition is on disk;
-  the full stream went to the feed, but not with `tail: 0`. The row drops its `value` by the same rule: a Script, a
-  Query and an Effect with an `output` schema each give one, of at most 1 MiB. An `http` response's body and headers are
-  its tail: the row keeps the outcome, the status, the content type and the size, and the settled line on the feed
-  carries the whole response, or the `value` in its place for an Effect with an `output` schema. The body that a schema
-  refused is kept nowhere: the `invalid` output has the schema's reason. A `push` row keeps its Repo Slot, its branch,
-  its published commit, its source, its `squashed` and its sync's answer whole — every later push of its Workspace and
-  (slot, branch) sends them as one of its pairs, and the newest push's sync, when it did not finish, runs again — and
-  drops git's words; it drops its bundle once its sync answered `synced`, `already` or `skipped`, and keeps it while the
-  sync is `busy` or `not-synced` only as long as it is the newest push of its (slot, branch) that published, because the
-  sync that runs again moves the branch from it and only the newest push's sync runs again. Once a newer push of that
-  key published, the older row's bundle goes at the next save: one bundle per (slot, branch) at most. A cut's `ready`
-  row keeps its Repo Slot, its path, its branch and its head whole, because a later Effect reads them: a push its
-  branch, and a cut at a Handoff its head ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). So an
-  Effect in a loop grows the ledger by one short row per pass, never by its tails or its values. One exception, bounded
-  by one pick: while a pick is outstanding, its hold keeps the `chain` whole, tails and values included, because an
-  `answer` action may read it after a restore; a loop below the Agent's state then grows the hold by one tail or one
-  value per pass. The hold drops its chain when the pick is answered.
+  and drops the older ones. The status of the run shows, behind `read` (ADR-0014), each Effect that runs and the newest
+  50 that ended, with the Machine that invokes it, its outcome and no output. The reads of a look are not there, and the
+  Scripts and the Queries have a list of their own (ADR-0090). A settled row's output tail is dropped once the save that
+  carries its transition is on disk; the full stream went to the feed, but not with `tail: 0`. The row drops its `value`
+  by the same rule: a Script, a Query and an Effect with an `output` schema each give one, of at most 1 MiB. An `http`
+  response's body and headers are its tail: the row keeps the outcome, the status, the content type and the size, and
+  the settled line on the feed carries the whole response, or the `value` in its place for an Effect with an `output`
+  schema. The body that a schema refused is kept nowhere: the `invalid` output has the schema's reason. A `push` row
+  keeps its Repo Slot, its branch, its published commit, its source, its `squashed` and its sync's answer whole — every
+  later push of its Workspace and (slot, branch) sends them as one of its pairs, and the newest push's sync, when it did
+  not finish, runs again — and drops git's words; it drops its bundle once its sync answered `synced`, `already` or
+  `skipped`, and keeps it while the sync is `busy` or `not-synced` only as long as it is the newest push of its (slot,
+  branch) that published, because the sync that runs again moves the branch from it and only the newest push's sync runs
+  again. Once a newer push of that key published, the older row's bundle goes at the next save: one bundle per (slot,
+  branch) at most. A cut's `ready` row keeps its Repo Slot, its path, its branch and its head whole, because a later
+  Effect reads them: a push its branch, and a cut at a Handoff its head
+  ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). So an Effect in a loop grows the ledger by one
+  short row per pass, never by its tails or its values. One exception, bounded by one pick: while a pick is outstanding,
+  its hold keeps the `chain` whole, tails and values included, because an `answer` action may read it after a restore; a
+  loop below the Agent's state then grows the hold by one tail or one value per pass. The hold drops its chain when the
+  pick is answered.
 - **A start is sent once where it may have arrived.** A Harness runs one id once only within its own process; a
   restarted Harness knows no id. So the Orchestrator sends a start again only when it certainly never left (the
   connection was refused, the name did not resolve). Any other failure — a reset, a 5xx, no answer — may follow a start

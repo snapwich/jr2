@@ -236,6 +236,8 @@ func TestADispatchStartIsValidatedAsTheTSShapeIs(t *testing.T) {
 		"no timeout":          func(r *StartRequest) { r.TimeoutMs = 0 },
 		"a non-ASCII claim":   func(r *StartRequest) { r.OnBehalfOf = "zoë" },
 		"a long claim":        func(r *StartRequest) { r.OnBehalfOf = strings.Repeat("a", 257) },
+		"a title not encoded": func(r *StartRequest) { r.Title = "two words" },
+		"a long title":        func(r *StartRequest) { r.Title = strings.Repeat("a", 1441) },
 	}
 	for why, mutate := range cases {
 		req := dispatchFixture(t)

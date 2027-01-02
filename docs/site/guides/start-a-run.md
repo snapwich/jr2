@@ -67,6 +67,41 @@ jr2 run ping --input '{"message":"hi"}' --detach
 
 Use the run id, or its first 4 characters or more, with `jr2 status`, `jr2 watch`, `jr2 logs` and `jr2 send`.
 
+### Give a run a title
+
+A list of runs shows a run by its [title](../reference/glossary.md#run-title), and by its run id when it has none. Give
+the title in `--title`. It is one line of at most 120 characters, and jr2 cuts a longer one:
+
+```sh
+jr2 run ping --input '{"message":"hi"}' --title "Say hi"
+```
+
+The title shows in the Console, in `jr2 runs` and in `jr2 status`. The Machine does not read it. These starts also give
+a title:
+
+- The form of the Console has a field for it.
+- A call to the HTTP API gives it in the header `jr2-title`, percent-encoded.
+- A `dispatch` slot gives it in [`title`](start-a-run-from-a-run.md#give-the-new-run-a-title), and a Pool of runs in
+  [`itemTitle`](start-a-run-for-each-alert.md#write-the-standing-pool).
+
+### Let a model write the titles
+
+To get a title for each run that gets none at its start, name a model in [`titles`](../reference/config.md#titles):
+
+<<< @/examples/guides/start-a-run/jr2.config.ts
+
+Then run `jr2 up`. A small and fast model is sufficient. The run does not wait for its title, which comes some seconds
+after the start.
+
+- The model reads the name of the Workflow, the `description` of its Machine, and the run input. Thus the run input of
+  each Workflow goes to the provider of this model.
+- A title that the start gives is the only title. jr2 then does not ask the model.
+- A run with no input gets no title, and the run of a standing Workflow gets none.
+- When the model gives no title, the run shows its run id. The log of the Orchestrator tells why, with
+  `action=title-failed`.
+- The cost of the titles is not in the Usage of the run. The log of the Instance Harness has a line `action=title` with
+  the tokens and the cost of each title.
+
 ## Start a run from the Console
 
 You need a credential with the `start` scope for the Workflow, such as the Instance token, to start a run from the
@@ -78,12 +113,12 @@ Console. [Open the Console](open-the-console.md) tells how to open it, how to ge
 4. In the Fleet rail on the left, find the Workflow. Click `start` beside its name.
 5. Fill in the form. When the Machine declares its input, the form has one field for each property of the input. A field
    that has `*` after its name is necessary. When the Machine declares no input, the form has a box for the run input as
-   JSON. An empty box starts the run with `{}`.
+   JSON. An empty box starts the run with `{}`. The first field is the title of the run, which is not necessary.
 6. Click `start run`.
 
 While the run continues, the number beside the name of the Workflow counts it. To see the run, click the name of the
-Workflow, or click `▸` beside it. When the Orchestrator refuses the input, the form shows the refusal text below the
-`start run` button, and no run starts.
+Workflow. When the Orchestrator refuses the input, the form shows the refusal text below the `start run` button, and no
+run starts.
 
 For a property that is an object or an array, the form has a box for JSON of that type. For a
 [`chartSchema`](../reference/authoring-surface/chartschema.md) field, the form has a box for the TOML text of a Chart,
@@ -169,7 +204,7 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
 ## Rules
 
 - `jr2 run` with no Workflow name starts no run. It prints its usage and exits with `2`:
-  `usage: jr2 run <workflow> [--input <json>] [--detach] [--output] [--drop-held] [--url <u>] [-n <ns>] [--context <ctx>]`
+  `usage: jr2 run <workflow> [--input <json>] [--title <text>] [--detach] [--output] [--drop-held] [--url <u>] [-n <ns>] [--context <ctx>]`
 - The Orchestrator refuses a name that no file in `workflows/` registers, with the status code `404`:
   `no workflow registered as "<workflow>"`. `jr2 run` prints `error: no workflow registered as "<workflow>"` and exits
   with `1`. It also prints the version of the Instance in one more line:
@@ -183,6 +218,9 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
   or `<property>: must be a JSON <type>`.
 - `jr2 run` starts no run when `--input` is not valid JSON. It prints `error: <message>`, where `<message>` is the
   message of the JSON parser, and exits with `1`.
+- The Orchestrator refuses a `jr2-title` header that is not percent-encoded, with the status code `400`:
+  `the jr2-title header is percent-encoded UTF-8, with "%25" for a percent sign (ADR-0009)`. It refuses a title for a
+  standing Workflow too: `"<workflow>" is a standing Workflow: its run takes no title (ADR-0009)`.
 - The Orchestrator refuses a start with no valid credential, with the status code `401`: `unauthorized`.
 - The Orchestrator refuses a start with the control credential of a [Harness](../reference/glossary.md#harness), with
   the status code `403`:

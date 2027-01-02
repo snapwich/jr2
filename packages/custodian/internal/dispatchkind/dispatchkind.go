@@ -55,6 +55,9 @@ const KeyOnlyHeader = "jr2-key-only"
 // tokens.ts's ON_BEHALF_OF_HEADER.
 const OnBehalfOfHeader = "jr2-on-behalf-of"
 
+// TitleHeader carries the run's title (ADR-0009), percent-encoded.
+const TitleHeader = "jr2-title"
+
 // DefaultPoll is how often a wait reads the run (ADR-0071, the brief's D-G).
 const DefaultPoll = 5 * time.Second
 
@@ -263,6 +266,9 @@ func (r *Runner) send(ctx context.Context, base string, req *wire.StartRequest, 
 	hreq.Header.Set(Header, by)
 	if req.OnBehalfOf != "" {
 		hreq.Header.Set(OnBehalfOfHeader, req.OnBehalfOf)
+	}
+	if req.Title != "" {
+		hreq.Header.Set(TitleHeader, req.Title)
 	}
 	resp, err := r.client().Do(hreq)
 	if err != nil {

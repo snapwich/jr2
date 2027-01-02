@@ -42,7 +42,8 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
     - **jr2-instance Secret**: holds the Instance token
     - **NetworkPolicies**: the Fence, and the policy that closes each pod of a function
     - **ServiceMonitor**: when the config sets `metrics.serviceMonitor`
-    - **Instance Custodian**: when an Agent is Menu-only, an Effect runs there, or a Hook needs it
+    - **Instance Custodian**: when an Agent is Menu-only, an Effect runs there, a Hook needs it, or the config has
+      `titles`
     - **Repo cache**: when a Machine has a Sandbox
   - ↓ the Orchestrator asks for each Workspace · ↑ the operator composes its pods
   - **jr2-system**: one for each cluster

@@ -18,13 +18,13 @@ your Instance first. `jr2 up` refuses a `{ workflow, gates }` item for a Workflo
 
 Each scope is `"all"`, or a list of the names of the Workflows that it opens:
 
-| Scope    | What the Caller can do                                                              |
-| -------- | ----------------------------------------------------------------------------------- |
-| `start`  | Start a run.                                                                        |
-| `read`   | Read the full state of a run, follow it, list the runs, and read its conversations. |
-| `answer` | Answer a Gate, and read the open Gates.                                             |
-| `cancel` | Cancel a run.                                                                       |
-| `steer`  | Send a [Steering message](../reference/glossary.md#steering-message) to an Agent.   |
+| Scope    | What the Caller can do                                                                                                                            |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start`  | Start a run.                                                                                                                                      |
+| `read`   | Read the full state of a run, follow it, list the runs, read its conversations, and read the code of the Scripts and the Queries of the Workflow. |
+| `answer` | Answer a Gate, and read the open Gates.                                                                                                           |
+| `cancel` | Cancel a run.                                                                                                                                     |
+| `steer`  | Send a [Steering message](../reference/glossary.md#steering-message) to an Agent.                                                                 |
 
 The list of `answer` can also hold an item that names single Gates of a Workflow: `{ workflow, gates }`. A Caller with
 `answer: ["triage", { workflow: "release", gates: ["review"] }]` answers each Gate of `triage`, and only the Gate

@@ -380,7 +380,7 @@ export const DispatchedByShape = z.strictObject({
  * A `dispatch` start (ADR-0071), which only the Instance Effector serves: a run of `workflow` on the
  * Orchestrator at `url` (its origin, one text part), the body `input` whole, the Instance token as a
  * bearer by name, `dispatchedBy` as the `jr2-dispatched-by` header — `instance` set, since the
- * caller is foreign by construction — `onBehalfOf` as the `jr2-on-behalf-of` header, and, with
+ * caller is foreign by construction — `onBehalfOf` as the `jr2-on-behalf-of` header, `title` as the `jr2-title` header, and, with
  * `wait`, a poll of `GET /runs/<id>` until the run
  * ends or `timeoutMs` passes.
  *
@@ -419,6 +419,12 @@ export const DispatchStartShape = z
     onBehalfOf: z
       .string()
       .regex(/^[\x20-\x7e]{1,256}$/)
+      .optional(),
+    // The run's title (ADR-0009), as the value of the `jr2-title` header: percent-encoded here, and
+    // sent as it is. 120 characters of at most 4 bytes, each byte 3 characters.
+    title: z
+      .string()
+      .regex(/^[\x21-\x7e]{1,1440}$/)
       .optional(),
   })
   .refine(

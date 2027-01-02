@@ -55,10 +55,12 @@ import { accepts } from "hono/accepts";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { decodeTitle } from "../lib/run-title.ts";
 import {
   DISPATCHED_BY_HEADER,
   dispatchKeyOf,
   KEY_ONLY_HEADER,
+  TITLE_HEADER,
   EventValidationError,
   NotTakenError,
   OutstandingError,
@@ -285,6 +287,17 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
   },
   {
     method: "GET",
+    path: "/workflows/:name/code",
+    band: "guarded",
+    scope: "read",
+    summary:
+      "The code of each Script and of each Query of the workflow's Machine, by the id that `code` of its Effect has in the Machine. `text` is the function as its author wrote it, at most 100,000 characters, and `file` and `line` are its place in the Assembly; a function of a package has no place, and no types.",
+    response: "{ code: Record<id, { text, file?, line? }> }",
+    stream: false,
+    adrs: ["0014", "0032", "0090"],
+  },
+  {
+    method: "GET",
     path: "/",
     band: "open",
     summary: "The Console page to a browser; a 404 to a JSON caller.",
@@ -317,7 +330,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "start",
     summary:
-      "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item.",
+      "Start a run of a registered workflow. A `dispatch` from another Orchestrator sends the header `jr2-dispatched-by`, and a repeated start with its key answers the run that it started. With the header `jr2-key-only: true` too, the start is a key-only ask: it answers the run under the key, and starts nothing. For a standing Workflow, jr2 starts the run: the start only resumes a paused one, and `?drop-held=true` resumes it with no held item. The header `jr2-title` gives the run its title, percent-encoded: one line of at most 120 characters, and a longer one is cut.",
     body: "the workflow's input, checked against its declared input schema, at most 16 MiB; a Chart in it is its TOML text, a string",
     response:
       "201 { runId, instanceId }; 201 { runId, instanceId, resumed: true } for a resumed standing Workflow; 200 { runId, instanceId, existing: true } for a repeated dispatch; 200 { existing: false } for a key-only ask with no run under the key; 409 for a standing Workflow that is not paused, or a dispatch to one; 422 { error, report } when the door refuses a Chart in the input",
@@ -337,10 +350,11 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     method: "GET",
     path: "/workflows/:name/runs",
     band: "open",
-    summary: "The live runs of one workflow, as observations: identity and state value, no context.",
-    response: "RunObservation[]",
+    summary:
+      "The live runs of one workflow, as observations: identity and state value, no context. To a browser, the Console's Runs page of that workflow; `?show`, `?since` and `?find` are its filters.",
+    response: "RunObservation[], or text/html",
     stream: false,
-    adrs: ["0014"],
+    adrs: ["0014", "0032"],
   },
   {
     method: "GET",
@@ -412,10 +426,11 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     scope: "read",
     summary:
       "A page of the runs of the Workflows that the Caller may read, newest first: live runs by default; " +
-      "?status=live|ended|all|<list> ?workflow ?since ?cursor ?limit.",
-    response: "{ runs: RunSummary[], next? }",
+      "?status=live|ended|all|<list> ?workflow ?since ?has=gates,incidents ?find=<the start of a run id> ?cursor ?limit. " +
+      "To a browser, with no scope, the Console's Runs page of all the Workflows; `?show`, `?since` and `?find` are its filters.",
+    response: "{ runs: RunSummary[], next? }, or text/html",
     stream: false,
-    adrs: ["0009", "0014", "0078"],
+    adrs: ["0009", "0014", "0032", "0078"],
   },
   {
     method: "GET",
@@ -473,6 +488,17 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
       "SSE: status, emit, retry, admission, pick, placing, placed, replacing, child-error, looked, hook-refused, pool, effect, gone",
     stream: true,
     adrs: ["0011", "0022", "0023", "0064", "0067", "0078"],
+  },
+  {
+    method: "GET",
+    path: "/runs/:runId/code",
+    band: "guarded",
+    scope: "read",
+    summary:
+      "The code of each Script and of each Query of the Machine that the run has, as `GET /workflows/:name/code` gives it, also for an ended run whose Assembly is gone. Empty for a run that ended on a jr2 that did not keep the code.",
+    response: "{ code: Record<id, { text, file?, line? }> }",
+    stream: false,
+    adrs: ["0014", "0032", "0069", "0090"],
   },
   {
     method: "GET",
@@ -1287,7 +1313,14 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     cors({
       origin: (origin) => (origin !== "" && allowedOrigins().includes(origin) ? origin : null),
       allowMethods: ["GET", "POST", "PUT", "DELETE"],
-      allowHeaders: ["authorization", "content-type", ON_BEHALF_OF_HEADER, DISPATCHED_BY_HEADER, KEY_ONLY_HEADER],
+      allowHeaders: [
+        "authorization",
+        "content-type",
+        ON_BEHALF_OF_HEADER,
+        DISPATCHED_BY_HEADER,
+        KEY_ONLY_HEADER,
+        TITLE_HEADER,
+      ],
       maxAge: 600,
     }),
   );
@@ -1467,6 +1500,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
    * asks the key as above, and with no run under it answers `200 { existing: false }` and starts
    * nothing: not a 404, which reads as a refused name, and not a 5xx, which reads as a defect.
    * The header without `jr2-dispatched-by`, or with another value, is 400.
+   *
+   * `jr2-title` is the run's title (ADR-0009), percent-encoded. A value that does not decode is 400,
+   * and so is a title for a standing Workflow.
    */
   const startRun = async (c: Context<JR2Env>, name: string): Promise<Response> => {
     // The scope first (ADR-0078): a Caller without `start` on this Workflow learns no key's run.
@@ -1481,6 +1517,15 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
         {
           error: `the ${KEY_ONLY_HEADER} header is "true", with a ${DISPATCHED_BY_HEADER} header that carries the key (ADR-0071)`,
         },
+        400,
+      );
+    }
+    let title: string | undefined;
+    try {
+      title = decodeTitle(c.req.header(TITLE_HEADER) ?? "");
+    } catch {
+      return c.json(
+        { error: `the ${TITLE_HEADER} header is percent-encoded UTF-8, with "%25" for a percent sign (ADR-0009)` },
         400,
       );
     }
@@ -1501,6 +1546,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
           409,
         );
       }
+      if (title !== undefined) {
+        return c.json({ error: `"${name}" is a standing Workflow: its run takes no title (ADR-0009)` }, 400);
+      }
       try {
         const resumed = await host.resumeStanding(name, callerRecord(callerOf(c)), {
           dropHeld: c.req.query("drop-held") === "true",
@@ -1520,6 +1568,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       const startedBy = { kind: "caller" as const, ...callerRecord(callerOf(c)) };
       const { runId, instanceId, existing } = await host.start(name, input, {
         ...(by ? { dispatchedBy: by } : {}),
+        ...(title !== undefined ? { title } : {}),
         startedBy,
       });
       return existing ? c.json({ runId, instanceId, existing }, 200) : c.json({ runId, instanceId }, 201);
@@ -1624,6 +1673,22 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return doc ? c.json(doc) : (unrunnableChart(c, name) ?? c.json({ error: `no workflow "${name}"` }, 404));
   });
 
+  // The code of the Scripts and the Queries (ADR-0090): what the author wrote, so it needs `read`, and the structure above has
+  // only its ids (ADR-0014).
+  app.get("/workflows/:name/code", guarded("read"), (c) => {
+    const name = c.req.param("name");
+    const refused = mayFor(c, "read", name);
+    if (refused) return refused;
+    const code = host.machineCode(name);
+    return code ? c.json({ code }) : (unrunnableChart(c, name) ?? c.json({ error: `no workflow "${name}"` }, 404));
+  });
+  app.get("/runs/:runId/code", guarded("read"), async (c) => {
+    const runId = c.req.param("runId");
+    const found = await host.runCode(runId);
+    if (!found) return c.json({ error: `no run "${runId}"` }, 404);
+    return mayFor(c, "read", found.workflow) ?? c.json({ code: found.code });
+  });
+
   // ---- Observation (`GET /workflows/:name/runs*`) ---------------------------------------------
   // What the tokenless Console needs, and the most it may have. The page is a BROWSER: it holds no
   // token until one is ENTERED (ADR-0032), and baking one in would mean giving the INSTANCE token
@@ -1636,7 +1701,12 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // Scoped to one workflow because that is what an observer already knows (it is in the page's
   // path): no listing of everything this orchestrator is running.
 
-  app.get("/workflows/:name/runs", (c) => c.json(host.observations(c.req.param("name"))));
+  // To a browser it is the Console's Runs page (ADR-0032), as the other page addresses are.
+  app.get("/workflows/:name/runs", (c) =>
+    prefersHtml(c)
+      ? consoleAsset("page.html", "text/html; charset=utf-8")
+      : c.json(host.observations(c.req.param("name"))),
+  );
 
   // The workflow feed, rendered once per event for every page attached to it (ADR-0022): the
   // `observe()` projection and its JSON happen once, not once per open page.
@@ -1783,12 +1853,18 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // The run listing (ADR-0009): live runs by default, the history with `status`, newest start
   // first, a page at a time. Of the Workflows that the Caller may read (ADR-0078): a run of another
   // Workflow is left out, not refused, so one Caller's list says nothing of another's runs.
+  // To a browser it is the Console's Runs page of all the Workflows (ADR-0032): the shell, with no run.
+  app.get("/runs", (c, next) =>
+    prefersHtml(c) ? Promise.resolve(consoleAsset("page.html", "text/html; charset=utf-8")) : next(),
+  );
   app.get("/runs", guarded("read"), async (c) => {
     const query = parseRunListQuery(
       {
         status: c.req.query("status"),
         workflow: c.req.query("workflow"),
         since: c.req.query("since"),
+        has: c.req.query("has"),
+        find: c.req.query("find"),
         cursor: c.req.query("cursor"),
         limit: c.req.query("limit"),
       },

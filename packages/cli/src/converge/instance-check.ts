@@ -38,6 +38,7 @@ import {
   openPartRefusals,
   partsOf,
   placementWalkOf,
+  withTitles,
   refuseEffectSecrets,
   resolveSize,
   seatLine,
@@ -125,7 +126,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // same discovery and module contract the Orchestrator boots with — and walks them. The walk
   // returns what `jr2 up` uses after the check: the Agent definitions whose models are preflighted
   // (ADR-0018), any `workspace: "none"`, for which `jr2 up` converges the Instance Harness
-  // (ADR-0031), every `file:` docker context a `workspace()` names, which `jr2 up` builds
+  // (ADR-0031), as it does for the model of `titles`, every `file:` docker context a `workspace()` names, which `jr2 up` builds
   // (ADR-0037), every bound Repo, whose ssh key `jr2 up` asks for and whose resource the
   // Orchestrator creates at boot (ADR-0051), and whether any Machine composes a Sandbox at all —
   // the data-plane switch. The walk comes right after the gate, and `jr2 up` runs the check before
@@ -134,7 +135,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // `input` on a Machine that `jr2Setup` did not make, which no door reads (ADR-0033). Nothing
   // about Agents is published, because the definition rides each Turn.
   const workflows = await loadWorkflows(root);
-  const carried = partsOf(workflows.map((w) => w.machine));
+  const carried = withTitles(partsOf(workflows.map((w) => w.machine)), config);
   const { agents } = carried;
   // The Machine is named by where it sits under the registered root — the slot chain a
   // `customize()` walks — and the fix line nests the same way, so it pastes into
@@ -307,11 +308,11 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // after the check, once it reaches the cluster.
   // What names each secret, read off the walk (ADR-0059, ADR-0068): every Effect, every Workspace's
   // pod — its `workspace()`'s `secrets` and the models of the Agents whose Turns run there — and the
-  // models of the `"none"` Agents the Instance Harness hosts.
+  // models of the `"none"` Agents the Instance Harness hosts, and the model of `titles` (ADR-0031).
   // An Open body that allows "none" needs the Instance Harness, holding a key for each model it
   // allows (ADR-0070), as a "none" Agent does. The door's walk says both, so `jr2 up` and the
   // publish door place the same set.
-  const placementWalk = placementWalkOf(workflows);
+  const placementWalk = placementWalkOf(workflows, config);
   refuseEffectSecrets(config, placementWalk);
   // The refusals of the converged facts that read no cluster (an Egress entry, the host of a Held secret or of a bound
   // Repo, a Workspace's id, a command's secret, ADR-0053, ADR-0068, ADR-0084): here, so that a refused converge builds

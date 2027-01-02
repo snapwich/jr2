@@ -59,7 +59,8 @@ import type { z } from "zod";
 import type { EventDef } from "../turns/define-event.ts";
 import type { KindHooks } from "../hook-kinds/index.ts";
 import type { CallerRecord } from "../config/callers.ts";
-import { poolWorker } from "../effects/dispatch-effect.ts";
+import { poolWorker, titleThrew } from "../effects/dispatch-effect.ts";
+import { titleFrom } from "../lib/run-title.ts";
 import { faultOf, returnedOf } from "../effects/outcome.ts";
 import { isEffect, type DispatchOutput, type EffectLogic } from "../effects/effect.ts";
 import { fail, failurePayload, isFailure, type FailureInput } from "../turns/fail.ts";
@@ -419,6 +420,11 @@ export type StandingPoolSpec<T, I> = {
   cap: number;
   /** Make a run's body from its item. Default: the item itself. */
   itemInput?: (item: T) => I;
+  /** Make the title of a run from its item, such as the title of an issue, which the Console and
+   * `jr2 runs` show. One line of at most 120 characters; a longer one is cut. It wins over the
+   * `title` of the slot. Default: the `title` of the slot; else the model of `titles` in the config
+   * writes one, when the config has it. */
+  itemTitle?: (item: T) => string | undefined;
   input?: never;
   onDrained?: never;
   failures?: never;
@@ -670,6 +676,9 @@ function refusal(worker: unknown, spec: Record<string, unknown>): string | undef
     }
     return undefined;
   }
+  if (spec.itemTitle !== undefined) {
+    return "`itemTitle` needs a Pool of runs: an item of a Pool of child Machines is no run, so it has no title";
+  }
   if (spec.standing === true) {
     return "`standing: true` needs a Pool of runs (a dispatch(...) slot as its worker): a child Machine cannot be handed over";
   }
@@ -891,7 +900,10 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
    * body and the Hook delivery that carried the item. */
   const inputFor = (h: Held, runInput: Record<string, unknown>): unknown => {
     const body = spec.itemInput ? spec.itemInput(h.item as never, { input: runInput }) : h.item;
-    return runs ? { body, ...(h.hook !== undefined ? { hook: h.hook } : {}) } : body;
+    if (!runs) return body;
+    const { itemTitle } = spec as { itemTitle?: (item: unknown) => string | undefined };
+    const title = titleFrom(itemTitle, h.item, (err) => titleThrew(`pool "${id}"`, undefined, err));
+    return { body, ...(h.hook !== undefined ? { hook: h.hook } : {}), ...(title !== undefined ? { title } : {}) };
   };
   const mark = (system: unknown, m: Omit<PoolMarker, "kind" | "pool">): void =>
     boundRun(system as AnyActorSystem)?.marker?.({ kind: "pool", pool: id, ...m });
@@ -1366,6 +1378,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       ...(form === "pull"
         ? {
             discovering: {
+              description: "Asks the Source for the next item, and starts a worker for it.",
               entry: assign({ latch: false }),
               // Saturated: don't even query — park until a worker settles (which re-enters here).
               always: [
@@ -1447,6 +1460,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
               },
             },
             saturated: {
+              description: "Each slot has a worker. Waits until one ends.",
               // Every slot full: only a settling worker (the root `xstate.done.actor.*` or a caught
               // Failure) moves us.
             },
@@ -1455,6 +1469,8 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       ...(form === "read"
         ? {
             reading: {
+              description:
+                "Reads the set of items from the Source, and starts a worker for each new one while a slot is free.",
               entry: assign((at) => ({ latch: false, ready: [], readFault: undefined, readCause: readCauseOf(at) })),
               // During a read, a `reread`, a `wake` and a settled worker set the latch: the loop
               // reads once more after this read, so no change is lost.
@@ -1539,6 +1555,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
           }
         : {}),
       parked: {
+        description: "Starts no worker now. Waits for a worker to end, or for the Source to have more.",
         // Waiting on the world: a `wake`, a Hook's `reread()`, or the poll's cadence reads again. A
         // push Source's held items are claimed by the root's `always` as slots free.
         on: hearAgain ? Object.fromEntries(wakeNames.map((n) => [n, { target: hearAgain }])) : {},
@@ -1559,6 +1576,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       ...(form === "read" && !runs
         ? {
             unread: {
+              description: "The last read of the Source failed, and no worker is live. The run fails with the reason.",
               entry: ended,
               invoke: {
                 src: "fail" as const,
@@ -1578,6 +1596,7 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
         ? {}
         : {
             failing: {
+              description: "No item is left, and at least one failed. The run fails, and says which.",
               entry: ended,
               invoke: {
                 src: "fail" as const,
@@ -1593,7 +1612,14 @@ function poolMachine(workerIn: unknown, spec: PoolSpec<any, any> & { standing?: 
       // A standing Pool never ends by itself (ADR-0017): it has no final state.
       ...(runs
         ? {}
-        : { drained: { type: "final" as const, entry: ended }, deadlocked: { type: "final" as const, entry: ended } }),
+        : {
+            drained: { type: "final" as const, entry: ended },
+            deadlocked: {
+              description: "Items are left, but each of them waits for another one.",
+              type: "final" as const,
+              entry: ended,
+            },
+          }),
     },
     // Outcome-in-context (the documented cast-free idiom): the two finals stamped `status`.
     output: ({ context }: { context: unknown }): PoolOutput => ({

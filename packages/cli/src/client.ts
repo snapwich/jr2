@@ -23,6 +23,7 @@ import {
   type ModelUsage,
   type PlacingMarker,
   type RunChild,
+  type RunEffect,
   type RunFunction,
   type RunPage,
   type RunSummary,
@@ -58,6 +59,9 @@ export type RunStatus = {
   runId: string;
   workflow: string;
   instanceId: string;
+  /** The run's title (ADR-0009), and whether the model of `titles` wrote it. Absent when it has none. */
+  title?: string;
+  titleGenerated?: true;
   /** `active` while the run is live, else how it ended (ADR-0025): never xstate's `stopped`. */
   status: ShownStatus;
   value: unknown;
@@ -99,6 +103,10 @@ export type RunStatus = {
   functions?: RunFunction[];
   /** How many older ones that ended `functions` leaves out. */
   functionsDropped?: number;
+  /** The other Effects of the run, oldest first: how each one ended (ADR-0067). Absent when the run started none. */
+  effects?: RunEffect[];
+  /** How many older ones that ended `effects` leaves out. */
+  effectsDropped?: number;
   /** Who started the run (ADR-0078): a Caller, a run through a local `dispatch`, or jr2. Behind the
    * token; absent for a run that a host started with no starter. */
   startedBy?: RunStarter;
@@ -311,13 +319,17 @@ export class JR2Client {
   async start(
     workflow: string,
     input: Record<string, unknown> = {},
-    opts: { dropHeld?: boolean } = {},
+    opts: { dropHeld?: boolean; title?: string } = {},
   ): Promise<{ runId: string; instanceId: string; resumed?: true }> {
     // `drop-held` resumes a paused standing Workflow with no held item (ADR-0017).
     const query = opts.dropHeld ? "?drop-held=true" : "";
     const res = await this.fetchImpl(`${this.baseUrl}${workflowPath(workflow)}/runs${query}`, {
       method: "POST",
-      headers: this.headers(JSON_HEADERS),
+      headers: this.headers({
+        ...JSON_HEADERS,
+        // The body is the input, whole, so the title rides beside it (ADR-0009).
+        ...(opts.title !== undefined ? { "jr2-title": encodeURIComponent(opts.title) } : {}),
+      }),
       body: JSON.stringify(input),
     });
     return (await this.json(res, "/workflows/:name/runs")) as { runId: string; instanceId: string; resumed?: true };

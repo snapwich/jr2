@@ -148,10 +148,7 @@ When(
 );
 
 Then("the rail lists a run of {string}", async function (this: E2EWorld, wf: string): Promise<void> {
-  await railItem(thePage(this), wf)
-    .locator(".wf-runs li:not(.empty) .run-id")
-    .first()
-    .waitFor({ state: "attached", timeout: APPEAR });
+  await railItem(thePage(this), wf).locator(".wf-runs .run-id").first().waitFor({ state: "attached", timeout: APPEAR });
 });
 
 // --- the gate inbox (ADR-0032) -------------------------------------------------------------------
@@ -222,7 +219,7 @@ Then("the child-machine subgraph is folded shut", async function (this: E2EWorld
 
 // --- the seats (ADR-0015) --------------------------------------------------------------------------
 
-When(/^I open the (Run|Machine) tab$/, async function (this: E2EWorld, tab: string): Promise<void> {
+When(/^I open the (Run|Activity|Machine) tab$/, async function (this: E2EWorld, tab: string): Promise<void> {
   await thePage(this).locator(`#tab-${tab.toLowerCase()}`).click({ timeout: APPEAR });
 });
 
@@ -257,16 +254,11 @@ Then("the Attention drawer shows no gate card for {string}", async function (thi
   assert.equal(await page.locator("#gate-inbox .gate-card", { hasText: gate }).count(), 0);
 });
 
-Then(
-  "the rail lists the ended runs of {string} under their heading",
-  async function (this: E2EWorld, wf: string): Promise<void> {
-    const item = railItem(thePage(this), wf);
-    await item.locator(".wf-runs li.runs-head", { hasText: "ended" }).waitFor({ state: "attached", timeout: APPEAR });
-    await item
-      .locator(".wf-runs li.settled .run-id", { hasText: this.runId!.slice(0, 8) })
-      .waitFor({ state: "attached", timeout: APPEAR });
-  },
-);
+Then("the rail lists that ended run of {string}", async function (this: E2EWorld, wf: string): Promise<void> {
+  await railItem(thePage(this), wf)
+    .locator(".wf-runs li.settled .run-id", { hasText: this.runId!.slice(0, 8) })
+    .waitFor({ state: "attached", timeout: APPEAR });
+});
 
 When("I select that run in the rail", async function (this: E2EWorld): Promise<void> {
   assert.ok(this.runId, "a run was started");
@@ -358,6 +350,162 @@ When(
       .click({ timeout: APPEAR });
   },
 );
+
+When("I click the state {string}", async function (this: E2EWorld, state: string): Promise<void> {
+  // The title of the box: never over the badge, and a box that is an Agent's has both.
+  await thePage(this)
+    .locator("#machine-svg .state-title", { hasText: new RegExp(`^${state}$`) })
+    .click({ timeout: APPEAR });
+});
+
+// --- the Machine tab: all the states, and one of them (ADR-0032) -----------------------------------
+
+Then(
+  "the Machine tab says of the state {string} {string}",
+  async function (this: E2EWorld, state: string, says: string): Promise<void> {
+    await thePage(this)
+      .locator("#state-list .state-row")
+      .filter({ has: thePage(this).locator(".state-name", { hasText: new RegExp(`^${state}$`) }) })
+      .locator(".state-says", { hasText: says })
+      .waitFor({ state: "visible", timeout: APPEAR });
+  },
+);
+
+Then("the Machine tab shows the state {string}", async function (this: E2EWorld, state: string): Promise<void> {
+  await thePage(this)
+    .locator("#state-view h2", { hasText: new RegExp(`^${state}$`) })
+    .waitFor({ state: "visible", timeout: APPEAR });
+});
+
+Then("the Machine tab shows {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#state-view", { hasText: text }).waitFor({ state: "visible", timeout: APPEAR });
+});
+
+When("I go to the state {string} from the list of the states", async function (this: E2EWorld, state: string) {
+  await thePage(this)
+    .locator("#state-list .state-row")
+    .filter({ has: thePage(this).locator(".state-name", { hasText: new RegExp(`^${state}$`) }) })
+    .click({ timeout: APPEAR });
+});
+
+Then(
+  /^the (Activity|Machine) tab has the step "([^"]+)" that ended "([^"]+)"$/,
+  async function (this: E2EWorld, tab: string, name: string, end: string): Promise<void> {
+    await thePage(this)
+      .locator(`${tab === "Activity" ? "#run-steps" : "#state-steps"} .step--effect`)
+      .filter({ hasText: name })
+      .filter({ hasText: end })
+      .waitFor({ state: "visible", timeout: APPEAR });
+  },
+);
+
+Then("the Machine tab shows no code", async function (this: E2EWorld): Promise<void> {
+  assert.equal(await thePage(this).locator("#state-view .code").count(), 0, "the code needs the scope `read`");
+});
+
+Then(
+  "the Machine tab has the code of {string}, with the line {string}",
+  async function (this: E2EWorld, file: string, line: string): Promise<void> {
+    const code = thePage(this).locator("#state-view .code");
+    await code.locator("summary", { hasText: file }).click({ timeout: APPEAR });
+    await code.locator("pre", { hasText: line }).waitFor({ state: "visible", timeout: APPEAR });
+  },
+);
+
+When("I go to the state {string} from the Machine tab", async function (this: E2EWorld, state: string): Promise<void> {
+  await thePage(this).locator("#state-view .exit-target", { hasText: state }).first().click({ timeout: APPEAR });
+});
+
+// --- the Runs page (ADR-0032) ----------------------------------------------------------------------
+
+When("I click {string} in the rail", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#fleet").getByRole("button", { name: text }).click({ timeout: APPEAR });
+});
+
+When("I click {string} above the graph", async function (this: E2EWorld, label: string): Promise<void> {
+  await thePage(this).locator("#center-pages").getByRole("button", { name: label }).click({ timeout: APPEAR });
+});
+
+Then("the rail has no selected Workflow", async function (this: E2EWorld): Promise<void> {
+  assert.equal(await thePage(this).locator("#fleet .wf--selected").count(), 0);
+});
+
+Then("the rail has the link {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#fleet").getByRole("button", { name: text }).waitFor({ timeout: APPEAR });
+});
+
+Then("the rail has no link {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  assert.equal(await thePage(this).locator("#fleet").getByRole("button", { name: text }).count(), 0);
+});
+
+Then("the rail marks {string} as the page that shows", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#fleet button[aria-current=page]", { hasText: text }).waitFor({ timeout: APPEAR });
+});
+
+When("I filter the runs by {string}", async function (this: E2EWorld, label: string): Promise<void> {
+  await thePage(this).locator("#runs-filters").getByRole("button", { name: label, exact: true }).click();
+});
+
+When("I select the runs of {string}", async function (this: E2EWorld, label: string): Promise<void> {
+  await thePage(this).locator("#runs-workflow").selectOption({ label });
+});
+
+When("I find the runs with {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#runs-find").fill(text);
+});
+
+When("I give the run the title {string}", async function (this: E2EWorld, title: string): Promise<void> {
+  await thePage(this).locator(".run-title-field").fill(title, { timeout: APPEAR });
+});
+
+Then("the rail shows the title {string}", async function (this: E2EWorld, title: string): Promise<void> {
+  await thePage(this).locator(".rail-run .run-title", { hasText: title }).waitFor({ timeout: APPEAR });
+});
+
+Then("the title {string} shows above the graph", async function (this: E2EWorld, title: string): Promise<void> {
+  await thePage(this).locator("#run-bar .run-title", { hasText: title }).waitFor({ timeout: APPEAR });
+});
+
+Then("no title shows", async function (this: E2EWorld): Promise<void> {
+  await thePage(this).locator("#runs-live-only").waitFor({ timeout: APPEAR });
+  assert.equal(await thePage(this).locator(".run-title").count(), 0);
+});
+
+When("I find the runs that start with that run's ID", async function (this: E2EWorld): Promise<void> {
+  assert.ok(this.runId, "a run was started");
+  await thePage(this).locator("#runs-find").fill(this.runId.slice(0, 8));
+});
+
+Then(
+  "the Runs page lists that run under {string} as {string}",
+  async function (this: E2EWorld, head: string, status: string): Promise<void> {
+    assert.ok(this.runId, "a run was started");
+    const page = thePage(this);
+    await page
+      .locator("#runs-rows .run-line", { hasText: this.runId.slice(0, 8) })
+      .filter({ hasText: status })
+      .waitFor({ state: "visible", timeout: APPEAR });
+    await page.locator("#runs-rows h3", { hasText: head }).waitFor({ state: "visible", timeout: APPEAR });
+  },
+);
+
+Then("the Runs page has {int} run(s)", async function (this: E2EWorld, count: number): Promise<void> {
+  const rows = thePage(this).locator("#runs-rows .run-line");
+  // The list can still be of the filter before: wait for the count, then assert it.
+  for (let i = 0; i < 100 && (await rows.count()) !== count; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await rows.count(), count);
+});
+
+When("I open that run from the Runs page", async function (this: E2EWorld): Promise<void> {
+  assert.ok(this.runId, "a run was started");
+  await thePage(this)
+    .locator("#runs-rows .run-line", { hasText: this.runId.slice(0, 8) })
+    .click({ timeout: APPEAR });
+});
+
+Then("the address of the page is {string}", async function (this: E2EWorld, address: string): Promise<void> {
+  await waitForAddress(this, address);
+});
 
 Then("the bottom drawer is closed", async function (this: E2EWorld): Promise<void> {
   await thePage(this).locator("#conversation").waitFor({ state: "detached", timeout: APPEAR });

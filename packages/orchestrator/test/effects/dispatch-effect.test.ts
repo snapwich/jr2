@@ -724,6 +724,32 @@ test("the first Caller of a chain: a callee walks to the Caller that started its
   assert.equal((fake.starts[0]!.req as { onBehalfOf?: string }).onBehalfOf, "alice");
 });
 
+test("`title` gives the new run its title, as a text or from the input; one that throws gives none, and the run starts (ADR-0009)", async () => {
+  const titleBy = async (title: DispatchDefinition["title"]) => {
+    const host = new RunHost({ store: await mkStore() });
+    hosts.push(host);
+    host.register(def("caller", callerOf(dispatch("intake", { input: intakeDoor, title: title as never }))));
+    host.register(def("intake", intake));
+    const { runId } = await host.start("caller");
+    await waitFor(() => resultOf(host, runId) !== undefined);
+    return host.status((resultOf(host, runId) as { run: string }).run)!.title;
+  };
+  assert.equal(await titleBy("Triage"), "Triage");
+  assert.equal(await titleBy(((i: { ticket: string }) => `Triage of ${i.ticket}`) as never), "Triage of PROJ-7");
+  assert.equal(
+    await titleBy((() => {
+      throw new Error("the title broke");
+    }) as never),
+    undefined,
+  );
+
+  const fake = new FakeEffector();
+  await foreignRig(fake, { title: "Größe 100%" });
+  await waitFor(() => fake.starts.length === 1);
+  const sent = (fake.starts[0]!.req as { title?: string }).title;
+  assert.equal(sent, encodeURIComponent("Größe 100%"), "the Effector sends it as the header, as it is");
+});
+
 test("foreign: `started` and `settled` map 1:1, and the row names the run", async () => {
   const fake = new FakeEffector();
   const r = await foreignRig(fake);

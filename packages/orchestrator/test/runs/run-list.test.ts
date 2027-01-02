@@ -1,5 +1,5 @@
-// The run listing (ADR-0009): `GET /runs` reads its query (`status`, `workflow`, `since`, `cursor`,
-// `limit`), lists the live runs from the registry and the ended runs from the store's listing
+// The run listing (ADR-0009): `GET /runs` reads its query (`status`, `workflow`, `since`, `has`, `find`,
+// `cursor`, `limit`), lists the live runs from the registry and the ended runs from the store's listing
 // columns in one order, newest start first, a page at a time, and each item is a summary. A drifted
 // run is listed with its reason (ADR-0030). Socket-free: the route through `app.request`.
 
@@ -66,6 +66,7 @@ test("the query refuses a status, a since, a cursor and a limit that it cannot r
     );
   }
   assert.match(bad({ cursor: "nope" }), /cursor is not one that GET \/runs gave/);
+  assert.match(bad({ has: "gates,cost" }), /has "cost" is not one jr2 filters by — use gates, incidents/);
   assert.match(bad({ limit: "0" }), /limit is a whole number from 1 to 500/);
   assert.match(bad({ limit: String(RUNS_PAGE_MAX + 1) }), /limit/);
   assert.match(bad({ limit: "2.5" }), /limit/);
@@ -359,6 +360,34 @@ test("GET /runs?since= lists only the runs that started since then", async () =>
     (await page(`?since=${encodeURIComponent(startedAt)}`)).runs.map((r) => r.runId),
     [later.runId],
   );
+});
+
+test("GET /runs?has= lists only the runs with an open Gate, or with an Incident, live or ended", async () => {
+  const { host, store, page } = await mkListing();
+  const incidents = { kept: [{ key: "k", kind: "sandbox-lost", at: at(40), reason: "Deleted", message: "gone" }] };
+  const gated = await host.start("gated");
+  await host.start("loop");
+  await store.save("bad-1", blob("loop", at(40), { incidents }), "done");
+  await store.save("good-1", blob("loop", at(41)), "done");
+  await store.save("gated-1", blob("gated", at(42)), "done");
+  await tick();
+  const ids = async (qs: string) => (await page(qs)).runs.map((r) => r.runId);
+  assert.deepEqual(await ids("?status=all&has=gates"), [gated.runId], "an ended run has no open Gate");
+  assert.deepEqual(await ids("?status=all&has=incidents"), ["bad-1"]);
+  assert.deepEqual(await ids("?status=all&has=gates,incidents"), [], "a run must have each one");
+});
+
+test("GET /runs?find= lists the runs whose id starts with the text, and reads no pattern in it", async () => {
+  const { host, store, page } = await mkListing();
+  const live = await host.start("loop");
+  await store.save("abc-1", blob("loop", at(40)), "done");
+  await store.save("abd-2", blob("gated", at(41)), "done");
+  const ids = async (find: string, more = "") =>
+    (await page(`?status=all&find=${encodeURIComponent(find)}${more}`)).runs.map((r) => r.runId);
+  assert.deepEqual(await ids("ab"), ["abc-1", "abd-2"]);
+  assert.deepEqual(await ids("ab", "&workflow=gated"), ["abd-2"]);
+  assert.deepEqual(await ids(live.runId.slice(0, 8)), [live.runId]);
+  assert.deepEqual(await ids("a%"), []);
 });
 
 test("GET /runs lists a drifted run with its reason (ADR-0030)", async () => {

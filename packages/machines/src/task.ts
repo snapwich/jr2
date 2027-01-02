@@ -272,6 +272,8 @@ export const body = jr2Setup({
       },
     },
     working: {
+      description:
+        "The coder works on the prompt and commits on the branch. It keeps one conversation for the whole run.",
       invoke: {
         src: "coder",
         input: ({ context }) => ({
@@ -308,6 +310,7 @@ export const body = jr2Setup({
         // The dead conversation is jr2's to bury (it bumps the epoch, so the next `continue` is
         // virgin — ADR-0057); what belongs here is the RE-BRIEF, which `turns: 0` asks for.
         "agent.fault": {
+          description: "The coder's Turn could not go on. A person sees why, and can send the work back.",
           target: "review",
           actions: assign({
             reason: ({ event }) => event.reason,
@@ -324,6 +327,7 @@ export const body = jr2Setup({
     // external transitions; `meta` is what `jr2 status`, the Console's drawer, and a webhook
     // translator read (ADR-0011/0015).
     review: {
+      description: "A person reads the branch in the Sandbox, which stays until they decide.",
       invoke: {
         src: "gate",
         input: ({ context }) => ({

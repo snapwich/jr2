@@ -2007,6 +2007,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     initial: "placing",
     states: {
       placing: {
+        description: "Waits until the cluster has room for the Sandbox.",
         invoke: [
           {
             id: "place",
@@ -2037,6 +2038,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         },
       },
       provisioning: {
+        description: "Makes the Sandbox, and waits until it is ready.",
         invoke: [
           {
             id: "provision",
@@ -2060,6 +2062,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         },
       },
       attaching: {
+        description: "Clones the Repos into the Sandbox.",
         invoke: [
           {
             id: "attach",
@@ -2121,6 +2124,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         ],
       },
       running: {
+        description: "Runs the body: the Machine that the author gave to workspace().",
         invoke: [
           // Registrar FIRST: the ambient handles must be readable before the body starts.
           {
@@ -2162,6 +2166,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         on: { "workspace.lost": { actions: sendTo("body", ({ event }) => event) } },
       },
       teardown: {
+        description: "Deletes the Sandbox, with everything in it that was not pushed.",
         invoke: {
           src: "destroy",
           input: ({ context }) => wsKeyOf(context as unknown as WsContext),
@@ -2174,6 +2179,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
       // The body failed (ADR-0073): the same delete as `teardown`, then the same Failure goes up to
       // the parent unchanged. No lease here: nothing judges a Sandbox that is being deleted.
       failing: {
+        description: "The body failed. Deletes the Sandbox, then fails with the same reason.",
         initial: "destroying",
         states: {
           destroying: {

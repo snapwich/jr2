@@ -66,6 +66,21 @@ test("run attaches: terminal RunStatus on stdout, activity on stderr", async () 
   assert.match(err(), /→ done/, "status deltas stream to stderr");
 });
 
+test("run --title gives the run its title, which status and runs print (ADR-0009)", async () => {
+  const { app } = await mkHarness();
+  const print = async (...argv: string[]): Promise<string> => {
+    const { io, out } = mkIo({
+      env: { JR2_URL: "http://test" },
+      fetch: (url, init) => Promise.resolve(app.request(url, init)),
+    });
+    assert.equal(await main(argv, io), 0);
+    return out().trim();
+  };
+  const { runId } = JSON.parse(await print("run", "loop", "--detach", "--title", "Größe 100%")) as { runId: string };
+  assert.equal((JSON.parse(await print("status", runId)) as { title?: string }).title, "Größe 100%");
+  assert.ok((await print("runs")).includes('"title":"Größe 100%"'));
+});
+
 test("run --detach prints only the runId on stdout", async () => {
   const { app } = await mkHarness();
   const { io, out } = mkIo({

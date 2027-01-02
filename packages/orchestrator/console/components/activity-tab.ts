@@ -5,7 +5,7 @@
 import { h, type JSX } from "preact";
 import { activeConversation, runFacts, type Store } from "../store.ts";
 import { clock, runSteps, type Step } from "../run-record.ts";
-import { AgentIcon } from "./icon.ts";
+import { AgentIcon, GearIcon } from "./icon.ts";
 import type { AppApi } from "./app.ts";
 
 export function ActivityTab(props: { store: Store; canRead: boolean; api: AppApi }): JSX.Element {
@@ -30,6 +30,9 @@ export function ActivityTab(props: { store: Store; canRead: boolean; api: AppApi
                   `${record.functionsDropped} older Scripts and Queries are not listed`,
                 )
               : null,
+            record?.effectsDropped
+              ? h("li", { key: "effects", class: "dim" }, `${record.effectsDropped} older Effects are not listed`)
+              : null,
             steps.map((step, i) => stepRow(step, i, open, api)),
           )
         : h("p", { class: "dim" }, "to see the steps of a run, the Caller needs the read scope"),
@@ -44,8 +47,15 @@ function stepRow(step: Step, i: number, open: string | undefined, api: AppApi): 
   const at = h("span", { class: "dim", title: step.at ?? "" }, clock(step.at));
   const conversation = step.conversation;
   if (conversation === undefined) {
-    const text = step.kind === "function" ? `⚙ ${step.text}` : step.text;
-    return h("li", { key: i, class: `step step--${step.kind}` }, at, h("span", { title: step.where }, text), end);
+    const sign = h("span", null, step.kind === "effect" ? h(GearIcon, null) : null);
+    return h(
+      "li",
+      { key: i, class: `step step--${step.kind}` },
+      at,
+      sign,
+      h("span", { title: step.where }, step.text, step.why ? h("span", { class: "step-why" }, step.why) : null),
+      end,
+    );
   }
   return h(
     "li",
@@ -58,7 +68,8 @@ function stepRow(step: Step, i: number, open: string | undefined, api: AppApi): 
         onClick: () => api.dispatch({ kind: "bottom", open: true, conversation }),
       },
       at,
-      h("span", null, h("span", { class: "step-agent" }, h(AgentIcon, null), step.agent ?? ""), step.text),
+      h("span", null, h(AgentIcon, null)),
+      h("span", null, h("span", { class: "step-agent" }, step.agent ?? ""), step.text),
       end,
     ),
   );

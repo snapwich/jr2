@@ -273,6 +273,9 @@ type StartRequest struct {
 	// OnBehalfOf is the first Caller of the calling run's chain (ADR-0071, ADR-0078). A dispatch
 	// sends it as the `jr2-on-behalf-of` header; the door records it and does not check it.
 	OnBehalfOf string `json:"onBehalfOf,omitempty"`
+	// Title is the run's title (ADR-0009), as the value of the `jr2-title` header: the Orchestrator
+	// percent-encodes it, and a dispatch sends it as it is.
+	Title string `json:"title,omitempty"`
 	// Wait is a pointer so that `false`, which the TS shape requires, survives a round trip.
 	Wait *bool `json:"wait,omitempty"`
 	// TimeoutMs bounds the Effect. An mcp start may leave it out (0): the server's timeout in
@@ -725,12 +728,16 @@ func (r *StartRequest) httpSet() bool {
 
 func (r *StartRequest) dispatchSet() bool {
 	return r.Workflow != "" || r.Input != nil || r.KeyOnly || r.DispatchedBy != nil || r.Wait != nil ||
-		r.OnBehalfOf != ""
+		r.OnBehalfOf != "" || r.Title != ""
 }
 
 // onBehalfOf is a claim a header can carry: printable ASCII, at most what the door takes.
 // effector-wire.ts's DispatchStartShape holds the same rule.
 var onBehalfOf = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
+
+// title is a percent-encoded title: ASCII with no space. RE2 repeats at most 1000 times, so the
+// bound is in two parts. effector-wire.ts's DispatchStartShape holds the same rule.
+var title = regexp.MustCompile(`^[\x21-\x7e]{1,1000}[\x21-\x7e]{0,440}$`)
 
 var (
 	// WorkflowName is a Workflow's name as `jr2 run` names it (ADR-0071): a Machine's filename stem,
@@ -776,6 +783,9 @@ func (r *StartRequest) validateDispatch() error {
 	}
 	if r.OnBehalfOf != "" && !onBehalfOf.MatchString(r.OnBehalfOf) {
 		return errors.New("a dispatch's onBehalfOf is printable ASCII, at most 256 characters")
+	}
+	if r.Title != "" && !title.MatchString(r.Title) {
+		return errors.New("a dispatch's title is percent-encoded, at most 1440 characters")
 	}
 	return nil
 }

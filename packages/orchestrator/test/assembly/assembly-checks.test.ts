@@ -18,6 +18,7 @@ import {
   mcpUrlRefusals,
   nodeClassRefusals,
   placementWalkOf,
+  withTitles,
   type LoadedWorkflow,
 } from "../../src/assembly/assembly-checks.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
@@ -71,6 +72,19 @@ test('the placement walk\'s Instance Harness holds the models of an Open body th
   const walk = placementWalkOf([{ name: "charted", machine }]);
   assert.deepEqual(walk.instanceHarness, { models: ["stub/model"], servers: [] });
   assert.deepEqual(walk.instanceHarness, partsOf([machine]).instanceHarness);
+});
+
+test('the placement walk\'s Instance Harness holds the model of `titles`, also with no "none" Agent (ADR-0031)', async () => {
+  const titles = { model: "vllm/fast" };
+  const boxedOnly = boxed("sandbox:1");
+  assert.equal(placementWalkOf([{ name: "b", machine: boxedOnly }]).instanceHarness, undefined);
+  const walk = placementWalkOf([{ name: "b", machine: boxedOnly }], { titles });
+  assert.deepEqual(walk.instanceHarness, { models: ["vllm/fast"], servers: [] });
+  const both = placementWalkOf([{ name: "charted", machine: await machineOf(chartedSrc()) }], { titles });
+  assert.deepEqual(both.instanceHarness, { models: ["stub/model", "vllm/fast"], servers: [] });
+  // The check of each model reads the same merge, and the Machines' own models stay.
+  const carried = withTitles(partsOf([boxedOnly]), { titles });
+  assert.deepEqual(carried.models, ["vllm/fast", "vllm/qwen"]);
 });
 
 // --- What a dispatch names (ADR-0071) ------------------------------------------------------------

@@ -257,7 +257,14 @@ async function drive<I, O>(
     if (signal.aborted || self.getSnapshot().status !== "active") return;
     // The settled row first, saved at the write: a restart before the transition is saved delivers
     // this output, and sends nothing.
-    const saved = binding?.recordEffect?.(id, { state: "settled", kind: spec.kind, slot, output, at: now() });
+    const saved = binding?.recordEffect?.(id, {
+      state: "settled",
+      kind: spec.kind,
+      slot,
+      ...machineOf(self),
+      output,
+      at: now(),
+    });
     if (run.port !== undefined) dropWhenSaved(run.port, id, saved);
     mark({ stage: "settled", output });
     self.send({ type: "jr2.effect.settle", output } satisfies Settle);
@@ -317,6 +324,7 @@ async function drive<I, O>(
     state: "intent",
     kind: spec.kind,
     slot,
+    ...machineOf(self),
     placement: "instance",
     idempotent: spec.idempotent,
     at: now(),

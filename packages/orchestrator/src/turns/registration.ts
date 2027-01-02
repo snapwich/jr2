@@ -613,6 +613,10 @@ export const DISPATCHED_BY_HEADER = "jr2-dispatched-by";
  * body. */
 export const KEY_ONLY_HEADER = "jr2-key-only";
 
+/** The header that gives a start its run's title (ADR-0009), percent-encoded: the body is the run's
+ * input, whole, so no field of it is the title. */
+export const TITLE_HEADER = "jr2-title";
+
 /**
  * A dispatch's start as the run host answers it in-process (ADR-0071): the run, and whether the key
  * found one that already existed; or the door's refusal, with the status `POST /workflows/:name/runs`
@@ -663,7 +667,7 @@ export type RunBinding = {
    * outside a RunHost: a dispatch with no target faults.
    */
   dispatch?: {
-    start(workflow: string, input: Record<string, unknown>, by: DispatchedBy): Promise<DispatchStart>;
+    start(workflow: string, input: Record<string, unknown>, by: DispatchedBy, title?: string): Promise<DispatchStart>;
     settled(runId: string, signal: AbortSignal): Promise<RunStatus>;
     lookup?(workflow: string, key: string): Promise<{ runId: string } | undefined>;
   };

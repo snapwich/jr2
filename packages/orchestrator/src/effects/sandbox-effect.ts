@@ -639,6 +639,7 @@ async function drive<I, O>(
       state: "settled",
       kind: spec.kind,
       slot,
+      ...machineOf(self),
       ...(ambient ? { sandbox: ambient.sandbox, ...repoField(spec, ambient, slot) } : {}),
       ...(ambient && spec.rowFields
         ? spec.rowFields({ ambient, binding, id, slot, signal, mark, input: snapshot.input })
@@ -720,6 +721,7 @@ async function drive<I, O>(
       state: "intent",
       kind: spec.kind,
       slot,
+      ...machineOf(self),
       placement: "sandbox",
       sandbox: ambient.sandbox,
       idempotent: spec.idempotent,
