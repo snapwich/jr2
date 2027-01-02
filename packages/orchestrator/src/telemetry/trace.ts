@@ -344,6 +344,12 @@ export const SPANS: readonly SpanDef[] = [
         "boolean",
         "False when the run's record counts a Submission whose Usage is not known, when the span went while a read of Usage was still open, or when a restore ended the run `lost` or `drifted` and its record has no Usage view (this process did not see the run).",
       ),
+      attr(
+        "jr2.run.incidents",
+        "int",
+        "The count of the run's Incidents. Above 0, the run had a fault, also when it ended `done`: a Machine can recover from a fault.",
+        "when the run's record could be read",
+      ),
       errorType("The run's status word."),
     ],
     events: [
@@ -367,7 +373,7 @@ export const SPANS: readonly SpanDef[] = [
       "A standing run sends no span: no root, no Gate, no Effect and no event.",
       "The root span keeps its events in memory while the run is live. An Orchestrator restart loses them, and a span that waits for Usage when the process stops is lost.",
     ],
-    from: ["run-ended", "run-usage", "state-changed"],
+    from: ["run-ended", "run-usage", "state-changed", "incident"],
   },
   {
     kind: "turn",

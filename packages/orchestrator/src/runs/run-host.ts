@@ -93,6 +93,7 @@ import {
   addIncident,
   containerEndIncident,
   foldReport,
+  incidentCount,
   incidentKey,
   killIncident,
   peakRatio,
@@ -1116,15 +1117,18 @@ function recordUsageOf(record: UsageRecord | undefined): RecordUsage {
 const openReadsOf = (record: UsageRecord | undefined): number => readUsage(record)?.open?.length ?? 0;
 
 /** The fields of `run-ended` that the run's record gives (ADR-0087): the kind of its starter, the
- * run that dispatched it, the Usage view of its record (when it has one) and its open reads. */
+ * run that dispatched it, the Usage view of its record (when it has one), its open reads and the
+ * count of its Incidents. */
 function endedFields(
   record: Pick<RunRecord, "startedBy" | "dispatchedBy">,
   usage: UsageRecord | undefined,
+  incidents: IncidentRecord | undefined,
 ): {
   starter?: "caller" | "run" | "jr2";
   dispatchedBy?: DispatchedFrom;
   usage?: RecordUsage;
   openReads: number;
+  incidents: number;
 } {
   const by = record.dispatchedBy;
   return {
@@ -1134,6 +1138,7 @@ function endedFields(
       : {}),
     ...(usageView(usage) !== undefined ? { usage: recordUsageOf(usage) } : {}),
     openReads: openReadsOf(usage),
+    incidents: incidentCount(incidents),
   };
 }
 
@@ -2388,7 +2393,7 @@ export class RunHost {
           type: "run-ended",
           at: this.now(),
           ...(Number.isFinite(startedAt) ? { startedAt } : {}),
-          ...(blob ? endedFields(blob, blob.usage) : {}),
+          ...(blob ? endedFields(blob, blob.usage, blob.incidents) : {}),
           labels: { status: outcome === "faulted" ? "error" : outcome },
         },
         ended?.standing ?? false,
@@ -3056,7 +3061,7 @@ export class RunHost {
               stored.runId,
               "lost",
               this.labelOf(blob.workflow, def),
-              this.restoredEnd(stored, cut ?? blob, def),
+              this.restoredEnd(stored, { ...(cut ?? blob), incidents: r.record }, def),
             );
             continue;
           }
@@ -6512,7 +6517,7 @@ export class RunHost {
       at: this.now(),
       ...(Number.isFinite(startedAt) ? { startedAt } : {}),
       ...(view ? { cost: view.cost, tokens: view.input + view.output + view.cacheRead + view.cacheWrite } : {}),
-      ...endedFields(run.record, run.usage),
+      ...endedFields(run.record, run.usage, run.incidents),
       labels: { status },
     });
   }

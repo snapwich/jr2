@@ -623,7 +623,7 @@ export function logs(o: Base & { readonly expr: string }): Panel {
 /**
  * A table of spans from the trace store, by a TraceQL query: one row for each span that the query
  * finds, with the columns that `columns` names, in its order. The span id of each row links to the
- * trace. `units` sets the unit of a column by the column's title.
+ * trace. `units` sets the unit of a column by the column's title, and `steps` colors its numbers.
  *
  * @example traces({ title: "Recent runs", description: "…", w: 24, h: 10,
  *   query: `{ ${JR2_SPANS} && span.jr2.run.id != nil } | select(span.jr2.workflow)`,
@@ -639,6 +639,8 @@ export function traces(
     readonly columns: Readonly<Record<string, string>>;
     /** The unit of a column, by its title. */
     readonly units?: Readonly<Record<string, Unit>>;
+    /** The colors of a column's numbers, by its title: a number below the first step has no color. */
+    readonly steps?: Readonly<Record<string, readonly Step[]>>;
   },
 ): Panel {
   const shown = Object.keys(o.columns);
@@ -682,10 +684,19 @@ export function traces(
       options: { showHeader: true, cellHeight: "sm", footer: { show: false } },
       fieldConfig: {
         defaults: { custom: { align: "auto", filterable: true, cellOptions: { type: "auto" } } },
-        overrides: Object.entries(o.units ?? {}).map(([name, unit]) => ({
-          matcher: { id: "byName", options: name },
-          properties: [{ id: "unit", value: unit }],
-        })),
+        overrides: [
+          ...Object.entries(o.units ?? {}).map(([name, unit]) => ({
+            matcher: { id: "byName", options: name },
+            properties: [{ id: "unit", value: unit }],
+          })),
+          ...Object.entries(o.steps ?? {}).map(([name, steps]) => ({
+            matcher: { id: "byName", options: name },
+            properties: [
+              { id: "thresholds", value: thresholds("text", steps) },
+              { id: "custom.cellOptions", value: { type: "color-text" } },
+            ],
+          })),
+        ],
       },
     },
   };

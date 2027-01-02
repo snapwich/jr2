@@ -156,6 +156,8 @@ type RootWait = {
   readonly ended: RunEnded & { startedAt: number };
   usage?: RecordUsage;
   openReads: number;
+  /** The Incidents of the run's record at its end, and those that it added while the root waits. */
+  incidents?: number;
   ticked: boolean;
   readonly cancels: Array<() => void>;
 };
@@ -320,6 +322,7 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
       ended: { ...event, startedAt: event.startedAt },
       usage: event.usage,
       openReads: event.openReads ?? 0,
+      incidents: event.incidents,
       ticked: false,
       cancels: [],
     };
@@ -366,6 +369,7 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
         "jr2.dispatch.key": e.dispatchedBy?.key,
         ...(usage ? usageValues(usage) : {}),
         "jr2.usage.complete": complete,
+        "jr2.run.incidents": root.incidents,
         "error.type": isOneOf(RUN_ERROR_STATUSES, status) ? status : undefined,
       },
       events: run.events,
@@ -713,6 +717,8 @@ export function createTraceBuilder(opts: TraceBuilderOptions): TraceBuilder {
   // --- Other spans ----------------------------------------------------------------------------------------
 
   const onIncident = (event: Extract<TapEvent, { type: "incident" }>): void => {
+    const root = runs.get(event.runId)?.root;
+    if (root?.incidents !== undefined) root.incidents++;
     if (event.at === undefined) return;
     const at = event.at;
     let parent: Turn | undefined;

@@ -290,6 +290,12 @@ function custodianRestart(key: string, incident: Incident): { uid: string; n: nu
   return Number.isSafeInteger(n) ? { uid: match[1]!, n } : undefined;
 }
 
+/** The count of the Incidents that the record holds, with the ones that the bound dropped. */
+export function incidentCount(record: IncidentRecord | undefined): number {
+  if (record === undefined) return 0;
+  return record.kept.length + Object.values(record.dropped ?? {}).reduce((sum, n) => sum + n, 0);
+}
+
 /** The Incident with each text fact cut to `MAX_INCIDENT_TEXT` bytes. */
 function bounded(incident: Incident): Incident {
   const out = { ...incident } as Incident & { reason?: string; message?: string };

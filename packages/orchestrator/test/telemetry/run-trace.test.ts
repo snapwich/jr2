@@ -227,6 +227,7 @@ test("a restore that marks a run lost tells run-ended with the blob's start and 
   assert.equal(ended[0]!.starter, "run");
   assert.deepEqual(ended[0]!.dispatchedBy, { run: "starter-run", effect: "effect-1" });
   assert.equal(ended[0]!.openReads, 0);
+  assert.equal(ended[0]!.incidents, 0);
   assert.equal(t.of("state-changed").length, 0);
 });
 
@@ -367,6 +368,7 @@ test("incident carries its time, its Agent's label and its Workspace, live and a
   binding.incident!("k2", { kind: "provider-error", at: "2026-12-15T00:00:01.000Z", agent: "someone", limit: true });
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
+  assert.equal(of("run-ended")[0]!.incidents, 2, "the count of the record at the end");
   binding.incident!("k3", { kind: "provider-error", at: "2026-12-15T00:00:02.000Z", agent: "coder", limit: false });
   await until(() => of("incident").length === 3);
   assert.deepEqual(
