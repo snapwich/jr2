@@ -1632,7 +1632,6 @@
               "name": true,
               "service.name": true,
               "service.namespace": true,
-              "traceIdHidden": true,
               "traceName": true,
               "traceService": true
             },

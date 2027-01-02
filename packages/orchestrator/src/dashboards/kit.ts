@@ -692,9 +692,10 @@ export function traces(
 }
 
 /** The fields that Grafana's Tempo data source gives for each span of a TraceQL table (Grafana 13),
- * with the resource attributes of `JR2_SPANS`, apart from the attributes that the query selects. A panel hides the ones that it does not name. */
+ * with the resource attributes of `JR2_SPANS`, apart from the attributes that the query selects. A panel hides the ones that it does not name.
+ * `traceIdHidden` is not in the list: the link of a span id reads it, and Grafana never shows it. A
+ * panel that removes it gives a link with an empty query. */
 const TEMPO_SPAN_FIELDS = [
-  "traceIdHidden",
   "traceService",
   "traceName",
   "spanID",
