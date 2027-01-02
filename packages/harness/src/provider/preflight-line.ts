@@ -8,6 +8,10 @@
 //   jr2.preflight model=<specifier> result=ok
 //   jr2.preflight model=<specifier> result=<fault|busy|warn> reason=<reason on one line>
 //
+// The check of a model at a thinking level that an Agent's definition has (`--level`) has the same
+// lines, with `thinking=<level>` after `model=`. They come after the model's own lines. A model whose own
+// check is a fault has no such line: its levels are not checked.
+//
 // A `start` line comes before each model's check, so a reader of a pod that was stopped knows
 // which model the check was on, and which it never reached. A reason is written in parts
 // (`logParts`: `reason=`, then `reason2=` and on when it is longer than the bound of one value), so
@@ -25,25 +29,31 @@ const FAMILY = "preflight";
 /** A reason on one line: `jr2 up` puts it in its own words for a person. */
 const oneLine = (reason: string) => reason.replace(/\s+/g, " ").trim();
 
-/** One result line. */
-export function preflightLine(specifier: string, verdict: PreflightVerdict): string {
+/** The argv word that comes before the thinking levels to check, each one `<level>:<specifier>`: no
+ * model specifier is this. */
+export const PREFLIGHT_LEVEL_ARG = "--level";
+
+/** One result line: of the model's own check, or of its check at the thinking level `level`. */
+export function preflightLine(specifier: string, verdict: PreflightVerdict, level?: string): string {
   return logLine(FAMILY, [
     ["model", specifier],
+    ["thinking", level],
     ["result", verdict.kind],
     ...logParts("reason", verdict.kind === "ok" ? undefined : oneLine(verdict.reason)),
   ]);
 }
 
-/** The line before a model's check. */
-export function preflightStart(specifier: string): string {
+/** The line before a model's check, or before its check at the thinking level `level`. */
+export function preflightStart(specifier: string, level?: string): string {
   return logLine(FAMILY, [
     ["model", specifier],
+    ["thinking", level],
     ["result", "start"],
   ]);
 }
 
-/** Each model's whole budget in the check, in seconds: up to two calls, each up to 120 s to its
- * first event and 60 s of the gaps that follow. `provider-preflight.ts` stops a model at it, and
+/** Each model's whole budget in the check, and that of each level of it, in seconds: up to two
+ * calls, each up to 120 s to its first event and 60 s of the gaps that follow. `provider-preflight.ts` stops a model at it, and
  * `jr2 up` gives the pod as long for each model; the CLI's test holds its own number to this one. */
 export const PREFLIGHT_MODEL_BUDGET_SECONDS = 360;
 

@@ -78,6 +78,17 @@ Then(
 );
 
 Then(
+  "the converge checked the model {string} at the thinking level {string} from that check pod",
+  function (this: E2EWorld, model: string, level: string): void {
+    const out = `${this.last?.stdout ?? ""}\n${this.last?.stderr ?? ""}`;
+    assert.ok(
+      out.includes(`provider: ${model} at thinkingLevel "${level}" reachable, and it completed a tool call`),
+      `the converge has a good verdict of ${model} at the level ${level}:\n${out}`,
+    );
+  },
+);
+
+Then(
   "the converge is refused, naming the tool {string} that {string} does not list",
   function (this: E2EWorld, tool: string, server: string): void {
     const r = this.last;

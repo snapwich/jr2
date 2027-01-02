@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AddressInfo } from "node:net";
+import type { ThinkingLevel } from "@jr2/agent-protocol/wire";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { MODEL_KEYS } from "@jr2/orchestrator/internal";
 import { preflightLine, type PreflightVerdict } from "../../src/provider/preflight-line.ts";
@@ -122,7 +123,13 @@ async function withKey<T>(value: string | undefined, run: () => Promise<T>): Pro
  * check never forces a gateway's model. */
 async function checkAt(
   answer: GatewayAnswer | GatewayAnswer[],
-  opts: { model?: string; key?: string | null; mayForce?: boolean; firstEventMs?: number } = {},
+  opts: {
+    model?: string;
+    key?: string | null;
+    mayForce?: boolean;
+    firstEventMs?: number;
+    thinkingLevel?: ThinkingLevel;
+  } = {},
 ) {
   const gateway = await startAnthropicGateway(answer);
   try {
@@ -131,6 +138,7 @@ async function checkAt(
       checkModel(models, opts.model ?? CHECK_MODEL, {
         ...(opts.mayForce !== undefined ? { mayForce: opts.mayForce } : {}),
         ...(opts.firstEventMs !== undefined ? { firstEventMs: opts.firstEventMs } : {}),
+        ...(opts.thinkingLevel !== undefined ? { thinkingLevel: opts.thinkingLevel } : {}),
       }),
     );
     return { verdict, seen: gateway.seen };
@@ -155,6 +163,78 @@ test("checkModel: the first call is the Turn's own request — no forced tool, t
   const model = resolveModel(modelsFor({ catalog: { anthropic: { baseUrl: "https://x" } } }, {}), CHECK_MODEL);
   assert.equal(body.max_tokens, model.maxTokens);
   assert.equal("output_config" in body, false, "no effort sent: a default Turn runs at off");
+});
+
+test("checkModel: with a thinking level, the request has it as a Turn's has, and no call forces the tool", async () => {
+  const { verdict, seen } = await checkAt("text", { thinkingLevel: "medium", mayForce: true });
+  assert.equal(verdict.kind, "warn");
+  assert.equal(seen.length, 1, "an api can refuse a forced tool with thinking on");
+  assert.notDeepEqual(seen[0]!.body.thinking, { type: "disabled" });
+});
+
+test("provider-preflight.ts: a level that the endpoint refuses is that level's fault, after the model's own pass; a model that fails has no level line", async () => {
+  // A vLLM that takes the default request and refuses one level of `reasoning_effort`.
+  const asked: unknown[] = [];
+  const server = createServer((req, res) => {
+    let text = "";
+    req.on("data", (c) => (text += c));
+    req.on("end", () => {
+      const body = JSON.parse(text) as { model: string; reasoning_effort?: string };
+      asked.push([body.model, body.reasoning_effort]);
+      if (body.model === "gone" || body.reasoning_effort === "medium") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `unsupported: ${body.reasoning_effort ?? body.model}` } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const delta = {
+        role: "assistant",
+        tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }],
+      };
+      const chunk = (choice: object) =>
+        `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, ...choice }] })}\n\n`;
+      res.end(
+        chunk({ delta, finish_reason: null }) + chunk({ delta: {}, finish_reason: "tool_calls" }) + "data: [DONE]\n\n",
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const script = fileURLToPath(new URL("../../src/server/provider-preflight.ts", import.meta.url));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const env = {
+      ...process.env,
+      JR2_HARNESS_JSON: JSON.stringify({ provider: { id: "local", api: "openai-completions", baseUrl } }),
+    };
+    const argv = ["local/q:8b", "local/gone", "--level", "medium:local/q:8b", "high:local/q:8b", "high:local/gone"];
+    const ended = (await promisify(execFile)(process.execPath, [script, ...argv], { env }).catch(
+      (err: unknown) => err,
+    )) as { code?: number; stdout: string };
+    assert.equal(ended.code, 1);
+    const lines = ended.stdout.trim().split("\n");
+    assert.deepEqual(
+      lines.map((l) => l.replace(/ reason=.*/, "")),
+      [
+        "jr2.preflight model=local/q:8b result=start",
+        "jr2.preflight model=local/q:8b result=ok",
+        "jr2.preflight model=local/q:8b thinking=medium result=start",
+        "jr2.preflight model=local/q:8b thinking=medium result=fault",
+        "jr2.preflight model=local/q:8b thinking=high result=start",
+        "jr2.preflight model=local/q:8b thinking=high result=ok",
+        "jr2.preflight model=local/gone result=start",
+        "jr2.preflight model=local/gone result=fault",
+      ],
+    );
+    assert.match(lines[3]!, /unsupported: medium/);
+    assert.deepEqual(asked, [
+      ["q:8b", undefined],
+      ["q:8b", "medium"],
+      ["q:8b", "high"],
+      ["gone", undefined],
+    ]);
+  } finally {
+    server.close();
+  }
 });
 
 test("checkModel: behind a gateway that refuses the Turn's request (a vLLM with no auto tool choice), the check fails — a forced call would have passed", async () => {

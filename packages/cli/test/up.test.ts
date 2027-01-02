@@ -45,6 +45,7 @@ import {
   stateVolumePlan,
   trustObject,
   PREFLIGHT_GUEST_ARG,
+  PREFLIGHT_LEVEL_ARG,
   PREFLIGHT_MCP_ARG,
 } from "../src/converge/deploy.ts";
 import { fenceFault, fenceSeenOf, type FenceTarget } from "../src/converge/fence-trial.ts";
@@ -57,14 +58,15 @@ type PodContainer = { name: string; image?: string };
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
 type McpPreflightVerdict = { kind: "listed"; tools: string[] } | { kind: "refused" | "warn" | "fault"; reason: string };
 const harnessLines = (await import(new URL("../../harness/src/provider/preflight-line.ts", import.meta.url).href)) as {
-  preflightLine: (specifier: string, verdict: PreflightVerdict) => string;
-  preflightStart: (specifier: string) => string;
+  preflightLine: (specifier: string, verdict: PreflightVerdict, level?: string) => string;
+  preflightStart: (specifier: string, level?: string) => string;
   mcpPreflightLine: (server: string, verdict: McpPreflightVerdict) => string;
   mcpPreflightStart: (server: string) => string;
   PREFLIGHT_MODEL_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_BUDGET_SECONDS: number;
   PREFLIGHT_MCP_ARG: string;
   PREFLIGHT_GUEST_ARG: string;
+  PREFLIGHT_LEVEL_ARG: string;
   guestPreflightLine: (
     place: number,
     verdict: { kind: "models"; models: string[] } | { kind: "fault"; reason: string },
@@ -880,7 +882,11 @@ class FakeCluster implements KubeAdmin {
     // The guest harnesses (ADR-0086): `checkAnswers["guest=<word>"]` scripts a line's verdict (`models=[…]`, `fault=…`;
     // default: the Agent's model alone), and the pod checks each model of a `models` list that the argv did not name.
     const guestCut = before.indexOf("--guest");
-    const models = guestCut < 0 ? before : before.slice(0, guestCut);
+    const named = guestCut < 0 ? before : before.slice(0, guestCut);
+    // The thinking levels: `checkAnswers["<level>:<model>"]` scripts a line. A model whose own line is a fault has none.
+    const levelCut = named.indexOf("--level");
+    const models = levelCut < 0 ? named : named.slice(0, levelCut);
+    const levels = levelCut < 0 ? [] : named.slice(levelCut + 1);
     const guests = guestCut < 0 ? [] : before.slice(guestCut + 1);
     const guestSaid = (word: string) =>
       this.checkAnswers[`guest=${word}`] ?? `models=${JSON.stringify([(JSON.parse(word) as { model: string }).model])}`;
@@ -908,6 +914,12 @@ class FakeCluster implements KubeAdmin {
       const [kind, reason] = split(said(m));
       return preflightLine(m, kind === "ok" ? { kind } : { kind: kind as "fault" | "busy" | "warn", reason });
     };
+    const levelLines = (m: string, word: string) => {
+      const level = word.slice(0, word.indexOf(":"));
+      const [kind, reason] = split(said(word));
+      const verdict = kind === "ok" ? { kind } : { kind: kind as "fault" | "busy" | "warn", reason };
+      return [harnessLines.preflightStart(m, level), preflightLine(m, verdict as PreflightVerdict, level)];
+    };
     const mcpLine = (s: string) => {
       const [kind, text] = split(listed(s));
       return harnessLines.mcpPreflightLine(
@@ -919,13 +931,20 @@ class FakeCluster implements KubeAdmin {
     };
     const lines = [
       ...guests.map(guestLine),
-      ...models.flatMap((m) => [harnessLines.preflightStart(m), modelLine(m)]),
+      ...models.flatMap((m) => [
+        harnessLines.preflightStart(m),
+        modelLine(m),
+        ...(said(m).startsWith("fault=") ? [] : levels)
+          .filter((word) => word.slice(word.indexOf(":") + 1) === m)
+          .flatMap((word) => levelLines(m, word)),
+      ]),
       ...servers.flatMap((s) => [harnessLines.mcpPreflightStart(s), mcpLine(s)]),
     ];
     // While the pod runs: the log so far, with the first model's result, as the real wait reads it.
     opts.onLog?.(lines.slice(0, 2).join("\n"));
     const failed =
-      models.some((m) => said(m).startsWith("fault=")) || guests.some((w) => guestSaid(w).startsWith("fault="));
+      [...models, ...levels].some((m) => said(m).startsWith("fault=")) ||
+      guests.some((w) => guestSaid(w).startsWith("fault="));
     return {
       phase: failed ? "Failed" : "Succeeded",
       started: true,
@@ -1128,6 +1147,7 @@ const KIT_SRC = pathToFileURL(
 type FixtureAgent = {
   model: string;
   workspace?: "write" | "read" | "none";
+  thinkingLevel?: string;
   mcp?: Array<{ server: string; tools?: string[] | "*" }>;
 };
 
@@ -4236,6 +4256,7 @@ const VLLM_ADVISOR: Record<string, FixtureAgent> = { advisor: { model: "vllm/qwe
 test("the MCP check's lines: the CLI reads what the Harness writes, and holds each list to the allowlists (ADR-0079)", () => {
   assert.equal(CHECK_MCP_SECONDS, harnessLines.PREFLIGHT_MCP_BUDGET_SECONDS, "one budget for each server");
   assert.equal(PREFLIGHT_MCP_ARG, harnessLines.PREFLIGHT_MCP_ARG);
+  assert.equal(PREFLIGHT_LEVEL_ARG, harnessLines.PREFLIGHT_LEVEL_ARG);
   const many = Array.from({ length: 60 }, (_, i) => `tool_${String(i).padStart(2, "0")}`);
   const output = [
     "noise",
@@ -4622,7 +4643,7 @@ test("checkPodsOf: every model a Custodian runs, in one check pod with no Sandbo
   // lands where an ordinary pod lands, so it carries nothing of the Sandbox placement.
   assert.deepEqual(
     listed.map((p) => Object.keys(p).sort()),
-    [["guests", "mcp", "providers", "secrets"]],
+    [["guests", "levels", "mcp", "providers", "secrets"]],
   );
   assert.deepEqual(
     listed[0]!.secrets.map((b) => b.name),
@@ -4660,6 +4681,61 @@ test("the preflight says that a model with no held key is called with none, and 
   );
   // A model key in `harness.env` is refused (R1), so the check claims no credential from it.
   assert.doesNotMatch(line ?? "", /env/);
+});
+
+test("checkPodsOf: each thinking level of a model once, with each Agent that has it, and none of a model that no Harness runs (ADR-0019)", () => {
+  const [pod] = checkPodsOf(
+    {},
+    walkOf(["vllm/a"], ["vllm/b"]),
+    [],
+    [],
+    [
+      { agent: '"coder"', model: "vllm/a", level: "high" },
+      { agent: '"reviewer"', model: "vllm/a", level: "high" },
+      { agent: '"planner"', model: "vllm/b", level: "low" },
+      { agent: '"ghost"', model: "vllm/c", level: "low" },
+    ],
+  );
+  assert.deepEqual(pod!.levels, [
+    { model: "vllm/a", level: "high", agents: ['"coder"', '"reviewer"'] },
+    { model: "vllm/b", level: "low", agents: ['"planner"'] },
+  ]);
+});
+
+test("jr2 up checks a model at the thinkingLevel of an Agent, and a level that the endpoint refuses fails the converge and names the Agent (ADR-0019)", async () => {
+  const model = "anthropic/claude-haiku-5-5";
+  const root = await mkInstance(`export default { name: "myinst" };\n`, "myinst", {
+    reviewer: { model, workspace: "none", thinkingLevel: "medium" },
+    // `off` is what each model's own check sends.
+    writer: { model, workspace: "none", thinkingLevel: "off" },
+  });
+  const good = mkWorld(root);
+  assert.equal(await up(["--yes"], good.io), 0, good.err.join("\n"));
+  const argv = good.kube.checkPodsSeen[0]!.pod.spec.containers[0].command as string[];
+  assert.deepEqual(argv.slice(4), [model, PREFLIGHT_LEVEL_ARG, `medium:${model}`]);
+  assert.match(good.err.join(""), /provider: anthropic\/claude-haiku-5-5 at thinkingLevel "medium" reachable/);
+
+  const bad = mkWorld(root);
+  bad.kube.checkAnswers[`medium:${model}`] = "fault=400: unsupported reasoning_effort value: 'medium'";
+  await assert.rejects(
+    () => up(["--yes"], bad.io),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /failed for model "anthropic\/claude-haiku-5-5" at thinkingLevel "medium", which "reviewer" of workflow "[^"]+" has .*unsupported reasoning_effort value: 'medium'/,
+      );
+      assert.doesNotMatch(err.message, /writer|egress/);
+      return true;
+    },
+  );
+
+  // The model's own fault says it once: no line for its level.
+  const down = mkWorld(root);
+  down.kube.checkAnswers[model] = "fault=HTTP 401 invalid key";
+  await assert.rejects(
+    () => up(["--yes"], down.io),
+    (err: Error) => !err.message.includes("thinkingLevel"),
+  );
 });
 
 test("checkPodsOf: one check pod for a Workspace and the Instance Harness, and a gateway is the host", () => {
