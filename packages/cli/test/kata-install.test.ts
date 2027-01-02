@@ -365,6 +365,64 @@ test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a
   assert.deepEqual(other.deletedManifests, []);
 });
 
+test("the removal stops an install that did not end, and waits for its Jobs and pods, before the cleanup", async () => {
+  const k = new FakeKata(["a"]);
+  k.classes = [jr2Class()];
+  // An install whose dispatcher waits for its image: no condition. Its node Job goes with it, some reads later.
+  k.jobs.set(KATA_INSTALL_DISPATCHER, { metadata: { name: KATA_INSTALL_DISPATCHER, uid: "stuck" }, status: {} });
+  const left = { pod: 2, job: 1 };
+  const order: string[] = [];
+  const kube = asKube(k);
+  const lines: string[] = [];
+  const log = (l: string) => lines.push(l);
+  const removed = await uninstallKata(
+    {
+      ...kube,
+      getJson: (o) => kube.getJson(o),
+      logs: (o) => kube.logs(o),
+      deleteManifest: (o) => kube.deleteManifest(o),
+      deleteObject: async (o) => {
+        order.push(`delete ${o.name}`);
+        await kube.deleteObject(o);
+      },
+      apply: async (o) => {
+        order.push(o.manifest.includes("kata-deploy-cleanup-dispatcher") ? "cleanup" : "apply");
+        await kube.apply(o);
+      },
+      listJson: async <T>(o: Parameters<typeof kube.listJson>[0]) => {
+        if ((o.kind !== "pod" && o.kind !== "job") || o.fieldSelector !== undefined) return kube.listJson<T>(o);
+        const some = left[o.kind]-- > 0;
+        order.push(`${o.kind}s ${some ? "left" : "gone"}`);
+        return (some ? [{ metadata: { name: "kata-deploy-install-a" } }] : []) as T[];
+      },
+    },
+    { log, ...quiet },
+  );
+  assert.equal(removed, "removed");
+  assert.deepEqual(order, [
+    `delete ${KATA_INSTALL_DISPATCHER}`,
+    "pods left",
+    "pods left",
+    "pods gone",
+    "jobs left",
+    "pods gone",
+    "jobs gone",
+    "delete kata-deploy-cleanup-dispatcher",
+    "cleanup",
+  ]);
+  assert.ok(lines.some((l) => l.startsWith("kata: an install did not end; stopping its Job")));
+
+  // An install that ended is not stopped: its Job goes with the objects of the install.
+  const ended = new FakeKata(["a"]);
+  ended.classes = [jr2Class()];
+  ended.jobs.set(KATA_INSTALL_DISPATCHER, {
+    metadata: { name: KATA_INSTALL_DISPATCHER, uid: "done" },
+    status: { conditions: [{ type: "Complete", status: "True" }] },
+  });
+  assert.equal(await uninstallKata(asKube(ended), { log: () => {}, ...quiet }), "removed");
+  assert.ok(!ended.deleted.includes(`job/${KATA_INSTALL_DISPATCHER}`));
+});
+
 test("a node of jr2's Kata whose containerd lists no handler kata-jr2 is asked for, and installed on again", async () => {
   const k = new FakeKata([
     { metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } }, status: handlers("", "runc") } as NodeObject,

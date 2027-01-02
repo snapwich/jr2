@@ -106,6 +106,8 @@ const CLEANUP_WAIT_MS = 600_000;
 const INSTALL_ROUNDS = 6;
 /** How long a deleted dispatcher may take to go. */
 const GONE_WAIT_MS = 60_000;
+/** How long a removal waits for the Jobs and the pods of an install that it stopped. */
+const STOP_WAIT_MS = 120_000;
 /** How long the kubelet may take to list the new handler in the node's status: it writes the status each 10 s, and first
  * asks the container runtime, which the install restarted. */
 const HANDLER_WAIT_MS = 60_000;
@@ -1105,6 +1107,39 @@ export const KATA_STAYS =
 export type KataRemoval = "none" | "removed" | "partial" | "failed";
 
 /**
+ * Stop an install that did not end, such as one whose image the node cannot pull: `jr2 cluster init` stops its wait
+ * after {@link INSTALL_WAIT_MS}, and the dispatcher stays. A removal must stop it before the cleanup. If not, the
+ * dispatcher can install Kata after the cleanup, with the templates of the cleanup, which are those of QEMU
+ * ({@link kataObjects}). The node Jobs have the dispatcher as their owner, so they go with it. The dispatcher labels each
+ * node before it starts the node's Job (`--claim-node-pending`), so the cleanup finds a node where the install stopped in
+ * the middle.
+ */
+async function stopInstall(
+  kube: Pick<KubeAdmin, "getJson" | "listJson" | "deleteObject">,
+  opts: ReadOpts & { log: (line: string) => void },
+  ctx: Ctx,
+): Promise<void> {
+  const was = await readOne<JobObject>(kube, DISPATCHER_REF, opts);
+  if (was === undefined || jobEnded(was) !== undefined) return;
+  opts.log(`kata: an install did not end; stopping its Job ${KATA_NAMESPACE}/${KATA_INSTALL_DISPATCHER} first`);
+  await kube.deleteObject({ ...DISPATCHER_REF, wait: true, ...ctx });
+  const now = opts.now ?? Date.now;
+  const started = now();
+  // A list that fails tells nothing: kata-deploy restarts containerd on the node, so the API can miss reads here.
+  const left = async (kind: "pod" | "job"): Promise<boolean> =>
+    (await kube.listJson<KubeObject>({ kind, namespace: KATA_NAMESPACE, ...ctx }).catch(() => undefined))?.some((o) =>
+      o.metadata.name.startsWith("kata-deploy-install-"),
+    ) ?? true;
+  // The pods first: the dispatcher's own pod can still make a node Job until it goes.
+  while ((await left("pod")) || (await left("job"))) {
+    if (now() - started >= STOP_WAIT_MS) {
+      throw new Error(`the Jobs and pods of the install did not go in ${STOP_WAIT_MS / 1000} s`);
+    }
+    await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
+
+/**
  * Remove the Kata that jr2 installed: kata-deploy's cleanup (a Job on each node with kata-deploy's label, which
  * removes /opt/kata's files, kata-deploy's entry in containerd's configuration and its drop-in, the module files and
  * the node labels, and restarts containerd), then the objects of the install. A Kata of another owner stays.
@@ -1150,6 +1185,7 @@ export async function uninstallKata(
   let why: string;
   try {
     m = await kataManifest();
+    await stopInstall(kube, { ...read, log: opts.log }, ctx);
     await kube.deleteObject({
       kind: "job",
       name: KATA_CLEANUP_DISPATCHER,

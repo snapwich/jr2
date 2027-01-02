@@ -410,21 +410,22 @@ what Docker access is on such a kernel.
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an Agent finds Docker's socket, and
   `docker info` tells it the rest.
 - **`jr2 cluster remove` removes jr2's Kata** (ADR-0019), with the other parts of the cluster, or alone from the nodes
-  of `-l`. It refuses while a pod uses the RuntimeClass `kata-jr2` on one of the nodes. The removal applies
-  kata-deploy's cleanup, waits for it, and deletes the objects of the manifest: the files in `/opt/kata`, kata-deploy's
-  entry in containerd's configuration and its drop-in, the module files, the node labels and the node annotation, the
-  RuntimeClass and the RBAC go, and with them the name `kata-jr2` in the cluster's record and its Proofs, and containerd
-  restarts once more on each such node. The cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty
-  `imports = []` line in containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the
-  modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and
-  `/run/lock` that the install made where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that
-  the install wrote. The folder `/run/kata` that Kata's runtime made also stays: with QEMU it is empty, and with Cloud
-  Hypervisor it keeps at most one folder of about 12 KiB for each pod that ran, until the node restarts. So does
-  `/run/kata-containers`, with the folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind,
-  `/run` is a tmpfs, so the parts in `/run` go when the node restarts. A Kata of another owner stays as it is. A step of
-  the removal that fails is a warning that names the step, the cause and what stays. When the cleanup does not end
-  Complete, the objects of the install stay, so that the cluster still reads as jr2's Kata and a later removal runs the
-  cleanup again. `jr2 down` removes no runtime from a node.
+  of `-l`. It refuses while a pod uses the RuntimeClass `kata-jr2` on one of the nodes. It stops an install that did not
+  end, so that no install runs after the cleanup. The removal applies kata-deploy's cleanup, waits for it, and deletes
+  the objects of the manifest: the files in `/opt/kata`, kata-deploy's entry in containerd's configuration and its
+  drop-in, the module files, the node labels and the node annotation, the RuntimeClass and the RBAC go, and with them
+  the name `kata-jr2` in the cluster's record and its Proofs, and containerd restarts once more on each such node. The
+  cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty `imports = []` line in containerd's
+  `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the modules `vhost`, `vhost_net` and
+  `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and `/run/lock` that the install made
+  where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that the install wrote. The folder
+  `/run/kata` that Kata's runtime made also stays: with QEMU it is empty, and with Cloud Hypervisor it keeps at most one
+  folder of about 12 KiB for each pod that ran, until the node restarts. So does `/run/kata-containers`, with the
+  folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind, `/run` is a tmpfs, so the parts in
+  `/run` go when the node restarts. A Kata of another owner stays as it is. A step of the removal that fails is a
+  warning that names the step, the cause and what stays. When the cleanup does not end Complete, the objects of the
+  install stay, so that the cluster still reads as jr2's Kata and a later removal runs the cleanup again. `jr2 down`
+  removes no runtime from a node.
 
 ## Considered options
 
