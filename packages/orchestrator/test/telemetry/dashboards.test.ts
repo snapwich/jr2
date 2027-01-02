@@ -476,6 +476,16 @@ test("rule 5: each attribute in a TraceQL query is one that jr2 sets, and each q
     assert.deepEqual(traceDefects(q.text), [], where(q));
 });
 
+test("a table of spans keeps the field traceIdHidden, which the link of a span id reads", () => {
+  const tables = DASHBOARDS.flatMap((d) => d.rows.flatMap((r) => r.panels)).filter(
+    (p) => p.datasource === "tempo" && p.body.type === "table",
+  );
+  assert.ok(tables.length > 0);
+  for (const p of tables)
+    for (const t of p.body.transformations as { options: { excludeByName: Record<string, boolean> } }[])
+      assert.ok(!("traceIdHidden" in t.options.excludeByName), `${p.title}: the link opens an empty query`);
+});
+
 // --- The checks themselves ---------------------------------------------------------------------------
 
 test("the kit's exact count of an interval is a reader of a counter, and the checks still read its selector", () => {
