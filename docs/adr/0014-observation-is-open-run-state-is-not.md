@@ -33,7 +33,8 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   ```
   start    POST /workflows/:name/runs, POST /workflows/:wrapper/charts/:name/runs
   read     GET /runs (summaries of the runs of its Workflows, live and ended), GET /runs/:id (the whole status),
-           GET /runs/:id/events, GET /runs/:id/conversations[/:iid[/events]] (the kept conversations, ADR-0023)
+           GET /runs/:id/events, GET /runs/:id/conversations[/:iid[/events]] (the kept conversations, ADR-0023),
+           GET /workflows/:name/code, GET /runs/:id/code (the code of the Scripts and the Queries, ADR-0090)
   answer   POST /runs/:id/gates/:gate/events, GET /gates (the open Gates it may answer), and the `gates` of GET /runs/:id
   cancel   POST /runs/:id/events (CANCEL)
   steer    POST /runs/:id/steering, GET /runs/:id/agents (the slot list { agent, open, steerable }, ADR-0002)
@@ -41,7 +42,8 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 
   `answer` alone opens a run's `gates` and their routing, and never its `context`: a person who answers a Gate reads the
   Gate's `meta`, which the author wrote for that person. So `GET /runs/:id` gives `read` the status and `answer` the
-  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. The run's Incidents, the
+  `gates`; with `answer` alone the answer is the run's observation (below) and its `gates`. The run's title says what
+  its input says ([ADR-0009](0009-cli-and-instance-interface.md)), so only `read` opens it. The run's Incidents, the
   figures of its Sandboxes and its Usage (`incidents`, `incidentsDropped`, `workspaces`, `usage`) are a part of the
   status, so only `read` opens them: a process name, a reason and a message are data of a Sandbox, a provider or the
   cluster, and a name on a row of the Usage is data of the author or of an Agent
@@ -67,6 +69,11 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   structure, and structure is already open at `/workflows/:name/machine`. So an observer learns nothing here it could
   not read from the Machine doc, except **which states are lit**. `observe()` is the one place that line is drawn, and
   `RunChild` has no context field at any depth — the redaction surface cannot grow by forgetting.
+
+- **The code of a Script or of a Query is not structure.** The Machine doc says that a state runs a Script, and which
+  calls a Query has, as it says the command and the host of each other Effect. The code of the function says more: how
+  the Workflow decides, and in what order it looks. So the doc has only an id for it, and the code is behind `read`, as
+  the command lines of a run are.
 
 - **Observation is scoped to one workflow**, because that is what an observer already knows (it is in the page's path).
   There is no listing of everything an Orchestrator happens to be running, and the feed serves **live runs only** —

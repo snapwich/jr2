@@ -54,6 +54,26 @@ Feature: The Console in a real browser
       When I submit the start form with "subject" set to "triage the queue"
       Then the rail lists a run of "intake"
 
+    Scenario: a run with a title shows it in the rail and above the graph, and the title finds it
+      ADR-0009: who starts a run can give it a title. It needs `read`, as the run's input does.
+      Given a fresh instance
+      And the instance also has the "intake" workflow
+      And the orchestrator is serving
+      When I open the Console at "/workflows/intake"
+      And I enter the Instance token
+      And I open the start form for "intake"
+      And I give the run the title "Triage the queue, 100%"
+      And I submit the start form with "subject" set to "the queue"
+      Then the rail shows the title "Triage the queue, 100%"
+      And the title "Triage the queue, 100%" shows above the graph
+      When I click "all runs of intake" in the rail
+      And I find the runs with "QUEUE, 100%"
+      Then the Runs page has 1 run
+      When I find the runs with "no such title"
+      Then the Runs page has 0 runs
+      When I sign out
+      Then no title shows
+
   Rule: an open gate gathers as a card, and delivering it moves the run
     ADR-0032: the gate inbox is frame-triggered — a card is a re-fetched fact, and its emptying
     is the SERVER's next answer, never bookkeeping the page did after a delivery.
@@ -99,6 +119,53 @@ Feature: The Console in a real browser
       And I open the Machine tab
       Then the seats show "review.working" as "agent:coder" sending "request_review"
       And the seats show "review.humanReview" as "gate" sending "approve"
+
+  Rule: the Machine tab says what each state is for, and where it goes
+    ADR-0032: the author's `description` of a state and of a transition is in the Machine's doc. The
+    Machine tab lists each state with its description, and a click on a box of the graph shows that
+    state: what it runs, and where each of its transitions goes and why. Structure, so tokenless.
+
+    Scenario: a click on a state shows its description and its transitions
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      When I open the Console at "/workflows/review"
+      And I open the Machine tab
+      Then the Machine tab says of the state "humanReview" "A person reads the summary and decides."
+      When I click the state "working"
+      Then the Machine tab shows the state "working"
+      And the Machine tab shows "The coder says that the work is complete."
+      When I go to the state "humanReview" from the Machine tab
+      Then the Machine tab shows the state "humanReview"
+      And the Machine tab shows "A person reads the summary and decides."
+
+    Scenario: an Effect that is no Script is a step of the run, and of its state
+      Given a fresh instance
+      And the instance also has the "intake" workflow
+      And the instance also has the "dispatcher" workflow
+      And the orchestrator is serving
+      And the dispatcher starts with '{"target":"intake","subject":"from a watcher"}'
+      When I open the Console at "/workflows/dispatcher"
+      And I enter the Instance token
+      And I select that run in the rail
+      And I open the Activity tab
+      Then the Activity tab has the step "intake" that ended "started"
+      When I open the Machine tab
+      And I go to the state "intake" from the list of the states
+      Then the Machine tab has the step "intake" that ended "started"
+
+    Scenario: a Query shows its calls to each reader, and its code to one with the token
+      Given a fresh instance
+      And the instance's mcp block declares no server
+      And the instance also has the "counted" workflow
+      And the orchestrator is serving
+      When I open the Console at "/workflows/counted"
+      And I open the Machine tab
+      And I go to the state "counting" from the list of the states
+      Then the Machine tab shows "search: POST https://search.test"
+      And the Machine tab shows no code
+      When I enter the Instance token
+      Then the Machine tab has the code of "workflows/counted.ts", with the line "await calls.search({ text: "
 
   Rule: the page shows only what the Caller's scopes allow
     ADR-0032, ADR-0078: the page asks `GET /whoami` what its credential may do, and renders a
@@ -155,9 +222,10 @@ Feature: The Console in a real browser
       And the gate card for "L-1" says when it opened
       And the Attention drawer shows no gate card for "S-1"
 
-  Rule: the rail lists the selected Workflow's ended runs under its live runs
-    ADR-0032: with `read`, the rail shows the runs that `GET /runs?status=ended` lists for the
-    Workflow, each with its status, under a heading.
+  Rule: the rail lists a few runs of the selected Workflow, and the Runs page lists each one
+    ADR-0032: with `read`, the rail shows the runs that matter now, live and ended, and a link to the
+    Runs page. The Runs page finds a run by its state, its time and its ID, and its filter is in the
+    address.
 
     Scenario: a run that ended is listed as ended, with its status
       Given a fresh instance
@@ -165,8 +233,96 @@ Feature: The Console in a real browser
       And I run "ping" with message "hi"
       When I open the Console at "/workflows/ping"
       And I enter the Instance token
-      Then the rail lists the ended runs of "ping" under their heading
+      Then the rail lists that ended run of "ping"
       And the rail shows the run as "done"
+
+    Scenario: the rail's link opens the Runs page, which a filter makes shorter, and a run opens from it
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      And I start the "review" workflow against the stub harness
+      And the agent calls "request_review" with summary "PR up"
+      When I open the Console at "/workflows/review"
+      And I enter the Instance token
+      And I click "all runs of review" in the rail
+      Then the address of the page is "/workflows/review/runs"
+      And the Runs page lists that run under "live" as "waits"
+      When I filter the runs by "Failed"
+      Then the Runs page has 0 runs
+      And the address of the page is "/workflows/review/runs?show=failed"
+      When I filter the runs by "Waits for a person"
+      And I find the runs that start with that run's ID
+      Then the Runs page has 1 run
+      When I open that run from the Runs page
+      Then the address names that run
+      When I go back
+      Then the Runs page has 1 run
+
+    Scenario: the Runs page of all the Workflows finds a run, and its Workflow is one of the filters
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      And I run "ping" with message "hi"
+      And I start the "review" workflow against the stub harness
+      When I open the Console at "/"
+      And I enter the Instance token
+      And I click "all runs ›" in the rail
+      Then the address of the page is "/runs"
+      And the Runs page has 2 runs
+      When I select the runs of "ping"
+      Then the address of the page is "/workflows/ping/runs"
+      And the Runs page has 1 run
+      When I select the runs of "all Workflows"
+      Then the address of the page is "/runs"
+      And the Runs page has 2 runs
+      When I filter the runs by "Live"
+      And I open that run from the Runs page
+      Then the address names that run
+      When I go back
+      Then the address of the page is "/runs?show=live"
+      And the Runs page has 1 run
+
+    Scenario: Runs above the graph is the runs of all the Workflows, and Graph goes back
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      And I run "ping" with message "hi"
+      And I start the "review" workflow against the stub harness
+      When I open the Console at "/workflows/review"
+      And I enter the Instance token
+      And I click "Runs" above the graph
+      Then the address of the page is "/runs"
+      And the Runs page has 2 runs
+      And the rail has no selected Workflow
+      When I click "Graph" above the graph
+      Then the address names that run
+
+    Scenario: with no token, the rail links to the live runs only, and marks the link of the page that shows
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator is serving
+      And I start the "review" workflow against the stub harness
+      When I open the Console at "/workflows/review"
+      Then the rail lists a run of "review"
+      And the rail has no link "all runs of review"
+      When I click "all live runs" in the rail
+      Then the address of the page is "/runs?show=live"
+      And the Runs page has 1 run
+      And the rail marks "all live runs" as the page that shows
+      When I open the Console at "/workflows/review"
+      And I enter the Instance token
+      Then the rail has the link "all runs of review"
+
+    Scenario: a link to the Runs page opens it on its filter, and a reader with no token sees the live runs
+      Given a fresh instance
+      And the orchestrator is serving
+      And I run "ping" with message "hi"
+      When I open the Console at "/workflows/ping/runs?show=incidents"
+      Then the Console says "To see the runs that ended, and to filter, enter a token"
+      When I enter the Instance token
+      Then the Runs page has 0 runs
+      When I filter the runs by "All"
+      Then the Runs page lists that run under "today" as "done"
 
   Rule: the run page shows the run's record: its Usage, its Incidents and its Workspaces' figures
     ADR-0087: with `read`, the Run tab shows the Usage of the selected run: the sum, then each
@@ -220,7 +376,8 @@ Feature: The Console in a real browser
   Rule: the address names what the page shows, and the graph opens an Agent's conversations
     ADR-0032: the address has the Workflow, the run and the conversation, so a person can send a
     link to it, and Back goes to what the page showed before. On the graph, the state that invokes
-    an Agent shows how many conversations the run has there, and a click on it opens them.
+    an Agent has a mark with the number of conversations that the run has there, and a click on the
+    mark opens them. A click on the rest of the box only selects the state.
 
     Background:
       Given a fresh instance
@@ -233,11 +390,14 @@ Feature: The Console in a real browser
         | prompt | Do the work.             |
         | text   | I will add the greeting. |
 
-    Scenario: a click on the Agent's state opens its conversation, and Back closes it
+    Scenario: a click on the mark of the Agent's state opens its conversation, and Back closes it
       When I open the Console at "/workflows/review"
       And I enter the Instance token
       And I select that run in the rail
       Then the address names that run
+      When I click the state "working"
+      Then the Machine tab shows the state "working"
+      And the bottom drawer is closed
       When I click the "1 conversation" mark of the state "working"
       Then the conversation shows "I will add the greeting."
       And the address names that run and the conversation "root/coder"

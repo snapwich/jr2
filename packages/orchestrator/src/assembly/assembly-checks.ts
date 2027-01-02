@@ -31,6 +31,7 @@ import {
   asMachine,
   customizeLine,
   partsOf,
+  type CarriedParts,
   placedEffectsOf,
   withCallsOf,
   workspacePodsOf,
@@ -599,16 +600,33 @@ function spendersOf(pod: ReturnType<typeof workspacePodsOf>[number], secret: str
   return undefined;
 }
 
+/** What the Machines carry, with the model that the config names for the titles of runs (ADR-0031): it
+ * runs at the Instance Harness, as the model of a `"none"` Agent does, so an Instance with `titles`
+ * has that Harness, the key of the model there, and the check of the model. */
+export function withTitles(carried: CarriedParts, config: Pick<JR2Config, "titles"> | undefined): CarriedParts {
+  const model = config?.titles?.model;
+  if (model === undefined) return carried;
+  const { models, servers } = carried.instanceHarness ?? { models: [], servers: [] };
+  return {
+    ...carried,
+    models: [...new Set([...carried.models, model])].sort(),
+    instanceHarness: { models: [...new Set([...models, model])].sort(), servers },
+  };
+}
+
 /**
  * What the registered Machines name for secret placement (ADR-0059, ADR-0068): every Effect and
  * every Workspace's pod, per route, and the models the Instance Harness hosts: those of the `"none"`
  * Agents and of every Open body that allows `"none"` (ADR-0070). `jr2 up` and the door build the same walk from the same Workflows.
  */
-export function placementWalkOf(workflows: readonly LoadedWorkflow[]): PlacementWalk {
+export function placementWalkOf(
+  workflows: readonly LoadedWorkflow[],
+  config?: Pick<JR2Config, "titles">,
+): PlacementWalk {
   // The walk's own `instanceHarness` (ADR-0068, ADR-0070): the models of the "none" Agents and of
   // every Open body that allows "none", so a Chart's minted "none" Agent has its key placed, or the
   // publish is refused, never a 401 mid-run.
-  const { instanceHarness } = partsOf(workflows.map((w) => w.machine));
+  const { instanceHarness } = withTitles(partsOf(workflows.map((w) => w.machine)), config);
   return {
     // Per route, not per Machine object: a Machine placed twice is checked where each copy runs.
     effects: workflows.flatMap((w) => placedEffectsOf(w.machine).map((effect) => ({ workflow: w.name, effect }))),
@@ -961,7 +979,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
   try {
     // The door has no `.env`: a key the host reads there is absent here, so the Egress refusals
     // are the host's alone (ADR-0084), as the `mcp` block's urls are.
-    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows));
+    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows, input.config));
   } catch (err) {
     lines.push(err instanceof Error ? err.message : String(err));
   }

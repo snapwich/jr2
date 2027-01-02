@@ -19,6 +19,11 @@ import type { DispatchedBy } from "../turns/registration.ts";
 export type RunSummary = {
   runId: string;
   workflow: string;
+  /** The run's title (ADR-0009): what its start gave, else what the model of `titles` wrote. Absent
+   * when it has none. */
+  title?: string;
+  /** The model of `titles` wrote the title. */
+  titleGenerated?: true;
   status: ShownStatus;
   reason?: string;
   startedBy?: RunStarter;
@@ -85,9 +90,17 @@ export type RunListQuery = {
   ended?: readonly EndedStatus[];
   workflow?: string;
   since?: string;
+  /** Only the runs that have each of these: an open Gate, or an Incident. */
+  has?: readonly RunFact[];
+  /** Only the runs whose id starts with this text, or whose title has it. */
+  find?: string;
   after?: { startedAt: string; runId: string };
   limit: number;
 };
+
+/** What `has` can ask of a run. An ended run has no open Gate. */
+const RUN_FACTS = ["gates", "incidents"] as const;
+export type RunFact = (typeof RUN_FACTS)[number];
 
 /** An ISO-8601 date, or a date and time with an optional zone. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
@@ -95,11 +108,20 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?
 /**
  * Read the query of `GET /runs`, or the refusal's text. `status` is `live` (the default), `ended`,
  * `all`, or a comma list of statuses and the two words; `since` is a duration back from `now`
- * (`"2h"`, `"7d"`) or an ISO-8601 time; `cursor` is a page's `next`; `limit` is 1 to
+ * (`"2h"`, `"7d"`) or an ISO-8601 time; `has` is a comma list of {@link RUN_FACTS}, and a run must
+ * have each one; `find` is the start of a run id, or a part of a title; `cursor` is a page's `next`; `limit` is 1 to
  * {@link RUNS_PAGE_MAX}.
  */
 export function parseRunListQuery(
-  q: { status?: string; workflow?: string; since?: string; cursor?: string; limit?: string },
+  q: {
+    status?: string;
+    workflow?: string;
+    since?: string;
+    has?: string;
+    find?: string;
+    cursor?: string;
+    limit?: string;
+  },
   now: number,
 ): RunListQuery | { error: string } {
   let live = false;
@@ -130,6 +152,14 @@ export function parseRunListQuery(
     // a time before 1970 is outside what `Date` can print at its far end.
     since = new Date(Math.max(at, 0)).toISOString();
   }
+  const has = new Set<RunFact>();
+  for (const word of (q.has ?? "").split(",").map((w) => w.trim())) {
+    if (word === "") continue;
+    const fact = RUN_FACTS.find((f) => f === word);
+    if (!fact) return { error: `has "${word}" is not one jr2 filters by — use ${RUN_FACTS.join(", ")}` };
+    has.add(fact);
+  }
+  const find = q.find?.trim();
   let after: RunListQuery["after"];
   if (q.cursor !== undefined) {
     after = decodeCursor(q.cursor);
@@ -147,9 +177,16 @@ export function parseRunListQuery(
     ...(ended.size ? { ended: [...ended] } : {}),
     ...(q.workflow !== undefined && q.workflow !== "" ? { workflow: q.workflow } : {}),
     ...(since !== undefined ? { since } : {}),
+    ...(has.size ? { has: [...has] } : {}),
+    ...(find ? { find } : {}),
     ...(after ? { after } : {}),
     limit,
   };
+}
+
+/** Whether `find` finds this run: its id starts with the text, or its title has it, in any case. */
+export function isFound(run: { runId: string; title?: string }, find: string): boolean {
+  return run.runId.startsWith(find) || (run.title?.toLowerCase().includes(find.toLowerCase()) ?? false);
 }
 
 /** The cursor after `run`: its start and its id, which order the listing. Opaque to a reader. */

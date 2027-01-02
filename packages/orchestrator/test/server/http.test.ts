@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { setup } from "xstate";
 import { RunHost } from "../../src/runs/run-host.ts";
-import { DISPATCHED_BY_HEADER, KEY_ONLY_HEADER } from "../../src/turns/registration.ts";
+import { DISPATCHED_BY_HEADER, KEY_ONLY_HEADER, TITLE_HEADER } from "../../src/turns/registration.ts";
 import { createApp } from "../../src/server/http.ts";
 import { KIT_VERSION } from "../../src/config/config.ts";
 import { admittedIid, codingDef, gatedDef, mkStore, MockFlueClient, waitFor } from "../_fixtures.ts";
@@ -661,6 +661,33 @@ test("GET /workflows/:name/runs/:runId/machine: the run's bound Machine; 404 for
   // Only through the Workflow the run is of, as the per-run feed (open band).
   assert.equal((await app.request(`/workflows/coding/runs/${runId}/machine`)).status, 404);
   assert.equal((await app.request(`/workflows/other/runs/${runId}/machine`)).status, 404);
+});
+
+test("the jr2-title header gives the run its title, percent-encoded, and the run's input does not have it (ADR-0009)", async () => {
+  const { host, app } = await mkApp();
+  host.register(gatedDef());
+  const titled = (value: string, more: Record<string, string> = {}): RequestInit => ({
+    method: "POST",
+    headers: { "content-type": "application/json", [TITLE_HEADER]: value, ...more },
+    body: "{}",
+  });
+  const res = await app.request("/workflows/gated/runs", titled(encodeURIComponent("Größe 100%")));
+  assert.equal(res.status, 201);
+  const { runId } = (await res.json()) as { runId: string };
+  const status = (await (await app.request(`/runs/${runId}`)).json()) as Record<string, unknown>;
+  assert.equal(status.title, "Größe 100%");
+  const list = (await (await app.request("/runs")).json()) as { runs: Array<Record<string, unknown>> };
+  assert.equal(list.runs.find((r) => r.runId === runId)?.title, "Größe 100%");
+  assert.ok(!(await (await app.request("/workflows/gated/runs")).text()).includes("100%"), "not in the open band");
+
+  const bad = await app.request("/workflows/gated/runs", titled("100%"));
+  assert.equal(bad.status, 400);
+  assert.match(((await bad.json()) as { error: string }).error, /jr2-title header is percent-encoded/);
+  // A repeat of a start answers the run that it started, and its title stays.
+  const key = { [DISPATCHED_BY_HEADER]: dispatchedBy("k-title") };
+  const first = (await (await app.request("/workflows/gated/runs", titled("one", key))).json()) as { runId: string };
+  assert.equal((await app.request("/workflows/gated/runs", titled("two", key))).status, 200);
+  assert.equal(host.status(first.runId)?.title, "one");
 });
 
 // ---- The idempotency key at the door (ADR-0071) -------------------------------------------------

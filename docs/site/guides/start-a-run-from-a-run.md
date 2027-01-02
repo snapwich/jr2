@@ -35,6 +35,18 @@ converged — `jr2 run <workflow>` when ready
 `input` schema of the slot with the input that `triage` declares. When they do not agree, it stops before it changes the
 cluster.
 
+### Give the new run a title
+
+A list of runs shows a run by its [title](../reference/glossary.md#run-title). Give `dispatch` a `title`: a text, or a
+function of the input of the slot:
+
+```ts
+dispatch("triage", { input: door, title: (input) => input.request });
+```
+
+jr2 makes one line of it, and cuts it at 120 characters. When the function throws or gives `undefined`, the run starts
+with no title from the slot.
+
 ## Start the runs
 
 Start the run of `intake` in one terminal. It stays at its Gate, `listening`, until you send `close`:

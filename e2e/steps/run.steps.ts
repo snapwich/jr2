@@ -24,6 +24,14 @@ When("I start the {string} workflow detached", async function (this: E2EWorld, w
   this.runId = this.resultJson<{ runId: string }>().runId;
 });
 
+When(
+  "I start the {string} workflow detached with the input {string}",
+  async function (this: E2EWorld, wf: string, input: string): Promise<void> {
+    await this.runCli(["run", wf, "--input", input, "--detach"]);
+    this.runId = this.resultJson<{ runId: string }>().runId;
+  },
+);
+
 When("I list the runs", async function (this: E2EWorld): Promise<void> {
   await this.runCli(["runs"]);
 });

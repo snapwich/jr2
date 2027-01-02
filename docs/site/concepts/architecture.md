@@ -88,9 +88,10 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 :::
 
 The [Instance Custodian](../reference/glossary.md#instance-custodian) and the Repo cache exist only when a Machine of
-the Instance needs them. The sections below tell when. No Service routes to a Sandbox, and a Sandbox admits no
-connection. Its guest agent, the first process of the `sandbox` container, connects out to the Harness and the Effector
-of its own Custodian. The Fence lets the Sandbox send only to that Custodian.
+the Instance needs them. The config can also need the Instance Custodian, for a Hook or for
+[`titles`](../reference/config.md#titles). The sections below tell when. No Service routes to a Sandbox, and a Sandbox
+admits no connection. Its guest agent, the first process of the `sandbox` container, connects out to the Harness and the
+Effector of its own Custodian. The Fence lets the Sandbox send only to that Custodian.
 [The network of a Sandbox](workspaces.md#the-network-of-a-sandbox) shows each way in and out of it.
 
 A Sandbox pod can also have a [User Container](../reference/glossary.md#user-container), when its `workspace()` names
@@ -203,7 +204,9 @@ The Instance Custodian is the Custodian that serves no Sandbox. It is one Statef
 
 - **The [Instance Harness](../reference/glossary.md#instance-harness)** runs each Turn of a Menu-only Agent
   (`workspace: "none"`). It has no Worktree and runs no program of an Agent, so its Agents can use only remote MCP
-  servers. It keeps each conversation while a live run holds it. `jr2 up` adds it when a Machine has a Menu-only Agent.
+  servers. It keeps each conversation while a live run holds it. It also asks the model of
+  [`titles`](../reference/config.md#titles) for the titles of runs. `jr2 up` adds it when a Machine has a Menu-only
+  Agent, or when the config has `titles`.
 - **The [Instance Effector](../reference/glossary.md#instance-effector)** runs each `http` Effect that reads no Worktree
   file, each `mcp` Effect, each call of a Query, and each `dispatch` that starts a run on a different Orchestrator. It
   holds the token of each MCP server that an `mcp` Effect calls, and the Caller token for that Orchestrator, as Effect

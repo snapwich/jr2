@@ -187,6 +187,8 @@ export default defineConfig({
     "lfs.jr2-e2e-seed.svc.cluster.local:80",
     ...(process.env.JR2_ECHO_URL ? [new URL(process.env.JR2_ECHO_URL).host] : []),
   ],
+  // The titles of runs (ADR-0031): the scripted model answers each question at once, with one title.
+  titles: { model: "fake/model-title" },
   harness: {
     provider: {
       id: "fake",
@@ -202,7 +204,10 @@ export default defineConfig({
       // (ADR-0036). These are properties of the model, and this model is ours. Its `rates` (US
       // dollars for each million tokens) price each answer: the scripted model reports 100 tokens
       // in and 10 out for each streamed answer, so one answer costs $0.00045 (ADR-0087).
-      models: { "model-x": { contextWindow: 200_000, maxTokens: 4096, rates: { input: 3, output: 15 } } },
+      models: {
+        "model-x": { contextWindow: 200_000, maxTokens: 4096, rates: { input: 3, output: 15 } },
+        "model-title": { contextWindow: 200_000, maxTokens: 4096 },
+      },
     },
     // pi's catalog provider `anthropic` moved to the scripted Anthropic Messages model (ADR-0059,
     // ADR-0086): the model of each Agent whose guest harness is Claude Code

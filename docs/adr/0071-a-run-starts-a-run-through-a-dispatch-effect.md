@@ -59,7 +59,9 @@ composition and does not replace it. The two uses stay two mechanisms.
   `read` for that Workflow too. The start carries the first Caller of the calling run's `startedBy` chain as
   `onBehalfOf`, in the header `jr2-on-behalf-of`, which the other Instance records and does not check: that Caller's own
   `onBehalfOf`, else the name that jr2 shows, else `<via>/<name>`. A chain that jr2 started, or a text that is not
-  printable ASCII of at most 256 characters, sends no claim.
+  printable ASCII of at most 256 characters, sends no claim. The slot's `title`, a text or a function of the input,
+  gives the new run its title, in the header `jr2-title` ([ADR-0009](0009-cli-and-instance-interface.md)); a function
+  that throws gives none, and the run starts.
 - **Two settlements, `started` by default, and every outcome is output.** `{ outcome: "started", run }` settles when the
   Orchestrator accepts the run; the watcher goes round again. `wait: true` settles
   `{ outcome: "settled", run, status, output }` when that run ends, `status` in the store's own words (`done`, `failed`,

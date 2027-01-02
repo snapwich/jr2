@@ -377,7 +377,7 @@ test("the end goes out until the Harness takes it; when it cannot, it is on the 
 
 // --- The programs of the status ----------------------------------------------------------------------------------------
 
-test("the row has the newest 20 programs with how each ended, and no argument of one", async () => {
+test("the row has the newest 20 programs with how each ended, and its command line", async () => {
   const h = harness({
     readCall: async (_id, n) =>
       n === 30
@@ -389,16 +389,31 @@ test("the row has the newest 20 programs with how each ended, and no argument of
   const s = seatOf();
   const handler = made(h.ports, s.seat);
   for (let n = 1; n <= 30; n++)
-    await handler.ask(request(n, program(n === 28 ? `a\u001b[31m${"x".repeat(200)}` : "npm", "--token=1")));
+    await handler.ask(request(n, program(n === 28 ? `a\u001b[31m${"x".repeat(200)}` : "npm", "--loglevel=1")));
   const { run, started, list } = s.programs()!;
   assert.deepEqual([run, started, list.length, list[0]!.n], [1, 30, 20, 11]);
   assert.deepEqual(list.slice(-2), [
-    { n: 29, program: "npm", outcome: "timeout" },
-    { n: 30, program: "npm", outcome: "killed", signal: "SIGKILL" },
+    { n: 29, program: "npm", line: "npm --loglevel=1", outcome: "timeout" },
+    { n: 30, program: "npm", line: "npm --loglevel=1", outcome: "killed", signal: "SIGKILL" },
   ]);
   assert.match(list[17]!.program, /^a \[31mx+…$/);
   assert.equal(list[17]!.program.length, 101);
-  assert.ok(!JSON.stringify(list).includes("token"));
+});
+
+test("a command line shows each argument apart, on one line, and a long one is cut", async () => {
+  const s = seatOf();
+  const handler = made(harness({ readCall: async () => answerOf({ outcome: "exited", code: 0 }) }).ports, s.seat);
+  const lines: [string[], string][] = [
+    [["git", "commit", "-m", "it's\ndone"], "git commit -m 'it'\\''s done'"],
+    [["sh", "-c", "echo $HOME", ""], "sh -c 'echo $HOME' ''"],
+    [["git", "show", "HEAD~1:a/b.ts"], "git show HEAD~1:a/b.ts"],
+    [["node", "-e", "x".repeat(9000)], `node -e ${"x".repeat(992)}…`],
+  ];
+  for (const [i, [argv]] of lines.entries()) await handler.ask(request(i + 1, program(argv[0]!, ...argv.slice(1))));
+  assert.deepEqual(
+    s.programs()!.list.map((p) => p.line),
+    lines.map(([, line]) => line),
+  );
 });
 
 test("each program tells its end one time: also one that the list dropped, one that the pod asks again for, and one that the end of the run stops (ADR-0087)", async () => {

@@ -1108,6 +1108,34 @@ export type TracesConfig = {
   endpoint: string;
 };
 
+/**
+ * The model that writes the title of a run (ADR-0031). A title that the start of the run gives is the
+ * only title, and then jr2 does not ask the model. A run that got no title gets one from this model
+ * after its start, and does not wait for it. The model reads the name and the description of the
+ * Workflow and the run's input, so use one that may read the input of each of your Workflows. A run
+ * with no input gets no title. When no title comes, the run shows its ID.
+ *
+ * The call goes through the Instance Harness, so `jr2 up` converges the Instance Custodian. A small
+ * and fast model is enough. Its cost is not in the Usage of the run: the log of the Instance Harness
+ * has the tokens and the cost of each title.
+ *
+ * When the config loads, a bad field is refused: `<file> at titles.<field>: <problem>`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "@jr2/orchestrator";
+ *
+ * export default defineConfig({ titles: { model: "anthropic/claude-haiku-5-5" } });
+ * ```
+ */
+export type TitlesConfig = {
+  /** The model, as `<provider>/<modelId>`, as an Agent names one. `jr2 up` checks it as it checks the
+   * model of an Agent, so it must be able to call a tool. A literal; required. */
+  model: string;
+};
+
+const TITLES_HINT = 'titles is { model: "<provider>/<modelId>" } (ADR-0031)';
+
 const TRACES_HINT = 'traces is { endpoint: "http://<host>:4318" }, a literal URL (ADR-0087)';
 
 /** The ports to which `fetch` refuses to connect (the "bad ports" of the WHATWG Fetch standard). An
@@ -1271,6 +1299,10 @@ export type JR2Config = {
   /** The OTLP/HTTP receiver to which the Orchestrator sends the spans of each run. Default: none;
    * the Orchestrator sends no span. See {@link TracesConfig}. */
   traces?: TracesConfig;
+  // The one model that the Instance itself names, and not an Agent's definition (ADR-0018, ADR-0031).
+  /** The model that writes the title of each run that got none at its start. Default: none; such a
+   * run shows its ID. See {@link TitlesConfig}. */
+  titles?: TitlesConfig;
   // Deployment-varying — resolve from env (ADR-0019).
   /** The image registry prefix to which `jr2 up` pushes the images that it builds, such as
    * `registry.example.com/team`. It changes between deployments, so read it from `process.env`
@@ -1383,6 +1415,23 @@ export function defineConfig(c: JR2Config): JR2Config {
   return c;
 }
 
+/** `titles`' SHAPE (ADR-0031): one model, as `<provider>/<modelId>`. */
+export function checkTitles(titles: unknown, where: string): void {
+  if (typeof titles !== "object" || titles === null || Array.isArray(titles)) {
+    throw new Error(`${where} at titles: expected an object — ${TITLES_HINT}`);
+  }
+  for (const key of Object.keys(titles)) {
+    if (key !== "model") throw new Error(`${where} at titles.${key}: not a field — ${TITLES_HINT}`);
+  }
+  const { model } = titles as { model?: unknown };
+  if (typeof model !== "string" || !/^[^/\s]+\/\S+$/.test(model)) {
+    throw new Error(
+      `${where} at titles.model: ${JSON.stringify(model)} is not a <provider>/<modelId> — the Orchestrator reads this ` +
+        `file in its pod with no .env, so write the model as a literal — ${TITLES_HINT}`,
+    );
+  }
+}
+
 /**
  * Load an instance's `jr2.config.ts` (default export). Absent file → undefined (an instance
  * can boot configless); a file that fails to IMPORT throws — a broken config must be loud,
@@ -1415,6 +1464,7 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
   if (mod.default.metrics !== undefined) checkMetrics(mod.default.metrics, file);
   if (mod.default.traces !== undefined) checkTraces(mod.default.traces, file);
+  if (mod.default.titles !== undefined) checkTitles(mod.default.titles, file);
   return mod.default;
 }
 

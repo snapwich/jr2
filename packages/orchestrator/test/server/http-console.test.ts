@@ -7,11 +7,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
-import { setup, emit } from "xstate";
+import { setup, emit, type AnyStateMachine } from "xstate";
 import { z } from "zod";
 import { RunHost } from "../../src/runs/run-host.ts";
 import { createApp } from "../../src/server/http.ts";
 import { jr2Setup } from "../../src/authoring/setup.ts";
+import { script } from "../../src/effects/script-effect.ts";
+import { callerTokenDigest, createAuthenticator, mintCallerToken, mintInstanceToken } from "../../src/config/tokens.ts";
 import { admittedIid, codingDef, gatedDef, mkStore, MockFlueClient, pipelineDef, waitFor } from "../_fixtures.ts";
 import type { MachineDoc } from "../../src/runs/machine-doc.ts";
 
@@ -60,6 +62,54 @@ test("GET /workflows/:name/machine serves the registered Machine's structure", a
   assert.ok(doc.transitions.length > 0, "transitions present");
 });
 
+test("the code of a Script or a Query needs `read` on its Workflow, and an ended run keeps the code that it ran (ADR-0014, ADR-0090)", async () => {
+  const counting = (fn: () => Promise<number>) =>
+    jr2Setup({ actors: { count: script(fn, { output: z.number() }) } }).createMachine({
+      id: "counting",
+      initial: "waits",
+      states: { waits: { after: { 600_000: "counts" } }, counts: { invoke: { src: "count", onDone: "waits" } } },
+    }) as unknown as AnyStateMachine;
+  const def = (machine: AnyStateMachine) => ({ name: "counting", machine, provide: () => ({}) });
+  const store = await mkStore();
+  const first = new RunHost({ store });
+  first.register(def(counting(async () => 1)));
+  const { runId } = await first.start("counting");
+  await first.cancel(runId);
+
+  const reader = mintCallerToken();
+  const other = mintCallerToken();
+  const host = new RunHost({ store });
+  host.register(def(counting(async () => 2)));
+  const app = createApp(
+    host,
+    createAuthenticator({
+      instanceToken: mintInstanceToken(),
+      signingKey: Buffer.alloc(32, 7),
+      namedTokens: () => [
+        { name: "reader", digest: callerTokenDigest(reader), may: { read: ["counting"] } },
+        { name: "other", digest: callerTokenDigest(other), may: { read: ["coding"], start: ["counting"] } },
+      ],
+    }),
+  );
+  const ask = (path: string, token?: string) =>
+    app.request(path, token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } });
+
+  for (const [machine, code, text] of [
+    ["/workflows/counting/machine", "/workflows/counting/code", "async () => 2"],
+    [`/workflows/counting/runs/${runId}/machine`, `/runs/${runId}/code`, "async () => 1"],
+  ] as const) {
+    const doc = (await (await ask(machine)).json()) as MachineDoc;
+    assert.equal(doc.code, undefined, "the open band has the ids alone");
+    const effect = doc.root.states[1]!.invoke[0]!.effect!;
+    assert.ok(effect.kind === "script");
+    assert.ok(!JSON.stringify(doc).includes("async"));
+    assert.equal((await ask(code)).status, 401);
+    assert.equal((await ask(code, other)).status, 403);
+    assert.deepEqual(await (await ask(code, reader)).json(), { code: { [effect.code!]: { text } } });
+  }
+  assert.equal((await ask("/runs/nope/code", reader)).status, 404);
+});
+
 test("GET /workflows/:name/machine on an unknown workflow is a 404", async () => {
   const app = await mkApp();
   const res = await app.request("/workflows/nope/machine");
@@ -75,7 +125,14 @@ test("a browser's Accept gets the Console shell on both page addresses", async (
   const app = await mkApp();
   // The shell for ANY name, known or not: the browser reads the workflow from the path, and an
   // unknown one surfaces in-page via its 404'd /machine fetch.
-  for (const path of ["/", "/workflows/coding", "/workflows/not-a-workflow", "/workflows/coding/runs/any"]) {
+  for (const path of [
+    "/",
+    "/workflows/coding",
+    "/workflows/not-a-workflow",
+    "/runs",
+    "/workflows/coding/runs",
+    "/workflows/coding/runs/any",
+  ]) {
     const res = await app.request(path, BROWSER_ACCEPT);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") ?? "", /text\/html/);
@@ -84,6 +141,12 @@ test("a browser's Accept gets the Console shell on both page addresses", async (
     assert.match(shell, /id="root"/);
     assert.match(shell, /\/assets\/main\.ts/);
   }
+});
+
+test("JSON /workflows/:name/runs stays the open list of the live runs", async () => {
+  const res = await (await mkApp()).request("/workflows/coding/runs");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), []);
 });
 
 test("JSON /workflows/:name/runs/:runId is a 404 that names where the run's status is", async () => {
@@ -589,7 +652,7 @@ test("a failed run's status has its own color in the Console, not the red of err
   const app = await mkApp();
   const css = await (await app.request("/assets/style.css")).text();
   const colorOf = (status: string): string | undefined =>
-    new RegExp(`\\.run-status\\.status--${status}\\s*\\{\\s*color:\\s*([^;]+);`).exec(css)?.[1]?.trim();
+    new RegExp(`\\.status--${status}\\s*\\{\\s*color:\\s*([^;]+);`).exec(css)?.[1]?.trim();
   assert.ok(colorOf("failed"), "status--failed has a color rule");
   assert.notEqual(colorOf("failed"), colorOf("error"));
   assert.notEqual(colorOf("failed"), colorOf("done"));

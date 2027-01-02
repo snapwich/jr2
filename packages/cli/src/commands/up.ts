@@ -1235,7 +1235,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     ctx,
     envFromKeys,
     secretKeys,
-    // Every bound Agent's model, and every model an Open body allows a Chart's own Agents (ADR-0070).
+    // Every bound Agent's model, the model of `titles` (ADR-0031), and every model an Open body allows a Chart's own Agents (ADR-0070).
     models: carried.models,
     caBundle: caPem,
   });
@@ -1963,6 +1963,7 @@ export async function up(args: string[], io: Io): Promise<number> {
             `chart wrapper${noneWrappers.length === 1 ? "" : "s"} ${noneWrappers.map((n) => `"${n}"`).join(", ")} allow${noneWrappers.length === 1 ? "s" : ""} workspace: "none"`,
           ]
         : []),
+      ...(config.titles ? [`\`titles\` has ${config.titles.model} write the titles of runs`] : []),
     ];
     const effectorPlan = placements.instance;
     if (effectorPlan !== undefined) {

@@ -46,6 +46,7 @@ import { bundleHandoff } from "../handoff/handoff-bundle.ts";
 import { landingOf } from "../handoff/handoff-land.ts";
 import { sandboxSeatFacts, standingBriefing } from "../turn/briefing.ts";
 import { admissionFault, modelsFor } from "../provider/provider.ts";
+import { writeTitle } from "../provider/title.ts";
 import { guestAdmissionFault } from "../claude-code/guest-admission.ts";
 import { McpHost } from "../mcp/mcp.ts";
 import { loadHarnessSpec, mcpAdmissionFault } from "../wire/spec.ts";
@@ -72,7 +73,7 @@ import {
   type CustodianPorts,
 } from "./custodian-wire.ts";
 import type { KeyCert } from "@jr2/agent-protocol/key-cert";
-import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
+import { INSTANCE_PLACEMENT, type TitleRequest } from "@jr2/agent-protocol/wire";
 
 process.title = "jr2-harness";
 
@@ -311,7 +312,28 @@ const harnessWire = harnessServer({
     guestAdmissionFault(models, resolved, children !== undefined) ??
     mcpAdmissionFault(resolved, harness, children !== undefined),
   frameExists: frameExistsIn(children),
-  ...(menuOnly ? { menuOnly: true } : {}),
+  ...(menuOnly
+    ? {
+        menuOnly: true,
+        checkTitle: (model: string) => admissionFault(models, { model }),
+        // The cost of a title is in no run's Usage (ADR-0087), so this line says it. The title is the
+        // run's data, and is not in the log.
+        title: async (ask: TitleRequest) => {
+          const { title, answer } = await writeTitle(models, ask);
+          console.error(
+            logLine("harness", [
+              ["action", "title"],
+              ["workflow", ask.workflow],
+              ["model", ask.model],
+              ["input", answer.usage.input + answer.usage.cacheRead + answer.usage.cacheWrite],
+              ["output", answer.usage.output],
+              ["cost", answer.usage.cost.total],
+            ]),
+          );
+          return title;
+        },
+      }
+    : {}),
   // The gate is the TLS of 8443 (ADR-0058): a request reaches this app only on a connection that
   // proved the Orchestrator's key.
   keepSend: keepSendOver(menu),

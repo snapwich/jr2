@@ -78,6 +78,8 @@ import {
   type KillCause,
   type LiveConversation,
   type LiveSetResponse,
+  type TitleRequest,
+  type TitleResponse,
   type KilledProcess,
   type MemoryKillsResponse,
   type NotKeptResponse,
@@ -148,6 +150,11 @@ export type HarnessAppDeps = {
    * on its Workspace's Harness or nowhere. Omitted (the Harness of a Custodian), every definition admits.
    */
   menuOnly?: boolean;
+  /** Asks a model for the title of a run (ADR-0031): `writeTitle` in `custodian-main.ts`. Given to the
+   * Instance Harness alone; absent, `POST /title` is a 403. Throws when no title came. */
+  title?: (ask: TitleRequest) => Promise<string>;
+  /** Why no model of this name can write a title, or undefined: a 400, which no retry helps. */
+  checkTitle?: (model: string) => string | undefined;
   /** Where echo lines land — the pod log (`process.stdout`) unless a test collects them. */
   echoOut?: PrinterOut;
   /** Run the attach (ADR-0063) — `attach.ts`'s `attacher()` in production, a stub in wire tests.
@@ -567,6 +574,27 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   // rendering is this side's craft (printer.ts), so the wire never carries preformatted strings.
   // Rendering is total: an event the renderer does not recognize prints nothing and fails
   // nothing, because the log is a courtesy view and the feed remains the record.
+  // The title of a run (ADR-0031): one question to a model, which keeps nothing here. A drain waits for
+  // no title: the Orchestrator asks the next Harness, as the 503 tells it to.
+  app.post("/title", async (c) => {
+    if (!deps.title) {
+      return c.json({ error: "only the Instance Harness writes the titles of runs (ADR-0031)" }, 403);
+    }
+    if (draining) return c.json({ error: "the Harness is draining for shutdown (ADR-0031)" }, 503);
+    const ask = titleRequestOf(await c.req.json().catch(() => undefined));
+    if (!ask) {
+      return c.json({ error: "the title body must be { model, workflow, description?, input }, each a text" }, 400);
+    }
+    const fault = deps.checkTitle?.(ask.model);
+    if (fault) return c.json({ error: fault }, 400);
+    try {
+      return c.json<TitleResponse>({ title: await deps.title(ask) });
+    } catch (err) {
+      // A Harness that began to drain meanwhile: the next one can answer.
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, draining ? 503 : 502);
+    }
+  });
+
   app.post("/echo", async (c) => {
     const body = (await c.req.json().catch(() => undefined)) as { events?: unknown } | undefined;
     if (!body || !Array.isArray(body.events)) {
@@ -887,6 +915,15 @@ export async function sendLastBatches(keepers: readonly ConversationKeeper[], ms
     over = true;
     clearTimeout(timer);
   }
+}
+
+/** A `POST /title` body, or undefined for one that is not. */
+function titleRequestOf(body: unknown): TitleRequest | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { model, workflow, description, input } = body as Record<string, unknown>;
+  if (typeof model !== "string" || typeof workflow !== "string" || typeof input !== "string") return undefined;
+  if (description !== undefined && typeof description !== "string") return undefined;
+  return { model, workflow, input, ...(description !== undefined ? { description } : {}) };
 }
 
 /** The live set's conversations, or undefined for a body that is not one. All-or-nothing: a

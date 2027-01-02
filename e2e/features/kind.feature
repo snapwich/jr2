@@ -1496,9 +1496,10 @@ Feature: a workspace() run drives a real Sandbox on kind
     Scenario: a workflow with no Workspace runs its Agent on the Instance Harness
       Given the kind instance is serving
       Then the Instance Custodian runs the Instance Harness, its proxy and the Instance Effector, and its policy admits the Orchestrator alone
-      When I start the "advised" workflow detached
+      When I start the "advised" workflow detached with the input '{"topic":"the next release"}'
       Then the model was offered "advise" from the Menu and no Working tools
       And the Instance Harness holds the "advisor" conversation of the run's root Machine
+      And the model of `titles` read "the next release" and wrote the title of the run
       When the model answers "advise" with summary "ship it"
       Then the run's status shows "done"
       And no Sandbox was provisioned for the run

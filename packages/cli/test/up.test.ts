@@ -5139,6 +5139,22 @@ function findInstanceHarness(w: World): { statefulSet?: Record<string, any>; ser
   return {};
 }
 
+test('`titles` in the config converges the Instance Custodian and checks its model, with no "none" Agent (ADR-0031)', async () => {
+  const plain = { coder: { model: "anthropic/claude-x" } };
+  const without = mkWorld(await mkInstance(`export default { name: "myinst" };\n`, "myinst", plain));
+  assert.equal(await up(["--yes"], without.io), 0);
+  const custodian = (w: World): boolean =>
+    w.kube.applied.some((m) => m.includes(`"kind":"StatefulSet"`) && m.includes(`"name":"jr2-instance-custodian"`));
+  assert.ok(!custodian(without), "no Instance Harness with no need for one");
+
+  const config = `export default { name: "myinst", titles: { model: "anthropic/claude-title" } };\n`;
+  const w = mkWorld(await mkInstance(config, "myinst", plain));
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(custodian(w));
+  assert.match(w.err.join("\n"), /`titles` has anthropic\/claude-title write the titles of runs/);
+  assert.match(w.err.join("\n"), /provider: .*anthropic\/claude-title/);
+});
+
 test("the Orchestrator's readiness probe sets a period — a ~1s boot must not be billed as a 10s rollout wait", async () => {
   const root = await mkInstance(`export default { name: "myinst" };\n`, "myinst", DECISIONER_AGENTS);
   const w = mkWorld(root);

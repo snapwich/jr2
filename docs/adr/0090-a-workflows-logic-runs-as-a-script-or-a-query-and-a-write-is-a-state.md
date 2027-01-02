@@ -116,10 +116,18 @@ never holds a secret, and that does not weaken the rule that an Effect with a ri
   program is a plain value.
 - **A Script is not Workspace code, and each program that it starts is.** Each value that a Script reads from the
   Sandbox is the word of the Sandbox.
-- **The output has no list of the programs.** `jr2 status` shows the programs that a Script started and how each ended:
-  the newest 20 of its newest run, for the newest 20 Scripts of the run that ended and each one that still runs. The
-  status has each Script and each Query that runs now and the newest 50 that ended, and it counts the older ones,
-  because a look or a loop makes one with each pass.
+- **The output has no list of the programs.** The status of the run, behind `read` (ADR-0014), has the command line of
+  each program that a Script started, cut at 1000 characters, and how it ended: the newest 20 of its newest run, for the
+  newest 20 Scripts of the run that ended and each one that still runs. The status has each Script and each Query that
+  runs now and the newest 50 that ended, and it counts the older ones, because a look or a loop makes one with each
+  pass. The command line is there because a person who validates a run asks first what it did, and the feed keeps
+  nothing. So an author gives no token as an argument: a Script holds no secret of jr2's, but it can read a file of the
+  Sandbox that has one. The `env`, the `stdin` and the output of a program are not in the status.
+- **A person reads the code of a Script and of a Query in the Console**, behind `read` (ADR-0032). It is the text that
+  the author wrote. Node keeps the place of each character when it takes the types off, so jr2 finds the function in the
+  files of the Assembly and cuts the same place out of the file. It gives the text that Node has, with no types and no
+  file, for a function of a package and for one that is in two places. Rejected: make the author name the file, which a
+  move of the file makes false; and a build step that records it, because an Assembly has none (ADR-0069).
 - **`pin: true` runs the programs on a commit.** The input then has `sha`, the full commit id, and `worktree`, which
   says the Repo Slot: a Worktree that a cut made, or the default Worktree of the slot, which needs no cut, because the
   Effector takes the commit by its id and reads no branch and no file of the Worktree (ADR-0068). The function gets

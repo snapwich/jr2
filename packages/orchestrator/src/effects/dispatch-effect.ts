@@ -64,6 +64,8 @@ import {
   type EffectorPortFactory,
 } from "./effector-wire.ts";
 import { OPEN_SECRET, secret, type NamedSecret } from "./http-parts.ts";
+import { orchestratorLine, errorOf } from "../lib/log.ts";
+import { encodeTitle, titleFrom, titleOf } from "../lib/run-title.ts";
 import { boundRun, type AnyActorSystem, type DispatchedBy } from "../turns/registration.ts";
 import { open } from "../turns/open.ts";
 import { effectWaits, machineOf } from "./effect-waits.ts";
@@ -90,6 +92,11 @@ export type DispatchDefinition<S extends z.ZodObject | undefined = undefined> = 
    * which the composer binds with `customize(<import>, { effects: { <slot>: { target: { url, token
    * } } } })`. Without it, the run starts in this Orchestrator. */
   target?: { url: string; token: NamedSecret } | typeof open;
+  /** The title of the new run, which the Console and `jr2 runs` show: a text, or a function of the
+   * input that gives one. One line of at most 120 characters; a longer one is cut. A function that
+   * gives `undefined` gives no title, and so does one that throws. Default: none, and then the model
+   * of `titles` in the config writes one, when the config has it. */
+  title?: string | ((input: DispatchInput<S>) => string | undefined);
 };
 
 /** A dispatch's input: the run's body — the slot's schema's type, or any JSON object. */
@@ -272,6 +279,7 @@ export function dispatchStartOf(
   input: Record<string, unknown> | undefined,
   dispatchedBy: DispatchedBy & { instance: string },
   onBehalfOf?: string,
+  title?: string,
 ): DispatchStartRequest {
   if (parts.target === undefined) throw new Error("dispatchStartOf: an in-process dispatch has no wire request");
   return {
@@ -284,6 +292,7 @@ export function dispatchStartOf(
     wait: parts.wait,
     timeoutMs: parts.timeoutMs,
     ...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
+    ...(title !== undefined ? { title: encodeTitle(title) } : {}),
   };
 }
 
@@ -301,15 +310,21 @@ export function onBehalfOfFor(
   return /^[\x20-\x7e]{1,256}$/.test(text) ? text : undefined;
 }
 
+/** Say in the log that an author's title function threw: the run starts, and has no title of it. */
+export function titleThrew(where: string, run: string | undefined, error: unknown): void {
+  console.error(orchestratorLine("title-failed", ["run", run], ["at", where], ["error", errorOf(error)]));
+}
+
 // --- A Pool's worker ------------------------------------------------------------------------------
 
-/** What a Pool of runs gives its `dispatch` worker (ADR-0017): the run's body, and the Hook delivery
- * that carried the item, when one did. The key is the worker's own spawn id: the item's id. */
-export type PoolWorkerInput = { body: unknown; hook?: DispatchedBy["hook"] };
+/** What a Pool of runs gives its `dispatch` worker (ADR-0017): the run's body, the Hook delivery
+ * that carried the item, when one did, and the title that the Pool's `itemTitle` gives the run. The
+ * key is the worker's own spawn id: the item's id. */
+export type PoolWorkerInput = { body: unknown; hook?: DispatchedBy["hook"]; title?: string };
 
-/** A dispatch's snapshot as a Pool's worker holds it: the key and the Hook delivery ride the
+/** A dispatch's snapshot as a Pool's worker holds it: the key, the Hook delivery and the title ride the
  * persisted snapshot, so a restore sends the same key again. */
-type KeyedSnapshot<O, I> = EffectSnapshot<O, I> & { key?: string; hook?: DispatchedBy["hook"] };
+type KeyedSnapshot<O, I> = EffectSnapshot<O, I> & { key?: string; hook?: DispatchedBy["hook"]; title?: string };
 
 /**
  * The `dispatch` slot of a Pool of runs, as the Pool spawns it (ADR-0017): the same Effect, whose
@@ -331,6 +346,7 @@ export function poolWorker(logic: EffectLogic<any, DispatchOutput>): EffectLogic
       ...initial(scope, given.body),
       key: scope.self.id,
       ...(given.hook !== undefined ? { hook: given.hook } : {}),
+      ...(given.title !== undefined ? { title: given.title } : {}),
     } as KeyedSnapshot<DispatchOutput, PoolWorkerInput> as never;
   };
   return keyed;
@@ -438,7 +454,14 @@ async function drive<I, O>(
     settledOnce = true;
     // The settled row first, saved at the write: a restart before the transition is saved delivers
     // this output, and starts nothing.
-    const saved = binding?.recordEffect?.(id, { state: "settled", kind: "dispatch", slot, output, at: now() });
+    const saved = binding?.recordEffect?.(id, {
+      state: "settled",
+      kind: "dispatch",
+      slot,
+      ...machineOf(self),
+      output,
+      at: now(),
+    });
     if (sentTo !== undefined) dropWhenSaved(sentTo, id, saved);
     mark({ stage: "settled", output });
     self.send({ type: "jr2.effect.settle", output } satisfies Settle);
@@ -468,6 +491,7 @@ async function drive<I, O>(
     state: "intent",
     kind: "dispatch",
     slot,
+    ...machineOf(self),
     placement,
     idempotent: true,
     wait: parts.wait,
@@ -563,7 +587,7 @@ async function drive<I, O>(
     };
     // The slot's bound holds the start too (ADR-0071): a run host that does not answer in it is
     // `unknown` — the start may have been taken, and a restore's re-send under the key would find it.
-    const answer = await beforeDeadline(host.start(parts.workflow, input, by), startBound, signal);
+    const answer = await beforeDeadline(host.start(parts.workflow, input, by, titleFor(input)), startBound, signal);
     if (signal.aborted) return;
     if (answer === undefined) {
       settle(
@@ -710,6 +734,12 @@ async function drive<I, O>(
     return input as Record<string, unknown>;
   }
 
+  /** The run's title: the one that a Pool gave, else the slot's own, for the run's body. */
+  function titleFor(body: Record<string, unknown>): string | undefined {
+    const given = titleOf((snapshot as KeyedSnapshot<O, I>).title);
+    return given ?? titleFrom(def.title as never, body, (err) => titleThrew(`dispatch "${slot}"`, binding?.runId, err));
+  }
+
   /** The start, as the wire carries it. Sent `again`, its bound is what is left of the slot's,
    * counted from the intent row's first write: a re-send never starts the bound over (ADR-0071). At
    * least 1 ms: the key still answers the run, and the Effector settles at once with it. */
@@ -726,7 +756,7 @@ async function drive<I, O>(
     const timeoutMs = again ? Math.max(1, Math.floor(deadline - Date.now())) : parts.timeoutMs;
     // A body the slot's schema refuses is never sent: the start asks the key alone (ADR-0071).
     const body = refusedBody() === undefined ? inputOf() : undefined;
-    return dispatchStartOf({ ...parts, timeoutMs }, body, by, onBehalfOf);
+    return dispatchStartOf({ ...parts, timeoutMs }, body, by, onBehalfOf, body && titleFor(body));
   }
 
   /** The in-process wait (ADR-0071): the run host tells when the run leaves `live`; the slot's

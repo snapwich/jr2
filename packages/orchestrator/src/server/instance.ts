@@ -78,7 +78,7 @@ import type { Server as HttpServer } from "node:http";
 import { boundConnections } from "../lib/connection-bound.ts";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
-import { createEchoPush, createLiveSetPush, harnessDialRetries } from "../turns/harness-client.ts";
+import { createEchoPush, createLiveSetPush, createTitleAsk, harnessDialRetries } from "../turns/harness-client.ts";
 import { harnessWireOf, type HarnessPinned } from "../turns/harness-transport.ts";
 import { createApp } from "./http.ts";
 import { RunHost, type RunRecord, type WorkflowDef, type RestoreOutcome } from "../runs/run-host.ts";
@@ -102,6 +102,7 @@ import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
 import type { CommandPods } from "../effects/command-pods.ts";
 import { functionService, type FunctionServiceOptions } from "../effects/function-service.ts";
 import { functionBounds } from "../config/config.ts";
+import { findFunctionCode } from "../assembly/function-code.ts";
 import { functionTrees } from "../assembly/function-tree.ts";
 import { scriptNodeClasses } from "../assembly/functions.ts";
 import { INSTANCE_PLACEMENT } from "@jr2/agent-protocol/wire";
@@ -410,7 +411,11 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
   // Assembly the collection removes leaves the map; Node's module cache keeps its modules, which no
   // run reaches any more.
   const imported = new Map<string, Promise<LoadedWorkflow[]>>();
-  const importWorkflows = opts.importWorkflows ?? loadWorkflows;
+  const importWorkflows = async (root: string): Promise<LoadedWorkflow[]> => {
+    const loaded = await (opts.importWorkflows ?? loadWorkflows)(root);
+    await findFunctionCode(root, loaded);
+    return loaded;
+  };
   const importAssembly = (hash: string, root: string): Promise<LoadedWorkflow[]> => {
     let loading = imported.get(hash);
     if (!loading) {
@@ -538,6 +543,8 @@ async function bootInstance(opts: InstanceOptions, closeOnThrow: Array<() => Pro
     // The live-set statement (ADR-0031): the host tells the Instance Harness which conversations
     // its live runs hold, and the Harness frees the rest. Stated only when the host knows one.
     liveSet: (endpoint, pinned) => createLiveSetPush({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
+    // The title of a run that got none at its start, from the model that the config names (ADR-0031).
+    titles: (endpoint, pinned) => createTitleAsk({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     // A run left `live` to be retried is otherwise unexplained — the announce line names it, this
     // says why (ADR-0030). stderr, because it is a fault, not the boot's structured result.
     onRestoreError: (runId, err) =>

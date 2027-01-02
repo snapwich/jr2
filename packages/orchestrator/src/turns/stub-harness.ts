@@ -230,6 +230,18 @@ export async function startStubHarness(opts: StubHarnessOptions = {}): Promise<R
       return;
     }
 
+    // The title of a run (ADR-0031): the stub has no model, so the title is the input that it read.
+    if (req.method === "POST" && url.pathname === "/title") {
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        const sent = safeParse(body) as { input?: string } | undefined;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ title: `stub: ${sent?.input ?? ""}` }));
+      });
+      return;
+    }
+
     const match = AGENT_PATH.exec(url.pathname);
     if (!match) {
       res.writeHead(404, { "content-type": "application/json" });

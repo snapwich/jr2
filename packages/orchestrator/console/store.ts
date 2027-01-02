@@ -18,7 +18,9 @@
 
 import { mergeEntries, turnEnd, type AgentLine, type ConversationEntry, type ConversationRow } from "./conversation.ts";
 import type { Address } from "./address.ts";
+import type { FunctionCode } from "./machine.ts";
 import { duration, incidentCount, usageView } from "./run-record.ts";
+import { ALL_RUNS, sameFilter, type RunsFilter, type RunsNext } from "./runs-list.ts";
 
 /** A run as the OPEN observation band reports it (ADR-0014): identity and where it is, nothing of
  *  what it is carrying. Mirrors `RunObservation` in run-host.ts. */
@@ -116,12 +118,14 @@ export function lookLine(look: GateCard["look"]): string | undefined {
  *  mirrors `GateInboxEntry` in run-host.ts. Never the run's context. */
 export type InboxGate = GateCard & { runId: string; workflow: string };
 
-/** One run of `GET /runs` (ADR-0009) — mirrors `RunSummary` in run-list.ts. The Console lists the
- *  ended ones of the selected Workflow under its live runs. */
+/** One run of `GET /runs` (ADR-0009) — mirrors `RunSummary` in run-list.ts. */
 export type RunSummaryView = {
   runId: string;
   workflow: string;
   status: string;
+  /** The run's title (ADR-0009), and whether the model of `titles` wrote it. Absent when it has none. */
+  title?: string;
+  titleGenerated?: true;
   /** Why a run is `drifted` or `lost`, a Failure's reason, or a fault (ADR-0030, ADR-0073). */
   reason?: string;
   startedAt?: string;
@@ -129,14 +133,15 @@ export type RunSummaryView = {
   /** The hash of the Assembly the run started under (ADR-0069). */
   assembly?: string;
   openGates?: number;
+  startedBy?: StarterView;
   dispatchedBy?: DispatchedByView;
   swept?: string;
   /** How many Incidents the run has (ADR-0087): a run with Incidents can end `done`. */
   incidents?: number;
 };
 
-/** One row of a Workflow's run list in the rail: a live run, a run that this page watched end, or
- *  an ended run that `GET /runs` lists. */
+/** One run of the selected Workflow as the page knows it: a live run, a run that this page watched
+ *  end, or an ended run that `GET /runs` lists. */
 export type RailRun = {
   runId: string;
   status: string;
@@ -144,7 +149,10 @@ export type RailRun = {
   settled: boolean;
   reason?: string;
   dispatchedBy?: DispatchedByView;
-  /** When the run ended, and how many Incidents it has, off the `GET /runs` listing. */
+  /** A Gate of it waits for a person. */
+  waits?: true;
+  /** When the run started and ended, and how many Incidents it has, off the `GET /runs` listing. */
+  startedAt?: string;
   endedAt?: string;
   incidents?: number;
 };
@@ -244,16 +252,54 @@ export type WorkspaceFiguresView = {
 
 /** One Script or Query of a run as `GET /runs/:id` gives it (ADR-0090) — mirrors `RunFunction` in
  *  run-host.ts. `at`: its start while it runs, else its end. */
-export type FunctionView = { kind: string; slot: string; child: string; outcome: string; at: string };
+export type FunctionView = {
+  kind: string;
+  slot: string;
+  child: string;
+  outcome: string;
+  at: string;
+  /** Of a Script: the newest programs of its newest run, each with its command line and how it ended. */
+  programs?: ProgramView[];
+  programsDropped?: number;
+};
 
-/** What the run page shows of a run's record (ADR-0087), off `GET /runs/:id`: when it started and
+/** One program of a Script — mirrors `ScriptProgram` in effect.ts. No `outcome`: it runs, or it ended with its Script. */
+export type ProgramView = {
+  n: number;
+  program: string;
+  line?: string;
+  outcome?: string;
+  code?: number;
+  signal?: string;
+};
+
+/** One other Effect of a run as `GET /runs/:id` gives it (ADR-0067) — mirrors `RunEffect` in run-host.ts. `at`: its start
+ *  while it runs, else its end. */
+export type EffectView = {
+  kind: string;
+  slot: string;
+  child: string;
+  outcome: string;
+  passed?: boolean;
+  status?: number | string;
+  code?: number;
+  signal?: string;
+  reason?: string;
+  at: string;
+};
+
+/** What the run page shows of a run's record (ADR-0087), off `GET /runs/:id`: its title, when it started and
  *  ended, its Usage, its Incidents, how many Incidents the bound dropped, the figures of each
  *  Workspace, and its Scripts and Queries. Each field is absent when the run has none. */
 export type RunRecordView = {
+  title?: string;
+  titleGenerated?: true;
   startedAt?: string;
   endedAt?: string;
   functions?: FunctionView[];
   functionsDropped?: number;
+  effects?: EffectView[];
+  effectsDropped?: number;
   usage?: UsageView;
   incidents?: IncidentView[];
   incidentsDropped?: Record<string, number>;
@@ -269,15 +315,24 @@ export type Frame =
   | { kind: "emit"; runId: string; type: string }
   | { kind: "connection"; state: Store["connection"] }
   | { kind: "workflows"; workflows: ReadonlyArray<WorkflowListing | string> }
-  | { kind: "select"; workflow: string | null; runId?: string | null; conversation?: string | null }
+  | {
+      kind: "select";
+      workflow: string | null;
+      runId?: string | null;
+      conversation?: string | null;
+      runs?: RunsFilter;
+    }
   | { kind: "selectRun"; runId: string | null }
   | { kind: "selectNode"; nodeId: string | null }
   | { kind: "fleet"; workflow: string; runs: ObservedRun[] }
-  | { kind: "toggleWorkflow"; workflow: string }
+  | { kind: "lastEnded"; workflow: string; status: string | null }
+  | { kind: "waits"; runs: Array<{ runId: string; workflow: string }> }
+  | { kind: "runsPage"; open: boolean; filter?: RunsFilter }
+  | { kind: "runsList"; workflow: string | null; filter: RunsFilter; rows: RunSummaryView[]; next: RunsNext | null }
   | { kind: "token"; state: TokenState }
   | { kind: "caller"; caller: CallerView }
   | { kind: "inbox"; gates: InboxGate[] }
-  | { kind: "history"; workflow: string; runs: RunSummaryView[] }
+  | { kind: "history"; workflow: string; runs: RunSummaryView[]; live?: RunSummaryView[] }
   | { kind: "endedStatus"; status: ObservedRun }
   | { kind: "assembly"; current: string | null; held: Array<{ hash: string; runs: string[] }> }
   | { kind: "conversations"; runId: string; rows: ConversationRow[] }
@@ -289,6 +344,7 @@ export type Frame =
   | { kind: "failure"; runId: string; reason: string | null }
   | { kind: "starter"; runId: string; startedBy: StarterView | null }
   | { kind: "record"; runId: string; record: RunRecordView | null }
+  | { kind: "code"; code: Record<string, FunctionCode> }
   | { kind: "inboxScope"; all: boolean }
   | { kind: "startForm"; workflow: string | null };
 
@@ -306,15 +362,24 @@ export type Frame =
  *            alone.
  * `chosen`   a person or an address chose the run, or chose none: the selection stays, also for a
  *            run that the page cannot say anything about yet. Not chosen, the page follows the
- *            first live run.
+ *            newest live run.
  * `workflows` every registered name (`GET /workflows`), Machines and named Charts alike — what the
  *            fleet polls and selects. A Chart's name is `<wrapper>/<name>` (ADR-0070).
  * `listing`  the same answer with its structure: each Workflow's origin, a Chart wrapper's Charts
  *            inside its entry — what the fleet rail draws ({@link fleetEntries}).
  * `fleet`    REST snapshots per workflow (`GET /workflows/:name/runs`), for the workflows that do
  *            NOT hold the feed. Never more than one EventSource — the rest of the fleet is polled.
- * `expanded` which workflows the rail shows runs for (the reader's folding, plus auto-expand on
- *            select).
+ * `lastEnded` how the newest run of each workflow that ended did end, off `GET /runs`: the dot of its
+ *            rail row. Needs `read`; guarded, gone with the credential.
+ * `waits`    the live runs with an open Gate, whoever may answer it: runId -> workflow, off
+ *            `GET /runs?has=gates`. Needs `read`; guarded, gone with the credential. `gates` is only
+ *            what the Caller may answer, so it can have fewer.
+ * `graph` the Workflow, and the run, that the person left last: where the Runs page of all the
+ *            Workflows goes back to.
+ * `runsPage` the Runs page of the selected workflow, or of them all when none is: open or not, its filter, the rows read so far
+ *            (null: not read yet) and where the next page starts. The rows need `read`; guarded, gone
+ *            with the credential. The filter stays when the person opens a run, and goes with the
+ *            workflow.
  * `token`    the credential's STATE, never its value — the secret stays in sessionStorage
  *            (ADR-0032), outside anything a test would snapshot. "none" | "checking" | "live" |
  *            "invalid". Anything but "live" means observer mode.
@@ -339,12 +404,14 @@ export type Frame =
  *            Incidents and its Workspaces' figures, off the SAME `GET /runs/:id` re-fetch as
  *            `failures`, under the same rules — guarded, gone with the credential, gone with the
  *            run.
+ * `code`     the code of the Scripts and the Queries that the page read (ADR-0090), by the id that the Machine
+ *            doc has. Needs `read`; guarded, gone with the credential.
  * `opened`  the last status of each ended run that the person opened from the rail and that this
  *            page did not watch end (`GET /runs/:id`, ADR-0032). Guarded (`read`): gone with the
  *            credential, with a change of Caller and with the selection. At most {@link SETTLED_CAP}.
- * `history`  the selected Workflow's ended runs, from `GET /runs?status=ended&workflow=` (ADR-0009):
- *            what the rail lists under the live runs. Needs `read`; guarded, gone with the
- *            credential and with the selection.
+ * `history`  the selected Workflow's newest ended runs, from `GET /runs?status=ended&workflow=`
+ *            (ADR-0009), and the summaries of its newest live runs: when each started, its Incidents.
+ *            Needs `read`; guarded, gone with the credential and with the selection.
  * `assembly` the current Assembly's hash and the hash each live run holds (`GET /assembly`, open):
  *            what marks a run "older Assembly" (ADR-0069).
  * `talk`     the SELECTED run's kept conversations (ADR-0023): its rows, its Agent slots for
@@ -355,8 +422,7 @@ export type Frame =
  * `inboxAll` the widen control: false = the inbox follows the selection, true = every workflow.
  * `startFormFor` which workflow's start-run form is open, if any.
  * `selectedNodeId` the diagram node the reader clicked — an elk node id (scope + state id), one at
- *            a time, outline only (the click is RESERVED — selection is the whole behavior for
- *            now). Diagram-scoped, so a `select` navigation clears it; a run switch does not need
+ *            a time. The diagram outlines it and the Machine tab shows it. Diagram-scoped, so a `select` navigation clears it; a run switch does not need
  *            to — an id minted under another run's instance scopes simply matches no box, and the
  *            root-scope ids stay valid across runs, which is exactly the selection worth keeping.
  */
@@ -373,7 +439,10 @@ export type Store = {
   workflows: string[];
   listing: WorkflowListing[];
   fleet: Map<string, ObservedRun[]>;
-  expanded: Set<string>;
+  lastEnded: Map<string, string>;
+  waits: Map<string, string>;
+  graph: { workflow: string; runId: string | null } | null;
+  runsPage: { open: boolean; filter: RunsFilter; rows: RunSummaryView[] | null; next: RunsNext | null };
   token: TokenState;
   gates: Map<string, { workflow: string; gates: GateCard[] }>;
   waiting: Map<string, { workflow: string; waiting: WaitingLine[]; held: HeldLine[] }>;
@@ -381,7 +450,8 @@ export type Store = {
   caller: CallerView | null;
   starters: Map<string, StarterView>;
   records: Map<string, RunRecordView>;
-  history: { workflow: string; runs: RunSummaryView[] } | null;
+  code: Map<string, FunctionCode>;
+  history: { workflow: string; runs: RunSummaryView[]; live: RunSummaryView[] } | null;
   assembly: { current: string | null; held: Map<string, string> };
   talk: Talk | null;
   bottom: { open: boolean; slot: string | null; conversation: string | null };
@@ -421,7 +491,10 @@ export function emptyStore(): Store {
     workflows: [],
     listing: [],
     fleet: new Map(),
-    expanded: new Set(),
+    lastEnded: new Map(),
+    waits: new Map(),
+    graph: null,
+    runsPage: { open: false, filter: ALL_RUNS, rows: null, next: null },
     token: "none",
     gates: new Map(),
     waiting: new Map(),
@@ -429,6 +502,7 @@ export function emptyStore(): Store {
     caller: null,
     starters: new Map(),
     records: new Map(),
+    code: new Map(),
     history: null,
     assembly: { current: null, held: new Map() },
     talk: null,
@@ -486,11 +560,15 @@ function foldFrame(store: Store, frame: Frame): Store {
       // while its invoking state is entered (ADR-0011), and this run has no entered states left.
       const gates = mapWithout(store.gates, frame.runId);
       const waiting = mapWithout(store.waiting, frame.runId);
+      const waits = mapWithout(store.waits, frame.runId);
       const departing = store.runs.get(frame.runId);
-      if (!departing) return store.gates === gates && store.waiting === waiting ? store : { ...store, gates, waiting };
+      if (!departing) {
+        const same = store.gates === gates && store.waiting === waiting && store.waits === waits;
+        return same ? store : { ...store, gates, waiting, waits };
+      }
       const runs = new Map(store.runs);
       runs.delete(frame.runId);
-      return select(settle({ ...store, runs, gates, waiting }, departing));
+      return select(settle({ ...store, runs, gates, waiting, waits }, departing));
     }
 
     case "emit":
@@ -511,26 +589,33 @@ function foldFrame(store: Store, frame: Frame): Store {
     case "select": {
       // The address moved. The feed's state belongs to the OLD selection — the new feed's opening
       // `runs` frame is a whole set, so starting empty is convergent, not lossy. The inbox and the
-      // fleet are global and stay; the selection auto-expands in the rail (clicking a name into the
-      // breadcrumb and still having to unfold it would be two gestures for one intent). A frame with
-      // a `runId` chose the run (`null`: the Machine alone); one with none leaves the choice open.
-      // `conversation`: what an address says of the drawer (`null`: closed); absent, it stays as it is.
+      // fleet are global and stay. A frame with a `runId` chose the run (`null`: the Machine alone);
+      // one with none leaves the choice open. `conversation`: what an address says of the drawer
+      // (`null`: closed); absent, it stays as it is. `runs`: the Runs page; absent, the graph.
       const run = { selectedRunId: frame.runId ?? null, chosen: frame.runId !== undefined };
       const bottom =
         frame.conversation === undefined
           ? { ...store.bottom, slot: null, conversation: null }
           : { open: frame.conversation !== null, slot: null, conversation: frame.conversation };
       if (frame.workflow === store.workflow) {
-        if (frame.runId === undefined) return store;
+        const runsPage = frame.runs ? openRuns(store, frame.runs) : closeRuns(store);
+        if (frame.runId === undefined) return runsPage === store.runsPage ? store : { ...store, runsPage };
         const stays = frame.runId === store.selectedRunId && frame.conversation === undefined;
-        return { ...store, ...run, ...(stays ? {} : { bottom }) };
+        return { ...store, ...run, runsPage, ...(stays ? {} : { bottom }) };
       }
-      const expanded = new Set(store.expanded);
-      if (frame.workflow) expanded.add(frame.workflow);
       return {
         ...store,
         workflow: frame.workflow,
-        expanded,
+        runsPage: {
+          open: frame.runs !== undefined,
+          // The filter stays for a person who comes back from a run.
+          filter: frame.runs ?? store.runsPage.filter,
+          rows: null,
+          next: null,
+        },
+        lastEnded: withLast(store),
+        fleet: withLive(store),
+        graph: store.workflow === null ? store.graph : { workflow: store.workflow, runId: store.selectedRunId },
         runs: new Map(),
         settled: new Map(),
         opened: new Map(),
@@ -543,6 +628,7 @@ function foldFrame(store: Store, frame: Frame): Store {
         failures: new Map(),
         starters: new Map(),
         records: new Map(),
+        code: new Map(),
         history: null,
         talk: null,
         bottom,
@@ -552,11 +638,10 @@ function foldFrame(store: Store, frame: Frame): Store {
     case "selectRun":
       // Unvalidated on purpose: a card click can select a run the new feed has not delivered yet. A
       // chosen run stays, also when jr2 has no such run: the page says so, and the address is true.
-      return { ...store, selectedRunId: frame.runId, chosen: true };
+      return { ...store, selectedRunId: frame.runId, chosen: true, runsPage: closeRuns(store) };
 
     case "selectNode":
-      // A second click on the selected node deselects — with no other click behavior yet, the
-      // outline would otherwise be unremovable short of selecting something else.
+      // A second click on the selected node deselects it: the Machine tab shows all the states again.
       return { ...store, selectedNodeId: frame.nodeId === store.selectedNodeId ? null : frame.nodeId };
 
     case "fleet": {
@@ -568,10 +653,31 @@ function foldFrame(store: Store, frame: Frame): Store {
       return { ...store, fleet, waiting: dropAbsent(store.waiting, frame.workflow, present) };
     }
 
-    case "toggleWorkflow": {
-      const expanded = new Set(store.expanded);
-      expanded.has(frame.workflow) ? expanded.delete(frame.workflow) : expanded.add(frame.workflow);
-      return { ...store, expanded };
+    case "lastEnded": {
+      // Guarded (`read`), as `history` is.
+      if (store.token !== "live" || !may(store, "read", frame.workflow)) return store;
+      if (frame.status === null) return { ...store, lastEnded: mapWithout(store.lastEnded, frame.workflow) };
+      return { ...store, lastEnded: new Map(store.lastEnded).set(frame.workflow, frame.status) };
+    }
+
+    case "waits": {
+      // A whole read of the live runs with an open Gate: one that is not in it waits no more.
+      if (store.token !== "live") return store;
+      return { ...store, waits: new Map(frame.runs.map((r) => [r.runId, r.workflow])) };
+    }
+
+    case "runsPage": {
+      // With no Workflow, the page is that of them all: an address opens it, and this only changes it.
+      if (store.workflow === null && !store.runsPage.open) return store;
+      if (!frame.open) return { ...store, runsPage: closeRuns(store) };
+      return { ...store, runsPage: openRuns(store, frame.filter ?? store.runsPage.filter) };
+    }
+
+    case "runsList": {
+      // Guarded (`read`), and only for the Workflow and the filter that the page still shows.
+      if (store.token !== "live" || frame.workflow !== store.workflow || !mayListRuns(store)) return store;
+      if (!sameFilter(frame.filter, store.runsPage.filter)) return store;
+      return { ...store, runsPage: { ...store.runsPage, rows: frame.rows, next: frame.next } };
     }
 
     case "token":
@@ -590,7 +696,11 @@ function foldFrame(store: Store, frame: Frame): Store {
           caller: null,
           starters: new Map(),
           records: new Map(),
+          code: new Map(),
           history: null,
+          lastEnded: new Map(),
+          waits: new Map(),
+          runsPage: { ...store.runsPage, rows: null, next: null },
           opened: new Map(),
           talk: null,
         });
@@ -615,7 +725,11 @@ function foldFrame(store: Store, frame: Frame): Store {
         failures: new Map(),
         starters: new Map(),
         records: new Map(),
+        code: new Map(),
         history: null,
+        lastEnded: new Map(),
+        waits: new Map(),
+        runsPage: { ...store.runsPage, rows: null, next: null },
         opened: new Map(),
         talk: null,
       });
@@ -641,7 +755,7 @@ function foldFrame(store: Store, frame: Frame): Store {
     }
 
     case "history": {
-      // The selected Workflow's ended runs (`GET /runs?status=ended`, ADR-0009): whole, newest
+      // The selected Workflow's runs (`GET /runs`, ADR-0009): the newest ended and live ones, newest
       // first. Guarded (`read`), and only for the Workflow the page still shows.
       if (store.token !== "live" || frame.workflow !== store.workflow || !may(store, "read", frame.workflow)) {
         return store;
@@ -649,7 +763,11 @@ function foldFrame(store: Store, frame: Frame): Store {
       const live = new Set(store.runs.keys());
       return select({
         ...store,
-        history: { workflow: frame.workflow, runs: frame.runs.filter((r) => !live.has(r.runId)) },
+        history: {
+          workflow: frame.workflow,
+          runs: frame.runs.filter((r) => !live.has(r.runId)),
+          live: frame.live ?? [],
+        },
       });
     }
 
@@ -793,6 +911,10 @@ function foldFrame(store: Store, frame: Frame): Store {
       return { ...store, records: new Map(store.records).set(frame.runId, frame.record) };
     }
 
+    case "code":
+      if (store.token !== "live") return store;
+      return { ...store, code: new Map([...store.code, ...Object.entries(frame.code)]) };
+
     case "inboxScope":
       return { ...store, inboxAll: frame.all };
 
@@ -802,6 +924,24 @@ function foldFrame(store: Store, frame: Frame): Store {
     default:
       return store;
   }
+}
+
+/** Whether the Caller may read the runs that the Runs page lists: those of the selected Workflow, or,
+ *  with none, of each Workflow that `read` opens. */
+export function mayListRuns(store: Store): boolean {
+  return store.workflow === null ? may(store, "read") : may(store, "read", store.workflow);
+}
+
+/** The Runs page open on `filter`. The rows of another filter are not its rows. */
+function openRuns(store: Store, filter: RunsFilter): Store["runsPage"] {
+  const page = store.runsPage;
+  if (sameFilter(page.filter, filter)) return page.open ? page : { ...page, open: true };
+  return { open: true, filter, rows: null, next: null };
+}
+
+/** The Runs page shut, with its filter and rows as they are: a person who comes back finds them. */
+function closeRuns(store: Store): Store["runsPage"] {
+  return store.runsPage.open ? { ...store.runsPage, open: false } : store.runsPage;
 }
 
 /** No conversation read yet for `runId`. */
@@ -818,9 +958,14 @@ function inHistory(store: Store, runId: string): boolean {
 /** The ended runs that `GET /runs` listed, when the Caller may read the selected Workflow; else
  *  none (ADR-0032: without `read`, the rail lists live runs only). */
 function listedEnded(store: Store): RunSummaryView[] {
+  return readableHistory(store)?.runs ?? [];
+}
+
+/** What `GET /runs` listed of the selected Workflow, while the Caller may read it. */
+function readableHistory(store: Store): Store["history"] {
   // The Caller's grant, not `may`: a re-validation (`checking`) of the same Caller keeps the rows.
-  if (!store.history || !grantOpens(store.caller?.may.read, store.history.workflow)) return [];
-  return store.history.runs;
+  if (!store.history || !grantOpens(store.caller?.may.read, store.history.workflow)) return null;
+  return store.history;
 }
 
 /** The same Caller, so what the page read for one is still the other's. */
@@ -900,8 +1045,8 @@ function select(store: Store): Store {
   if (store.chosen) return store;
   const id = store.selectedRunId;
   if (id && (store.runs.has(id) || store.settled.has(id) || store.opened.has(id) || inHistory(store, id))) return store;
-  const next = store.runs.keys().next();
-  return { ...store, selectedRunId: next.done ? null : next.value };
+  // The newest live run (the feed lists the oldest first): the rail has the newest ones.
+  return { ...store, selectedRunId: [...store.runs.keys()].at(-1) ?? null };
 }
 
 /** The run the page is currently showing, live or settled — whichever half still holds it. */
@@ -909,6 +1054,69 @@ export function selectedRun(store: Store): ObservedRun | null {
   if (store.selectedRunId === null) return null;
   const id = store.selectedRunId;
   return store.runs.get(id) ?? store.settled.get(id) ?? store.opened.get(id) ?? null;
+}
+
+/** The live runs of `workflow` that wait for a person: what `GET /runs` says, and the Gates that the
+ *  Caller may answer, which a Caller with no `read` knows too. */
+function waitingRuns(store: Store, workflow: string): Set<string> {
+  const ids = new Set<string>();
+  for (const [runId, of] of store.waits) if (of === workflow) ids.add(runId);
+  for (const [runId, entry] of store.gates) if (entry.workflow === workflow && entry.gates.length) ids.add(runId);
+  return ids;
+}
+
+/** Whether a run of any Workflow waits for a person. */
+export function runWaits(store: Store, runId: string): boolean {
+  return store.waits.has(runId) || Boolean(store.gates.get(runId)?.gates.length);
+}
+
+/** The live runs of the Runs page that the open feeds know, the newest first. */
+export function observedRuns(store: Store): ObservedRun[] {
+  const runs = store.workflow === null ? [...store.fleet.values()].flat() : [...store.runs.values()];
+  return runs.reverse();
+}
+
+/** The ids of the selected Workflow's runs that wait for a person. */
+export function selectedWaits(store: Store): Set<string> {
+  return store.workflow === null ? new Set() : waitingRuns(store, store.workflow);
+}
+
+/** What the rail says of a Workflow in one line: its live runs, how many of them wait for a person,
+ *  and how its newest ended run ended (null: the page does not know one). */
+export function workflowFacts(store: Store, workflow: string): { live: number; waits: number; last: string | null } {
+  const selected = workflow === store.workflow;
+  const live = selected ? store.runs.size : (store.fleet.get(workflow)?.length ?? 0);
+  const newest = selected ? runList(store).find((r) => r.settled)?.status : undefined;
+  return { live, waits: waitingRuns(store, workflow).size, last: newest ?? store.lastEnded.get(workflow) ?? null };
+}
+
+/** `fleet` with the live runs of the selected Workflow: its count stays when the selection goes, also
+ *  before the next snapshot. A feed that is not connected said nothing that is newer. */
+function withLive(store: Store): Store["fleet"] {
+  if (store.workflow === null || store.connection !== "live") return store.fleet;
+  return new Map(store.fleet).set(store.workflow, [...store.runs.values()]);
+}
+
+/** `lastEnded` with what the page knows of the selected Workflow: its dot stays when the selection goes. */
+function withLast(store: Store): Map<string, string> {
+  const last = store.workflow === null ? null : workflowFacts(store, store.workflow).last;
+  return last === null ? store.lastEnded : new Map(store.lastEnded).set(store.workflow!, last);
+}
+
+/** How many runs the rail lists of the selected Workflow. */
+export const RAIL_RUNS = 5;
+
+/** The few runs of the selected Workflow that the rail lists: first those that wait for a person,
+ *  then the other live ones, then the ended ones, each newest first. The selected run is always one of
+ *  them, also an old one. `moreLive`: how many live runs are not. The Runs page has each run. */
+export function railRuns(store: Store): { runs: RailRun[]; moreLive: number } {
+  const all = runList(store);
+  const live = all.filter((r) => !r.settled).reverse();
+  const ordered = [...live.filter((r) => r.waits), ...live.filter((r) => !r.waits), ...all.filter((r) => r.settled)];
+  const runs = ordered.slice(0, RAIL_RUNS);
+  const selected = ordered.find((r) => r.runId === store.selectedRunId);
+  if (selected && !runs.includes(selected)) runs.push(selected);
+  return { runs, moreLive: live.filter((r) => !runs.includes(r)).length };
 }
 
 /** A run row of the rail, from a run the page holds. */
@@ -921,7 +1129,7 @@ function railRun(run: ObservedRun, settled: boolean): RailRun {
   };
 }
 
-/** The selected workflow's run list as the rail draws it: live runs first, then the ended runs —
+/** The selected workflow's runs that the page holds: live runs first, oldest first, then the ended runs —
  *  those this page watched end (newest first), then those `GET /runs` lists that the page did not
  *  watch (ADR-0032), then those an address opened. One ordered list keeps the renderer from having
  *  to know the sources behind it. An ended row has the listing's status and reason when the listing has it. */
@@ -935,12 +1143,38 @@ export function runList(store: Store): RailRun[] {
   const seen = new Set(watched.map((r) => r.runId));
   // A run that an address opened and that is not on the listing's page: older, so it is last.
   const opened = [...store.opened.values()].filter((r) => !listed.has(r.runId) && !seen.has(r.runId));
+  const live = new Map(readableHistory(store)?.live.map((r) => [r.runId, r]));
+  const waits = selectedWaits(store);
+  const liveRow = (run: ObservedRun): RailRun => {
+    const { startedAt, incidents } = live.get(run.runId) ?? {};
+    return {
+      ...railRun(run, false),
+      ...(waits.has(run.runId) ? { waits: true as const } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(incidents ? { incidents } : {}),
+    };
+  };
   return [
-    ...[...store.runs.values()].map((run) => railRun(run, false)),
+    ...[...store.runs.values()].map(liveRow),
     ...watched.filter((run) => !store.runs.has(run.runId)).map(ended),
     ...[...listed.values()].filter((r) => !seen.has(r.runId) && !store.runs.has(r.runId)).map((r) => summaryRow(r)),
     ...opened.filter((run) => !store.runs.has(run.runId)).map((run) => railRun(run, true)),
   ];
+}
+
+/** A run's title, and whether the model of `titles` in the config wrote it (ADR-0009). */
+export type RunTitle = { text: string; generated: boolean };
+
+/** The title of a run that the page holds, or null: it has none, or the Caller has no `read` of it. A
+ *  title can come after the start, so each answer that the page has is asked: the listing is read
+ *  again at each snapshot, and the record of a live run only at its frames. */
+export function runTitle(store: Store, runId: string): RunTitle | null {
+  const reads = (workflow: string | null): boolean => grantOpens(store.caller?.may.read, workflow ?? "");
+  const history = readableHistory(store);
+  const rows = [...(history?.live ?? []), ...(history?.runs ?? []), ...(store.runsPage.rows ?? [])];
+  const record = reads(store.workflow) ? store.records.get(runId) : undefined;
+  const named = [...rows.filter((r) => r.runId === runId && reads(r.workflow)), record].find((r) => r?.title);
+  return named?.title ? { text: named.title, generated: named.titleGenerated === true } : null;
 }
 
 /** An ended run's rail row, from its `GET /runs` summary. */
@@ -951,17 +1185,10 @@ function summaryRow(summary: RunSummaryView, dispatchedBy = summary.dispatchedBy
     settled: true,
     ...(summary.reason !== undefined ? { reason: summary.reason } : {}),
     ...(dispatchedBy ? { dispatchedBy } : {}),
+    ...(summary.startedAt !== undefined ? { startedAt: summary.startedAt } : {}),
     ...(summary.endedAt !== undefined ? { endedAt: summary.endedAt } : {}),
     ...(summary.incidents ? { incidents: summary.incidents } : {}),
   };
-}
-
-/** One workflow's rail rows: the feed's view (and the ended runs) for the selection, the REST
- *  snapshot for the rest. Same shape either way, so the painter draws a run row without knowing
- *  which side fed it. */
-export function fleetRuns(store: Store, workflow: string): RailRun[] {
-  if (workflow === store.workflow) return runList(store);
-  return (store.fleet.get(workflow) ?? []).map((run) => railRun(run, false));
 }
 
 /**
@@ -1016,6 +1243,7 @@ export function fleetEntries(listing: readonly WorkflowListing[]): FleetEntry[] 
  * a run on an older Assembly or a run that is not live (`own`), so their doc is per run id; every
  * other selection draws the
  * Workflow's Machine, shared by all its runs. The
+ * `code`: the guarded route of the code of its Scripts and Queries (ADR-0090). The
  * Workflow name rides the route as one encoded segment (`<wrapper>%2F<name>` for a named Chart).
  */
 export function machineDocSource(
@@ -1023,7 +1251,7 @@ export function machineDocSource(
   run: Pick<ObservedRun, "runId" | "bound" | "chartHashes"> | null,
   own = false,
   current: string | null = null,
-): { key: string; path: string } {
+): { key: string; path: string; code: string } {
   const base = `/workflows/${encodeURIComponent(workflow)}`;
   // A run on an older Assembly, or an ended run, is drawn on its own Machine too (ADR-0069): the
   // current Machine's states are not the states it moves through, and an ended run's status binds
@@ -1031,10 +1259,11 @@ export function machineDocSource(
   if (run && (run.bound === true || own)) {
     // The run id and the Charts it binds now: a second Chart in the run's life is a new doc.
     const charts = run.chartHashes?.length ? `:${run.chartHashes.join(",")}` : "";
-    return { key: `run:${run.runId}${charts}`, path: `${base}/runs/${encodeURIComponent(run.runId)}/machine` };
+    const id = encodeURIComponent(run.runId);
+    return { key: `run:${run.runId}${charts}`, path: `${base}/runs/${id}/machine`, code: `/runs/${id}/code` };
   }
   // The current Assembly is in the key: after a publish, the Workflow's Machine is a new doc.
-  return { key: `workflow:${workflow}@${current ?? ""}`, path: `${base}/machine` };
+  return { key: `workflow:${workflow}@${current ?? ""}`, path: `${base}/machine`, code: `${base}/code` };
 }
 
 /** The Assembly hash that `runId` holds, when it is not the current one (ADR-0069): from
@@ -1074,7 +1303,7 @@ export function selectedRunDrift(store: Store): string | null {
 /** The doc that the center pane draws for the selection: the selected run's own Machine when it
  *  binds a Chart or is on an older Assembly, else the Workflow's (ADR-0069, ADR-0070). Null with no
  *  selected Workflow. */
-export function selectedDocSource(store: Store): { key: string; path: string } | null {
+export function selectedDocSource(store: Store): { key: string; path: string; code: string } | null {
   if (!store.workflow) return null;
   const run = selectedRun(store);
   const id = store.selectedRunId;
@@ -1273,11 +1502,18 @@ export function selectedRunStarter(store: Store): string | null {
   if (store.selectedRunId === null) return null;
   const by = store.starters.get(store.selectedRunId);
   if (!by) return null;
-  if (by.kind === "run") return `started by run ${by.run.slice(0, 8)} (${by.slot})`;
-  if (by.kind === "jr2") return `started by jr2 (${by.why})`;
+  if (by.kind !== "caller") return `started by ${starterLabel(by)}`;
   const shown = by.shown !== undefined ? ` (${by.shown})` : "";
   const behalf = by.onBehalfOf !== undefined ? ` on behalf of ${by.onBehalfOf}` : "";
   return `started by ${by.via}/${by.name}${shown}${behalf}`;
+}
+
+/** Who started a run, in the few words of a row: the name that jr2 shows, else `<via>/<name>`; `run
+ *  <run8> (<slot>)`; or `jr2 (<why>)`. */
+export function starterLabel(by: StarterView): string {
+  if (by.kind === "run") return `run ${by.run.slice(0, 8)} (${by.slot})`;
+  if (by.kind === "jr2") return `jr2 (${by.why})`;
+  return by.shown ?? `${by.via}/${by.name}`;
 }
 
 // ---- The kept conversations (ADR-0023, ADR-0032) ------------------------------------------------
@@ -1363,9 +1599,12 @@ export function faultsOf(rows: readonly ConversationRow[]): number {
 
 // ---- The address (ADR-0032) ---------------------------------------------------------------------
 
-/** The address of what the page shows: the Workflow, the run, and the conversation while the drawer
- *  is open. Until the run's conversations are read, the chosen one stays in the address. */
+/** The address of what the page shows: the Workflow, then the Runs page with its filter, or the run
+ *  with the conversation while the drawer is open. Until the run's conversations are read, the chosen one stays in the address. */
 export function addressOf(store: Store): Address {
+  if (store.runsPage.open) {
+    return { workflow: store.workflow, runId: null, conversation: null, runs: store.runsPage.filter };
+  }
   const shown = store.talk?.rows.length ? (activeConversation(store)?.instanceId ?? null) : store.bottom.conversation;
   return {
     workflow: store.workflow,
@@ -1383,6 +1622,8 @@ export type RunFacts = {
   live: boolean;
   /** Null when the page does not know it: an ended run, and a Caller with no `read`. */
   status: string | null;
+  /** Null for a run with no title, and for a Caller with no `read`. */
+  title: RunTitle | null;
   incidents: number;
   conversations: number | null;
   took: string | null;
@@ -1406,6 +1647,7 @@ export function runFacts(store: Store, now: number): RunFacts | null {
     runId,
     live,
     status: selectedRun(store)?.status ?? summary?.status ?? null,
+    title: runTitle(store, runId),
     incidents: record ? incidentCount(record) : (summary?.incidents ?? 0),
     conversations:
       store.talk && grantOpens(store.caller?.may.read, store.workflow ?? "") ? store.talk.rows.length : null,

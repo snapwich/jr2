@@ -236,6 +236,10 @@ export type EndedQuery = {
   workflow?: string;
   /** List only the runs that started at or after this ISO-8601 time. */
   since?: string;
+  /** List only the runs whose id starts with this text, or whose title has it, in any case. */
+  find?: string;
+  /** List only the runs that have an Incident (ADR-0087). */
+  incidents?: true;
   /** List only the runs after this one in the order: an older start, or the same start and a
    * smaller run id. The cursor of a page. */
   after?: { startedAt: string; runId: string };
@@ -247,6 +251,8 @@ export type EndedQuery = {
 export type EndedRow = {
   runId: string;
   workflow: string;
+  title?: string;
+  titleGenerated?: true;
   status: string;
   /** The store's reason (`drifted`, `lost`), else the Failure's reason, else the fault. */
   reason?: string;
@@ -266,6 +272,8 @@ export type EndedRow = {
 /** The part of a blob that a listing shows (ADR-0009), copied into the `summary` column by `save`
  * and by `amend`. */
 type RowSummary = {
+  title?: string;
+  titleGenerated?: true;
   startedBy?: unknown;
   assembly?: string;
   dispatchedBy?: unknown;
@@ -287,6 +295,8 @@ function listingOf(
   const failure = blob.failure as { reason?: unknown } | undefined;
   const incidents = incidentCount(blob.incidents as IncidentRecord | undefined);
   const summary: RowSummary = {
+    ...(text(blob.title) !== undefined ? { title: text(blob.title) } : {}),
+    ...(blob.titleGenerated === true ? { titleGenerated: true as const } : {}),
     ...(blob.startedBy !== undefined ? { startedBy: blob.startedBy } : {}),
     ...(text(blob.assembly) !== undefined ? { assembly: text(blob.assembly) } : {}),
     ...(blob.dispatchedBy !== undefined ? { dispatchedBy: blob.dispatchedBy } : {}),
@@ -366,6 +376,9 @@ export class SqliteSnapshotStore implements SnapshotStore {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
+    this.db.function("jr2_has", { deterministic: true }, (title, part) =>
+      typeof title === "string" && title.toLowerCase().includes(String(part)) ? 1 : 0,
+    );
   }
 
   async init(): Promise<void> {
@@ -683,6 +696,19 @@ export class SqliteSnapshotStore implements SnapshotStore {
       where.push(`started_at >= ?`);
       args.push(query.since);
     }
+    if (query.find !== undefined) {
+      // A range, as `findIdsByPrefix` has it: the text is a run id's start, and never a pattern.
+      // A title is found by a part of it. Not with LIKE, whose `%` and `_` are patterns; and the case
+      // folds in JavaScript, because SQLite folds ASCII only.
+      where.push(
+        `((run_id >= ? AND run_id < ? || CHAR(0x10FFFF)) OR jr2_has(CASE WHEN json_valid(summary) THEN json_extract(summary, '$.title') END, ?))`,
+      );
+      args.push(query.find, query.find, query.find.toLowerCase());
+    }
+    if (query.incidents) {
+      // CASE, because SQLite can read both sides of an AND, and a summary can fail to parse.
+      where.push(`CASE WHEN json_valid(summary) THEN json_extract(summary, '$.incidents') END > 0`);
+    }
     if (query.after !== undefined) {
       where.push(`(started_at < ? OR (started_at = ? AND run_id < ?))`);
       args.push(query.after.startedAt, query.after.startedAt, query.after.runId);
@@ -712,6 +738,8 @@ export class SqliteSnapshotStore implements SnapshotStore {
       return {
         runId: row.run_id,
         workflow: row.workflow,
+        ...(typeof summary.title === "string" ? { title: summary.title } : {}),
+        ...(summary.titleGenerated === true ? { titleGenerated: true as const } : {}),
         status: row.status,
         ...(reason !== undefined ? { reason } : {}),
         startedAt: row.started_at,

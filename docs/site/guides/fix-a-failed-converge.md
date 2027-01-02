@@ -270,7 +270,8 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   For kind, install a newer kind release. Then make the cluster again.
 - A [Workspace](../reference/glossary.md#workspace) and the
   [Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later. An Instance has the
-  Instance Custodian when an Agent has `workspace: "none"`, or when an Effect or a Hook needs the Instance Effector:
+  Instance Custodian when an Agent has `workspace: "none"`, when the config has `titles`, or when an Effect or a Hook
+  needs the Instance Effector:
   `refusing: <context> runs Kubernetes <version>; a Workspace or the Instance Custodian needs Kubernetes 1.33 or newer, where the ServiceCIDR object states the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the Instance Custodian serves. Nothing was applied.`
   When only an Effect or a Hook needs the Instance Custodian, the refusal comes after the secrets are read, and it ends
   with `No object of the Instance was applied.`

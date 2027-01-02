@@ -18,8 +18,8 @@ half, lets a Pool's worker be a run of another Workflow, and lets such a Pool st
 
 ## `pool(worker, spec)` — a machine factory, like `workspace()`
 
-`pool(worker, { source, itemId, cap, itemInput, onDrained, failures, standing })` returns a plain machine that owns
-spawn-under-cap, stable child identity, typed completion collection (`DoneActorEvent<Output, string>` + the
+`pool(worker, { source, itemId, cap, itemInput, itemTitle, onDrained, failures, standing })` returns a plain machine
+that owns spawn-under-cap, stable child identity, typed completion collection (`DoneActorEvent<Output, string>` + the
 `xstate.done.actor.*` wildcard — zero casts), `stopChild` bookkeeping, the Source's Gate, and the re-query timer. The
 one top-level `spawnChild` lives in jr2's pool code, once — the visualize footgun is dissolved by construction, and
 everything durable is a registered string src (xstate cannot persist inline-src children, which independently forces
@@ -151,13 +151,15 @@ run that ends in any way frees its slot. A run that ends `failed`, `error`, `can
 that the door refuses, is a failure of its item, and never the Pool's `error`: the run is not the Pool's child. A cancel
 of the Pool never cancels its runs (ADR-0071), and `customize(pool, { agents })` reaches nothing in them
 ([ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)). The Pool spawns its slot with the item's id as
-the spawn id, and the Effect sends that id as the key, not its ledger row id. The run's `dispatchedBy` gains `key`, and,
-for a carried item, `hook: { name, delivery, onBehalfOf? }`, so `jr2 status` prints which Pool, key and delivery started
-it. Neither is on the open band (ADR-0014): a key is the workflow's data. A run that a read claimed names no delivery:
-the Pool's feed says why an item did or did not start, with a `pool` mark for each start (`started`), each end
-(`settled`, with the run's status, `start-refused` or `dispatch-error`), each held item that a hand-over drops
-(`carry-refused`) and each item of a read that has no id (`skipped`). A `wait` that the slot's timeout ends while the
-run is still live (`status: "live"`) is sent again under its key, so the wait follows the run and `cap` still counts it.
+the spawn id, and the Effect sends that id as the key, not its ledger row id. `itemTitle` gives the run its title from
+the item ([ADR-0009](0009-cli-and-instance-interface.md)), over the `title` of the slot: the Pool has the item, and the
+slot only the input. One that throws gives no title, and the run starts. The run's `dispatchedBy` gains `key`, and, for
+a carried item, `hook: { name, delivery, onBehalfOf? }`, so `jr2 status` prints which Pool, key and delivery started it.
+Neither is on the open band (ADR-0014): a key is the workflow's data. A run that a read claimed names no delivery: the
+Pool's feed says why an item did or did not start, with a `pool` mark for each start (`started`), each end (`settled`,
+with the run's status, `start-refused` or `dispatch-error`), each held item that a hand-over drops (`carry-refused`) and
+each item of a read that has no id (`skipped`). A `wait` that the slot's timeout ends while the run is still live
+(`status: "live"`) is sent again under its key, so the wait follows the run and `cap` still counts it.
 
 **`standing: true` makes a Pool of runs stand.** It is two things:
 

@@ -19,6 +19,8 @@ import type { AnyStateMachine, StateNode, TransitionDefinition } from "xstate";
 import { z } from "zod";
 import type { EventAudience } from "../turns/define-event.ts";
 import { argvText, isEffect, targetText, type EffectParts } from "../effects/effect.ts";
+import { codeOf, type FunctionCode } from "../assembly/function-code.ts";
+import { functionOf } from "../effects/function-effect.ts";
 import { isAgent } from "../turns/agent.ts";
 import { isFailSlot } from "../turns/fail.ts";
 import { loadWarningsOf, seatsOf, vocabularyOf, type MachineSeat } from "../turns/vocabulary.ts";
@@ -76,9 +78,10 @@ export type EffectDoc =
       idempotent: boolean;
     }
   /** A Script (ADR-0090): if its programs run on a commit, and if jr2 can run it again. */
-  | { kind: "script"; pin: boolean; idempotent: boolean; timeoutMs: number }
-  /** A Query (ADR-0090): the names of its calls. */
-  | { kind: "query"; uses: string[]; timeoutMs: number };
+  | { kind: "script"; pin: boolean; idempotent: boolean; timeoutMs: number; code?: string }
+  /** A Query (ADR-0090): its calls by their names, each as the same Effect of a state is. `code`, also of a Script: the
+   * id of its code in {@link MachineDoc.code}. */
+  | { kind: "query"; calls: Array<{ name: string; effect: EffectDoc }>; timeoutMs: number; code?: string };
 
 /** One state of the Machine; `states` nests in document order. */
 export type MachineStateDoc = {
@@ -182,7 +185,15 @@ export type MachineDoc = MachineBodyDoc & {
    * body shows the slot's own subgraph — the body's path in the run, its slot, and why (a stored
    * Chart the door no longer admits is drift, D-B). Absent when every bound Chart is drawn. */
   chartsNotDrawn?: Array<{ path: string; src: string; reason: string }>;
+  /** The code of each Script and of each Query of the doc, by its id. Behind `read` (ADR-0014): {@link openDoc} leaves it
+   * out. It is in the doc so that the Machine that an ended run keeps has it too (ADR-0069). */
+  code?: Record<string, FunctionCode>;
 };
+
+/** The doc for the open band: the structure, and no code. */
+export function openDoc({ code: _code, ...doc }: MachineDoc): MachineDoc {
+  return doc;
+}
 
 /** Normalize a guard to a display name: setup() name, parameterized type, or `"inline"`. */
 function guardName(guard: unknown): string | undefined {
@@ -242,6 +253,8 @@ type Scope = {
   actors: Record<string, unknown>;
   /** The machines on the path from the root down to here. A machine already on it does not recurse. */
   path: Set<AnyStateMachine>;
+  /** The code of the functions that the walk met, which the whole doc shares. */
+  code: Map<string, FunctionCode>;
 };
 
 /** A machine actor, told apart from a promise/callback/observable one by having a state tree. */
@@ -310,7 +323,7 @@ function childMachines(node: StateNode<any, any>, scope: Scope): ChildMachineDoc
     if (scope.path.has(machine)) docs.push({ src, label, via, recursive: true });
     // A fresh path per branch, not a shared visited-set: two SIBLINGS may run the same machine, and
     // both should carry its body — only an ANCESTOR is a cycle.
-    else docs.push({ src, label, via, machine: serializeBody(machine, new Set(scope.path)) });
+    else docs.push({ src, label, via, machine: serializeBody(machine, new Set(scope.path), scope.code) });
   };
 
   node.invoke.forEach((inv, i) => {
@@ -353,7 +366,14 @@ function serializeState(node: StateNode<any, any>, into: MachineTransitionDoc[],
       if (isFailSlot(logic)) return { id: inv.id, src: srcName(inv.src), fail: true as const };
       if (isAgent(logic)) return { id: inv.id, src: srcName(inv.src), agent: true as const };
       if (!isEffect(logic)) return { id: inv.id, src: srcName(inv.src) };
-      return { id: inv.id, src: srcName(inv.src), effect: effectDoc(logic.effect) };
+      const effect = effectDoc(logic.effect);
+      const definition = functionOf(logic);
+      if (definition !== undefined && (effect.kind === "script" || effect.kind === "query")) {
+        const { id, code } = codeOf(definition);
+        scope.code.set(id, code);
+        effect.code = id;
+      }
+      return { id: inv.id, src: srcName(inv.src), effect };
     }),
     tags: [...node.tags],
     states: children.map((child) => serializeState(child, into, scope)),
@@ -392,10 +412,14 @@ export function machineBodies(doc: MachineBodyDoc): MachineBodyDoc[] {
 
 /** Serialize one Machine — its own state tree and its own transitions. Each level carries its own
  * actor registry (a child machine resolves `src` names against ITS `setup`, not its parent's). */
-function serializeBody(machine: AnyStateMachine, path: Set<AnyStateMachine>): MachineBodyDoc {
+function serializeBody(
+  machine: AnyStateMachine,
+  path: Set<AnyStateMachine>,
+  code: Map<string, FunctionCode>,
+): MachineBodyDoc {
   path.add(machine);
   const transitions: MachineTransitionDoc[] = [];
-  const scope: Scope = { actors: machine.implementations.actors as Record<string, unknown>, path };
+  const scope: Scope = { actors: machine.implementations.actors as Record<string, unknown>, path, code };
   const root = serializeState(machine.root, transitions, scope);
   const events = [...(vocabularyOf(machine)?.values() ?? [])].map((def) => ({
     name: def.name,
@@ -408,8 +432,9 @@ function serializeBody(machine: AnyStateMachine, path: Set<AnyStateMachine>): Ma
 
 /** Serialize a workflow's template Machine into the Console's DTO, child machines and all. */
 export function serializeMachine(workflow: string, machine: AnyStateMachine): MachineDoc {
-  const doc: MachineDoc = { workflow, ...serializeBody(machine, new Set()) };
-  return { ...doc, opaqueStates: opaqueStates(doc) };
+  const code = new Map<string, FunctionCode>();
+  const doc: MachineDoc = { workflow, ...serializeBody(machine, new Set(), code) };
+  return { ...doc, opaqueStates: opaqueStates(doc), ...(code.size ? { code: Object.fromEntries(code) } : {}) };
 }
 
 /** An Effect's plain data as the doc carries it: what it runs, read without running anything. */
@@ -457,7 +482,10 @@ function effectDoc(parts: EffectParts): EffectDoc {
     const { pin, idempotent, timeoutMs } = parts;
     return { kind: "script", pin, idempotent, timeoutMs };
   }
-  if (parts.kind === "query") return { kind: "query", uses: Object.keys(parts.uses), timeoutMs: parts.timeoutMs };
+  if (parts.kind === "query") {
+    const calls = Object.entries(parts.uses).map(([name, used]) => ({ name, effect: effectDoc(used) }));
+    return { kind: "query", calls, timeoutMs: parts.timeoutMs };
+  }
   const { argv, timeoutMs, secrets, pin } = parts;
   return {
     kind: "command",

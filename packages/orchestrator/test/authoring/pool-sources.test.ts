@@ -209,6 +209,34 @@ test("push: a carried item is held and claimed under cap, one run per key, and a
   assert.equal(host.status(pool)?.status, "active");
 });
 
+test("`itemTitle` gives each run the title of its item, over the title of the slot, also for an item that waited (ADR-0009)", async () => {
+  const api = { issues: [1, 2, 3], reads: 0 };
+  const titled = pool(
+    dispatch("ticket", { input: z.object({ number: z.number() }), wait: true, title: "from the slot" }),
+    {
+      id: "issues",
+      standing: true,
+      source: source<{ number: number }>({
+        read: fromPromise(async () => (api.reads++, api.issues.map((n) => ({ number: n })))),
+      }),
+      itemId: (i: { number: number }) => `issue-${i.number}`,
+      itemTitle: (i) => {
+        if (i.number === 3) throw new Error("the title broke");
+        return `Issue #${i.number}`;
+      },
+      cap: 2,
+    },
+  );
+  const host = hostWith(await mkStore(), [def("issues", titled), def("ticket", ticket)]);
+  await host.start("issues");
+  await until(() => liveOf(host, "ticket").length === 2, "two runs");
+  const titles = () => Object.fromEntries(liveOf(host, "ticket").map((s) => [keyOf(host, s.runId), s.title]));
+  assert.deepEqual(titles(), { "issue-1": "Issue #1", "issue-2": "Issue #2" });
+  host.sendToGate(liveOf(host, "ticket")[0]!.runId, "ctl", { type: "finish" });
+  await until(() => "issue-3" in titles(), "the third");
+  assert.equal(titles()["issue-3"], "from the slot", "a function that throws gives no title, and the run starts");
+});
+
 test("push: the Pool's source Gate, which hears only Hooks, is no entry of the Gate inbox (ADR-0011)", async () => {
   const store = await mkStore();
   const host = hostWith(store, [def("alerts", alertsPool(2)), def("triage", triage)]);

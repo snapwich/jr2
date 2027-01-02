@@ -458,6 +458,12 @@ const TABLE = [
     args: [{ name: "workflow", description: "the workflow to start, or a named Chart as `<wrapper>/<name>`" }],
     flags: [
       { name: "input", value: "json", description: "the run's input, as a JSON object (default: {})" },
+      {
+        name: "title",
+        value: "text",
+        description:
+          "the title of the run, one line of at most 120 characters (default: the model of `titles` in the config writes one, when the config has it)",
+      },
       { name: "detach", description: "print the runId and return, and do not stream" },
       OUTPUT_FLAG,
       {

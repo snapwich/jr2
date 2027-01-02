@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatAddress, parseAddress, type Address } from "../../console/address.ts";
-import { placesOf, placesOfRow, talkOfPlaces } from "../../console/places.ts";
+import { boxesOf, isAtPath, placesOf, placesOfRow, talkOfPlaces } from "../../console/places.ts";
+import { ALL_RUNS } from "../../console/runs-list.ts";
 import { setup, spawnChild } from "xstate";
 import { z } from "zod";
 import { jr2Setup } from "../../src/authoring/setup.ts";
@@ -28,6 +29,13 @@ test("an address and its text are one another's inverse", () => {
       "/workflows/release/runs/r1?conversation=a~26b%26c/x",
       { workflow: "release", runId: "r1", conversation: "r1/a~26b&c/x" },
     ],
+    ["/runs", { workflow: null, runId: null, conversation: null, runs: ALL_RUNS }],
+    ["/runs?show=waiting", { workflow: null, runId: null, conversation: null, runs: { ...ALL_RUNS, show: "waiting" } }],
+    ["/workflows/plan%2Fweekly/runs", { workflow: "plan/weekly", runId: null, conversation: null, runs: ALL_RUNS }],
+    [
+      "/workflows/release/runs?show=failed&since=7d&find=4be9",
+      { workflow: "release", runId: null, conversation: null, runs: { show: "failed", since: "7d", find: "4be9" } },
+    ],
   ];
   for (const [text, address] of cases) {
     assert.equal(formatAddress(address), text);
@@ -42,6 +50,8 @@ test("an address that is not correct selects what it can", () => {
   assert.deepEqual(parseAddress("/other"), nothing);
   assert.deepEqual(parseAddress("/workflows/a/", "?conversation=x/y"), { ...nothing, workflow: "a" });
   assert.deepEqual(parseAddress("/workflows/a/runs/%E0%A4%A", "?conversation=x"), { ...nothing, workflow: "a" });
+  // A filter that the page does not know is none.
+  assert.deepEqual(parseAddress("/workflows/a/runs/", "?show=parked&since=2h").runs, ALL_RUNS);
   // A conversation of another run is not one of this address.
   assert.equal(formatAddress({ workflow: "a", runId: "r1", conversation: "r2/x/y" }), "/workflows/a/runs/r1");
 });
@@ -141,4 +151,48 @@ test("a child Machine has one box for each live instance, and one for all when n
     placesOfRow(live, row("1", { paths: [["F-2", "0.body.coding"]] })).map((p) => p.nodeId),
     ["F-2/body.coding"],
   );
+});
+
+test("the Machine tab's boxes have the ids of the diagram, and a list of the first copies has each state once", () => {
+  const fan = setup({ actors: { body } }).createMachine({
+    id: "fan",
+    initial: "going",
+    states: { going: { entry: [spawnChild("body", { id: "F-1" }), spawnChild("body", { id: "F-2" })] } },
+  });
+  const doc = docOf(fan);
+  const names = (live: RunChild[]) => boxesOf(doc, live).map((b) => b.nodeId);
+  const inside = (scope: string) =>
+    ["body", "body.coding", "body.fixing", "body.checks", "body.checks.testing", "end"].map((id) => `${scope}/${id}`);
+  assert.deepEqual(names([]), ["fan.going", ...inside("~body")]);
+  const child = (id: string): RunChild => ({ id, src: "body", status: "active", value: "coding", children: [] });
+  const live = [child("F-1"), child("F-2")];
+  assert.deepEqual(names(live), ["fan.going", ...inside("F-1"), ...inside("F-2")]);
+  const boxes = boxesOf(doc, live);
+  assert.deepEqual(
+    boxes.filter((b) => b.first).map((b) => [b.depth, b.state.key]),
+    [
+      [0, "going"],
+      [1, "body"],
+      [2, "coding"],
+      [2, "fixing"],
+      [2, "checks"],
+      [3, "testing"],
+      [2, "end"],
+    ],
+  );
+  // The places of the Agents and the boxes agree, so a selected box finds its conversations.
+  for (const place of placesOf(doc, live))
+    assert.ok(
+      boxes.some((b) => b.nodeId === place.nodeId),
+      place.nodeId,
+    );
+});
+
+test("a Script of the run's record is at the box of its Machine", () => {
+  assert.ok(isAtPath([], ""));
+  assert.ok(!isAtPath([], "body"));
+  assert.ok(isAtPath(["body", "a.b"], "body/a.b"));
+  assert.ok(!isAtPath(["body"], "body/a"));
+  assert.ok(isAtPath(["body", null], "body/F-2"), "an ended fan-out gathers in the one box");
+  assert.ok(!isAtPath(["a.c", null], "abc/F-2"), "an id is text, not a pattern");
 });

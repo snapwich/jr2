@@ -75,6 +75,7 @@ not a status in the output: a run that waits has no output yet.
 
 - A worker gets its item as its input, or what `itemInput(item, { input })` makes of it. The Pool does not give the run
   input to a worker. `itemInput` can copy a part of it into the worker's input.
+- In a Pool of runs, `itemTitle(item)` gives each run its [title](../reference/glossary.md#run-title).
 - The run input of a Pool is its own `input` schema, not the input of its worker. `cap` and `itemInput` read it.
 - The Gates of a worker show in the run. The id of each one starts with the id of its item, such as `T-1.review`.
 - The Pool takes the `wake` event of the Source at a Gate named `source`, for the whole run.

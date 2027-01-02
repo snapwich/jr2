@@ -9,7 +9,7 @@ import { useEffect, useRef } from "preact/hooks";
 import type { GateCard, ObservedRun } from "../store.ts";
 import type { PlaceTalk } from "../places.ts";
 import { clearCanvas, initCanvas, updateCanvas } from "../canvas.ts";
-import { AgentIcon } from "./icon.ts";
+import { AgentIcon, GearIcon } from "./icon.ts";
 import type { AppApi, MachineView } from "./app.ts";
 
 export function MachinePane(props: {
@@ -20,9 +20,13 @@ export function MachinePane(props: {
   /** The conversations of each Agent's place on the diagram; null when the page knows none. */
   talk: ReadonlyMap<string, PlaceTalk> | null;
   zoomPct: number;
+  onSelectNode: (nodeId: string) => void;
   api: AppApi;
 }): JSX.Element {
-  const { view, run, selectedNodeId, gates, talk, zoomPct, api } = props;
+  const { view, run, selectedNodeId, gates, talk, zoomPct, onSelectNode, api } = props;
+  // The canvas keeps the hooks of the mount; this ref gives them the handler of the last render.
+  const selectNode = useRef(onSelectNode);
+  selectNode.current = onSelectNode;
   const canvasRef = useRef<HTMLElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const minimapRef = useRef<SVGSVGElement>(null);
@@ -33,7 +37,7 @@ export function MachinePane(props: {
     initCanvas(
       { canvas: canvasRef.current!, svg: svgRef.current!, minimap: minimapRef.current! },
       {
-        onSelectNode: (nodeId) => api.dispatch({ kind: "selectNode", nodeId }),
+        onSelectNode: (nodeId) => selectNode.current(nodeId),
         onOpenAgent: (slot, conversation) =>
           api.dispatch({ kind: "bottom", open: true, ...(conversation === null ? { slot } : { conversation }) }),
         onScale: api.onScale,
@@ -74,7 +78,7 @@ export function MachinePane(props: {
         "div",
         { id: "legend", hidden: !view.doc },
         h("span", { class: "legend-agent" }, h(AgentIcon, null), "Agent"),
-        h("span", { class: "dim" }, "⚙ Script or Effect"),
+        h("span", { class: "legend-effect" }, h(GearIcon, null), "Script or Effect"),
       ),
       h("svg", { id: "minimap", class: "minimap--off", ref: minimapRef }),
     ),

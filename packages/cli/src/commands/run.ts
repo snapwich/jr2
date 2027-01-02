@@ -1,4 +1,4 @@
-// `jr2 run <workflow> [--input <json>] [--detach] [--output] [--drop-held]` (ADR-0009). BLOCKING + attach-by-default, mirroring
+// `jr2 run <workflow> [--input <json>] [--title <text>] [--detach] [--output] [--drop-held]` (ADR-0009). BLOCKING + attach-by-default, mirroring
 // `flue run`: start the run, then attach to its SSE feed — status deltas + author emits go to stderr
 // as they happen; the terminal RunStatus is printed as JSON on stdout and we exit. So `jr2 run ping`
 // shows progress to a human while `jr2 run ping | jq` yields just the result.
@@ -57,6 +57,7 @@ export async function run(args: string[], io: Io): Promise<number> {
     try {
       ({ runId, resumed = false } = (await client.start(workflow, input, {
         dropHeld: values["drop-held"] === true,
+        ...(typeof values.title === "string" ? { title: values.title } : {}),
       })) as { runId: string; resumed?: boolean });
     } catch (err) {
       if (!(err instanceof JR2HttpError) || !err.report) throw err;

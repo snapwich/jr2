@@ -15,8 +15,44 @@ export type MachineTransitionDoc = {
   event: string;
   label: string;
   guard?: string;
+  /** What the author says of this transition. */
+  description?: string;
   kind: "event" | "always" | "after" | "done" | "error";
 };
+
+/** The plain data of an Effect's slot — mirrors `EffectDoc`, with the fields that the page shows. */
+export type EffectDoc =
+  | { kind: "command"; argv: string[]; timeoutMs: number }
+  | { kind: "http"; method: string; target: string; timeoutMs: number }
+  | { kind: "push"; timeoutMs: number }
+  | { kind: "dispatch"; workflow: string; wait: boolean; target?: string; timeoutMs: number }
+  | {
+      kind: "mcp";
+      op: "call" | "read" | "prompt";
+      server: string;
+      tool?: string;
+      uri?: string;
+      prompt?: string;
+      timeoutMs?: number;
+    }
+  | { kind: "script"; timeoutMs: number; code?: string }
+  | { kind: "query"; calls?: Array<{ name: string; effect: EffectDoc }>; timeoutMs: number; code?: string };
+
+/** The code of one Script or Query (ADR-0090), off `GET /workflows/:name/code` or `GET /runs/:id/code` — mirrors
+ *  `FunctionCode`. The `code` of an {@link EffectDoc} is its id there. */
+export type FunctionCode = { text: string; file?: string; line?: number };
+
+/** The ids of the code of each Script and Query of a doc. */
+export function codeIdsOf(doc: MachineDoc): string[] {
+  const inState = (s: MachineStateDoc): string[] => [
+    ...s.invoke.flatMap(({ effect: e }) =>
+      (e?.kind === "script" || e?.kind === "query") && e.code !== undefined ? [e.code] : [],
+    ),
+    ...s.children.flatMap((c) => (c.machine ? inState(c.machine.root) : [])),
+    ...s.states.flatMap(inState),
+  ];
+  return inState(doc.root);
+}
 
 /** One state of the Machine; `states` nests in document order — mirrors `MachineStateDoc`. */
 export type MachineStateDoc = {
@@ -25,8 +61,9 @@ export type MachineStateDoc = {
   key: string;
   type: "atomic" | "compound" | "parallel" | "final" | "history";
   initial?: string;
-  /** `agent`: the slot is an Agent, and `src` its name. */
-  invoke: Array<{ id: string; src: string; agent?: true }>;
+  /** `agent`: the slot is an Agent, and `src` its name. `effect`: the slot is an Effect. `fail`: the
+   *  state can fail the run (ADR-0073). */
+  invoke: Array<{ id: string; src: string; agent?: true; fail?: true; effect?: EffectDoc }>;
   tags: string[];
   description?: string;
   states: MachineStateDoc[];

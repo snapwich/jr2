@@ -155,7 +155,10 @@ function resolveUpstream(models: Models, specifier: string): Model<Api> {
  * it is checkable here). Both are checked the way the turn would use them, so an unresolvable
  * model or an off-scale effort fails the invoke instead of the Submission.
  */
-export function admissionFault(models: Models, resolved: ResolvedDefinition): string | undefined {
+export function admissionFault(
+  models: Models,
+  resolved: Pick<ResolvedDefinition, "model" | "thinkingLevel">,
+): string | undefined {
   try {
     resolveModel(models, resolved.model);
     if (resolved.thinkingLevel) mapThinkingLevel(resolved.thinkingLevel);

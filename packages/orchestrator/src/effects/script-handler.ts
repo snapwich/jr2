@@ -72,6 +72,8 @@ const ANSWERS_KEPT = 32;
 const ANSWER_BYTES_KEPT = 16 << 20;
 /** The most characters of a command line on the feed, and of the name of a program on the row. */
 const MAX_LINE = 200;
+/** The most characters of a command line on the row: a run keeps those of 20 Scripts, 20 for each, and each save writes them. */
+const MAX_KEPT_LINE = 1000;
 const MAX_NAME = 100;
 /** The most characters of the word of a Harness or of an Effector why it cannot tell how a call ended. */
 const MAX_REASON = 1000;
@@ -364,6 +366,16 @@ function lineOf(argv: readonly string[], most: number): string {
   );
 }
 
+/** The command line for a reader: an argument that a shell would split or change is in single quotes, so each one is clear.
+ * It is no line to run again: it has no control character, and a long one is cut. */
+function shellLineOf(argv: readonly string[]): string {
+  const quoted = (arg: string): string => (/^[\w@%+=:,./^~-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
+  return lineOf(
+    argv.slice(0, MAX_KEPT_LINE).map((arg) => quoted(arg.slice(0, MAX_KEPT_LINE + 1))),
+    MAX_KEPT_LINE,
+  );
+}
+
 /** The programs of the Script for the status of the run. */
 function programsOf(seat: Seat) {
   let now: ScriptPrograms | undefined;
@@ -373,7 +385,9 @@ function programsOf(seat: Seat) {
       const row = seat.binding.effectRow?.(seat.id);
       now ??= row !== undefined && "programs" in row ? row.programs : undefined;
       const before = now?.run === run ? now : { started: 0, list: [] };
-      const list = [...before.list, { n, program: plain(argv[0]!, MAX_NAME) }].slice(-SCRIPT_PROGRAMS_KEPT);
+      const list = [...before.list, { n, program: plain(argv[0]!, MAX_NAME), line: shellLineOf(argv) }].slice(
+        -SCRIPT_PROGRAMS_KEPT,
+      );
       now = { run, started: before.started + 1, list };
       return now;
     },

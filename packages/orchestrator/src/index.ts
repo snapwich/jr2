@@ -107,6 +107,7 @@ export type {
   MetricsConfig,
   ReadyScriptPods,
   RunsConfig,
+  TitlesConfig,
   TracesConfig,
 } from "./config/config.ts";
 export type { EgressEntry, EgressHost } from "./config/egress.ts";

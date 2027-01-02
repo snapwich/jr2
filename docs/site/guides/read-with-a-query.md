@@ -179,6 +179,9 @@ line. A line can hold what a token read, and it does not go through the Machine.
 it. Thus write counts and keys, and not whole answers. `jr2 watch <run id> --output` prints these lines
 ([Print what the Effects write](watch-a-run.md#print-what-the-effects-write)).
 
+The Machine tab of the Console shows the calls of the Query, each with its method and its host, and the code of the
+function to a Caller with the `read` scope ([Read a Machine](open-the-console.md#read-a-machine)).
+
 ## Where a false value comes from
 
 An answer of a service is only as true as the text that people can write there. A person who can open an issue can

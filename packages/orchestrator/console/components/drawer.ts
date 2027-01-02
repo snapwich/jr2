@@ -1,5 +1,5 @@
 // The right panel: one tab for each thing to know beside the graph (ADR-0032). Run is the selected
-// run's record, Activity its steps and the emits, Machine what the graph cannot say of the Machine,
+// run's record, Activity its steps and the emits, Machine what its states are for and what they do,
 // and Attention the Gate inbox. With no run there is no Run tab, and Machine is the first. The
 // Attention tab is there only for a Caller with `answer` on some Workflow (ADR-0078) — without it the
 // page is the observer band of ADR-0014 — and a card is only ever a fact that `GET /gates` stated: it
@@ -71,7 +71,7 @@ export function Drawer(props: {
       { class: "drawer-body", key: tab === "attention" ? "-" : tab, hidden: tab === "attention" },
       tab === "run" ? h(RunTab, { store, places, canRead, api }) : null,
       tab === "activity" ? h(ActivityTab, { store, canRead, api }) : null,
-      tab === "machine" ? h(MachineTab, { doc }) : null,
+      tab === "machine" ? h(MachineTab, { doc, store, places, canRead, api }) : null,
     ),
     // Rendered also while another tab shows, so a half-typed form stays. A person who works in it
     // chose it: the Gate that they answer goes, and the panel must not move to another tab then.

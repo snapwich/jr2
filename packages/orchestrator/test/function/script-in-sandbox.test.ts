@@ -50,7 +50,16 @@ test("a Script starts two real programs, reads a file that one of them wrote, an
     child: "0.outer.running",
     outcome: "returned",
     runs: 1,
-    programs: [1, 2].map((n) => ({ n, program: process.execPath, outcome: "exited", code: 0 })),
+    programs: [
+      `'require("node:fs").writeFileSync("out.json", JSON.stringify({ size: 7 }))'`,
+      "'process.stdin.pipe(process.stdout)'",
+    ].map((code, i) => ({
+      n: i + 1,
+      program: process.execPath,
+      line: `${process.execPath} -e ${code}`,
+      outcome: "exited",
+      code: 0,
+    })),
   });
   const wrote = feed.flatMap((e) => (e.kind === "effect" && e.program === 2 ? [e.text ?? ""] : []));
   assert.match(wrote[0]!, /^\$ .* -e process\.stdin\.pipe/);
@@ -226,7 +235,10 @@ test("the exit of the state ends the program of the Script in the Sandbox", asyn
   // The program has no outcome: jr2 ended it with the Script.
   const { outcome, programs } = host.status(runId)!.functions![0]!;
   assert.equal(outcome, "aborted");
-  assert.deepEqual(programs, [{ n: 1, program: process.execPath }]);
+  assert.deepEqual(
+    programs!.map(({ line, ...rest }) => [rest, line!.startsWith(`${process.execPath} -e '`)]),
+    [[{ n: 1, program: process.execPath }, true]],
+  );
   assert.deepEqual(seen.series("jr2_script_programs_ended"), { "workflow=scripts,outcome=aborted": 1 });
   const [effect] = seen.named("effect script");
   assert.deepEqual(

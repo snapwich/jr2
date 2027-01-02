@@ -52,17 +52,18 @@ jr2 runs
 ```
 
 `jr2 runs` prints a JSON array of the runs that did not end, the newest start first. Each item is a summary of the run:
-its id, its Workflow, its status, who started it and when, its [Assembly](../reference/glossary.md#assembly), and the
-number of its open Gates (`openGates`). `--status ended` lists the runs that ended, and `--status all` lists both.
-`--workflow` and `--since` (such as `7d`) filter the list. [`jr2 workflows`](../reference/cli.md#workflows) lists the
-Workflows that a run can start. To read the state and the context of a run, use `jr2 status <run id>`. A run with a
-[Workspace](../reference/glossary.md#workspace) that waits for capacity also has `placing`: the path of each such
-Workspace in the run. `jr2 status` tells why it waits. A run that a `dispatch` [Effect](../reference/glossary.md#effect)
-started has `dispatchedBy`: the run that started it, the slot of the Effect, the id of the Effect (`effect`), and its
-`depth` in the chain. [Start a run from a run](start-a-run-from-a-run.md) shows it. A run that has counted the Usage of
-a Submission has `cost`: the cost of its [Usage](../reference/glossary.md#usage) in US dollars, also when it is 0.
-`costComplete: false` tells that the Usage of the run is not complete, so `cost` is a lower bound, or is absent when jr2
-knows no Usage of the run yet.
+its id, its Workflow, its status, its title when it has one (`title`), who started it and when, its
+[Assembly](../reference/glossary.md#assembly), and the number of its open Gates (`openGates`). `--status ended` lists
+the runs that ended, and `--status all` lists both. `--workflow` and `--since` (such as `7d`) filter the list.
+[`jr2 workflows`](../reference/cli.md#workflows) lists the Workflows that a run can start. To read the state and the
+context of a run, use `jr2 status <run id>`. A run with a [Workspace](../reference/glossary.md#workspace) that waits for
+capacity also has `placing`: the path of each such Workspace in the run. `jr2 status` tells why it waits. A run that a
+`dispatch` [Effect](../reference/glossary.md#effect) started has `dispatchedBy`: the run that started it, the slot of
+the Effect, the id of the Effect (`effect`), and its `depth` in the chain.
+[Start a run from a run](start-a-run-from-a-run.md) shows it. A run that has counted the Usage of a Submission has
+`cost`: the cost of its [Usage](../reference/glossary.md#usage) in US dollars, also when it is 0. `costComplete: false`
+tells that the Usage of the run is not complete, so `cost` is a lower bound, or is absent when jr2 knows no Usage of the
+run yet.
 
 ## List the runs that ended
 
@@ -113,7 +114,8 @@ The status is a [`RunStatus`](../reference/http-api.md#type-runstatus), with the
 | `assembly`         | The hash of the Assembly that the run started under, and holds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `gates`            | Each open Gate. [Answer a Gate](answer-a-gate.md) explains its fields.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `worktrees`        | Each [Worktree](../reference/glossary.md#worktree) that the run cut: its `slot`, its `path`, and its `branch`, which is `null` when the Worktree is detached.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `functions`        | Each Script and each Query that runs, and the newest 50 that ended, the oldest first: its `kind`, its `slot`, its `outcome`, and its `runs`, how many times jr2 ran it. For a Script, `programs` holds the newest 20 programs of its newest run, each with how it ended.                                                                                                                                                                                                                                                                                                                                                                  |
+| `functions`        | Each Script and each Query that runs, and the newest 50 that ended, the oldest first: its `kind`, its `slot`, its `outcome`, and its `runs`, how many times jr2 ran it. For a Script, `programs` holds the newest 20 programs of its newest run, each with its command line (`line`) and how it ended.                                                                                                                                                                                                                                                                                                                                    |
+| `effects`          | Each other [Effect](../reference/glossary.md#effect) that runs, and the newest 50 that ended, the oldest first: its `kind`, its `slot`, its `outcome`, and `passed`, if it did its work. An answer has its `status`, and a command its `code` or its `signal`. One that did not do its work can have a `reason`. The outputs are not here. `effectsDropped` counts the older ones.                                                                                                                                                                                                                                                        |
 | `incidents`        | Each [Incident](../reference/glossary.md#incident) of the run, in the order that jr2 recorded them: its `kind`, when it happened (`at`), its Workspace and Agent when jr2 knows them, and the facts of its kind. jr2 keeps the last 50 that it recorded.                                                                                                                                                                                                                                                                                                                                                                                  |
 | `incidentsDropped` | How many Incidents of each kind jr2 did not keep, when the run had more than 50.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `workspaces`       | The figures of each Sandbox of the run: its peak memory against the limit of its `sandbox` container, and the refusals of its `proxy`. `final` when jr2 read them before it deleted the Sandbox.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -143,8 +145,9 @@ prints each one that runs, the last 20 that ended, and the last 20 programs of e
 `functions: <n> older Scripts and Queries; the result lists them all`. For one, the line says `1 older Script or Query`.
 When the JSON does not have them all, the line ends with `the result lists the newest ones`. The JSON has each one that
 runs and the newest 50 that ended, and `functionsDropped` counts the older ones. Of the reads of one look, jr2 keeps the
-newest 20. The JSON keeps the programs of the newest 20 Scripts that ended and of each one that runs, 20 for each. The
-name of a program comes from your Workflow, and its arguments and its output are not in the status.
+newest 20. The JSON keeps the programs of the newest 20 Scripts that ended and of each one that runs, 20 for each. In
+the JSON, `line` is the command line of a program, cut at 1000 characters. Its output, its `env` and its `stdin` are not
+in the status.
 
 The lines that a function writes with `$.log` or `console.log` go to the feed of the run
 ([`GET /runs/:runId/events`](../reference/http-api.md#get-runs-runid-events)), and not to the status. A line of a Query

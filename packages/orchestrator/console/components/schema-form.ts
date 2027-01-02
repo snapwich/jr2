@@ -25,9 +25,11 @@ function requiredOf(schema: unknown): Set<unknown> {
 export function SchemaForm(props: {
   schema: unknown;
   submitLabel: string;
-  onSubmit: (body: Record<string, unknown>) => Promise<string | null>;
+  /** The form starts a run, so it has a field for the run's title (ADR-0009), which is no part of the body. */
+  titled?: boolean;
+  onSubmit: (body: Record<string, unknown>, title: string) => Promise<string | null>;
 }): JSX.Element {
-  const { schema, submitLabel, onSubmit } = props;
+  const { schema, submitLabel, titled, onSubmit } = props;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const properties = propsOf(schema);
@@ -43,8 +45,10 @@ export function SchemaForm(props: {
       setError(ex instanceof Error ? ex.message : String(ex));
       return;
     }
+    // No `name` and no `id`: a schema can have a property of any name.
+    const title = (e.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>(".run-title-field")?.value;
     setBusy(true);
-    void onSubmit(body)
+    void onSubmit(body, title?.trim() ?? "")
       .catch((ex: unknown) => String(ex))
       .then((failure) => {
         setBusy(false);
@@ -55,6 +59,15 @@ export function SchemaForm(props: {
   return h(
     "form",
     { class: "schema-form", onSubmit: submit },
+    titled
+      ? h("input", {
+          class: "run-title-field",
+          type: "text",
+          maxLength: 120,
+          placeholder: "title of the run (optional)",
+          "aria-label": "title of the run (optional)",
+        })
+      : null,
     properties === null
       ? h("textarea", { placeholder: "{ }  — raw JSON: this workflow declares no input schema", rows: 3 })
       : Object.entries(properties).map(([key, prop]) => field(key, prop, required)),

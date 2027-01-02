@@ -860,3 +860,38 @@ test("the Instance Harness has no report: GET /report is 403, and its Settlement
   assert.equal(history.settlements[0]!.outcome, "completed");
   assert.equal(history.settlements[0]!.report, undefined);
 });
+
+test("POST /title: the Instance Harness answers the title, and each refusal says whether to ask again (ADR-0031)", async () => {
+  const post = (app: ReturnType<typeof harnessApp>, body: unknown) =>
+    app.request("/title", { method: "POST", body: JSON.stringify(body) });
+  const body = { model: "faux/model", workflow: "release", input: "{}" };
+  // The Harness of a Sandbox writes no title.
+  assert.equal((await post(scripted().app, body)).status, 403);
+
+  const asks: unknown[] = [];
+  const { app } = scripted({
+    menuOnly: true,
+    checkTitle: (model) => (model === "nope/m" ? "no such model" : undefined),
+    title: async (ask) => {
+      asks.push(ask);
+      if (ask.input === "fail") throw new Error("the provider is down");
+      return "Ship 0.18.0";
+    },
+  });
+  const ok = await post(app, { ...body, description: "Ships.", extra: 1 });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { title: "Ship 0.18.0" });
+  assert.deepEqual(asks, [{ ...body, description: "Ships." }]);
+  for (const bad of [
+    undefined,
+    [],
+    { ...body, input: {} },
+    { ...body, description: 7 },
+    { ...body, model: "nope/m" },
+  ]) {
+    assert.equal((await post(app, bad)).status, 400, JSON.stringify(bad));
+  }
+  const down = await post(app, { ...body, input: "fail" });
+  assert.equal(down.status, 502);
+  assert.deepEqual(await down.json(), { error: "the provider is down" });
+});

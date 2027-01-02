@@ -140,8 +140,8 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   the lit states are always states of the run's own Machine
   ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). For a live run the route reads the Machine from
   the Assembly that the run holds. An ended run holds no Assembly, so the run's terminal write keeps its Machine, as
-  structure with the Charts that it bound last compiled in, in a table of its own in `state.db`, once for each distinct
-  doc: the key is a digest of the kept doc. The Machine digest of
+  structure with the Charts that it bound last compiled in and the code of its Scripts and Queries, in a table of its
+  own in `state.db`, once for each distinct doc: the key is a digest of the kept doc. The Machine digest of
   [ADR-0030](0030-a-snapshot-names-the-machine-it-was-written-under.md) is not the key, because it hashes only what a
   restore needs, and two Machines that differ in a guard, a description or an Effect's command would share one copy. The
   Console draws every ended run from the route, because the status of an ended run binds no Chart. The run's row holds
@@ -185,8 +185,8 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
 - **Semver-compatible Assemblies.** Rejected above; one line to loosen later.
 - **Keep only the current Assembly and report the runs a publish will strand.** Rejected above.
 - **Hold each Assembly that a kept run names, to draw an ended run.** Rejected: an ended run needs only its Machine's
-  structure, not the code of the Assembly, and a hold for each kept row would keep every Assembly for `runs.retain` and
-  grow the volume with each publish. The run's structure is kept instead.
+  structure and the text of its Scripts and Queries, not an Assembly that can run, and a hold for each kept row would
+  keep every Assembly for `runs.retain` and grow the volume with each publish. The run's structure is kept instead.
 - **Keep the Machine in each ended run's row.** Rejected: every run of a Workflow on one Assembly would store the same
   structure again, the space guard never frees rows, and the copy would add work to the synchronous terminal write. One
   copy for each distinct structure, named by the row, costs neither.

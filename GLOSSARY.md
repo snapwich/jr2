@@ -94,6 +94,12 @@ cluster went away under it while no Orchestrator hosted it; `drifted`: jr2 keeps
 drift.
 _Avoid_: outcome (an Effect's output), result, state (the Machine's), settlement (a Submission's), stopped (xstate's)
 
+**Run title**:
+One line that tells a person this run from the other runs of its Workflow. Who starts the run can give it; else the
+model that the config names in `titles` writes it from the run's input. It changes nothing that the run does, and it is
+not an identity: two runs can have the same one.
+_Avoid_: run name, label, description (a Machine's or a state's)
+
 **Failure**:
 The end that a Machine chooses for work that did not succeed, with a reason for a person. It goes up from the state that
 fails, through each parent Machine, until a state catches it; when none does, the run ends `failed`. It is not a fault:

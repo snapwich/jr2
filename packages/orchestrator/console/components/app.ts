@@ -1,22 +1,24 @@
 // The Console shell (ADR-0032): nav over a master–detail main — the fleet rail on the left; the
-// selected workflow's Machine in the center, under the line of the run bar; the panel of tabs on the
+// selected workflow's Machine, or its runs, in the center, under the line of the run bar; the panel of tabs on the
 // right; and under those the drawer with the selected run's conversations (ADR-0023). One pure
 // render over the store plus the bootstrap's working state; Preact's diff replaces main.js's
 // hand-rolled memo()/paint() machinery (ADR-0034). Which drawer tab the reader chose is view state
 // like the zoom — component state, never the store's.
 
 import { Fragment, h, type JSX } from "preact";
-import { useMemo, useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 import { may, selectedRun, selectedRunGates, type Frame, type Store } from "../store.ts";
 import { agentPlaces } from "../canvas.ts";
 import type { MachineDoc } from "../machine.ts";
 import { talkOfPlaces } from "../places.ts";
 import type { LoginIssuer } from "../login.ts";
+import type { RunsFilter } from "../runs-list.ts";
 import { Nav } from "./nav.ts";
 import { Fleet } from "./fleet.ts";
 import { Drawer, type DrawerTab } from "./drawer.ts";
 import { MachinePane } from "./machine-pane.ts";
 import { RunBar } from "./run-bar.ts";
+import { RunsPage } from "./runs-page.ts";
 import { BottomDrawer } from "./bottom-drawer.ts";
 
 /**
@@ -29,17 +31,23 @@ export type AppApi = {
    *  address that it moves is a new entry of the history. */
   dispatch(frame: Frame): void;
   /** Move the selection: store, address, feed, diagram — `push` on a click. `runId` absent follows
-   *  the first live run, and `null` shows the Machine alone. */
-  selectWorkflow(name: string | null, opts?: { push?: boolean; runId?: string | null }): Promise<void>;
+   *  the newest live run, and `null` shows the Machine alone. `runs`: the Runs page with
+   *  this filter, of each Workflow when `name` is null. */
+  selectWorkflow(
+    name: string | null,
+    opts?: { push?: boolean; runId?: string | null; runs?: RunsFilter },
+  ): Promise<void>;
   toggleStartForm(name: string): Promise<void>;
   /** POST the start body; resolves to an inline error string, or null when the run started. */
-  startRun(name: string, body: Record<string, unknown>): Promise<string | null>;
+  startRun(name: string, body: Record<string, unknown>, title: string): Promise<string | null>;
   /** POST one gate event; same contract as {@link AppApi.startRun}. */
   deliverGate(runId: string, gate: string, event: string, body: Record<string, unknown>): Promise<string | null>;
   /** POST CANCEL to a run (ADR-0002); same contract as {@link AppApi.startRun}. */
   cancelRun(runId: string): Promise<string | null>;
   /** POST one Steering message to an Agent slot of a run; same contract as {@link AppApi.startRun}. */
   steer(runId: string, agent: string, text: string): Promise<string | null>;
+  /** Read the next page of the Runs page. */
+  moreRuns(): void;
   /** Keep a typed credential (empty clears it) and ask `GET /whoami` what it may do. */
   setToken(value: string): void;
   /** Go to an issuer to log in (OIDC code + PKCE, ADR-0032). */
@@ -80,6 +88,23 @@ export function App(props: {
   const canRead = store.workflow !== null && may(store, "read", store.workflow);
   // The tab that the person chose; until then the panel shows what the page's state asks for.
   const [chosenTab, setChosenTab] = useState<DrawerTab | null>(null);
+  // A click on a box shows its state in the Machine tab; a second click deselects it, and the panel
+  // goes back to the tab that the person had.
+  const tabBefore = useRef<DrawerTab | null>(null);
+  const onSelectNode = (nodeId: string): void => {
+    if (nodeId === store.selectedNodeId) setChosenTab(tabBefore.current);
+    else {
+      if (chosenTab !== "machine") tabBefore.current = chosenTab;
+      setChosenTab("machine");
+    }
+    api.dispatch({ kind: "selectNode", nodeId });
+  };
+  // The Runs page has the width of the right panel, so a tab that the nav asks for shows the graph.
+  const onNavTab = (tab: DrawerTab): void => {
+    setChosenTab(tab);
+    if (store.runsPage.open) api.dispatch({ kind: "runsPage", open: false });
+  };
+  const runsPage = store.runsPage.open;
   // Where the Agents are on the diagram, and the conversations of each.
   const places = useMemo(() => agentPlaces(view.doc, run), [view.doc, run]);
   const rows = canRead ? store.talk?.rows : undefined;
@@ -87,7 +112,7 @@ export function App(props: {
   return h(
     Fragment,
     null,
-    h(Nav, { store, initialToken, logins, loginNote, onChooseTab: setChosenTab, api }),
+    h(Nav, { store, initialToken, logins, loginNote, onChooseTab: onNavTab, api }),
     h(
       "main",
       null,
@@ -97,7 +122,7 @@ export function App(props: {
         h(Fleet, { store, schemas, api }),
         h(
           "div",
-          { id: "upper" },
+          { id: "upper", class: runsPage ? "upper--runs" : "" },
           h(
             "div",
             { id: "center" },
@@ -109,14 +134,16 @@ export function App(props: {
               gates: selectedRunGates(store),
               talk,
               zoomPct,
+              onSelectNode,
               api,
             }),
+            runsPage ? h(RunsPage, { store, api }) : null,
           ),
           h(Drawer, { store, doc: view.doc, places, canRead, chosenTab, onChooseTab: setChosenTab, api }),
         ),
       ),
       // Full width under the rail, the Machine and the right panel (ADR-0032).
-      h(BottomDrawer, { store, places, canRead, api }),
+      runsPage ? null : h(BottomDrawer, { store, places, canRead, api }),
     ),
   );
 }

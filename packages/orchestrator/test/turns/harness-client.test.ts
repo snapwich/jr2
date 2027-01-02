@@ -16,6 +16,8 @@ import {
   createEchoPush,
   createHarnessClient,
   createLiveSetPush,
+  createTitleAsk,
+  TitleFailed,
   harnessAgentRunPort,
   harnessDialRetries,
   workspaceReportOf,
@@ -641,6 +643,31 @@ test("a refused live-set statement rejects with the wire's detail — the host d
     () => push([]),
     (err: unknown) => err instanceof Error && /live-set statement failed \(400\): bad live set/.test(err.message),
   );
+});
+
+test("createTitleAsk POSTs the question to /title, and only a Harness that is away is asked again (ADR-0031)", async () => {
+  const ask = { model: "v/fast", workflow: "release", input: "{}" };
+  const answers: Array<[number, unknown, boolean]> = [
+    [503, { error: "draining" }, true],
+    [502, { error: "the model refused" }, false],
+    [400, { error: "no such model" }, false],
+    [200, {}, false],
+  ];
+  for (const [status, body, again] of answers) {
+    const { fetch } = scriptedFetch([() => new Response(JSON.stringify(body), { status })]);
+    await assert.rejects(
+      createTitleAsk({ baseUrl: "http://ih.test", fetch })(ask),
+      (err: unknown) => err instanceof TitleFailed && err.again === again,
+      String(status),
+    );
+  }
+  const away = createTitleAsk({ baseUrl: "http://ih.test", fetch: () => Promise.reject(new TypeError("refused")) });
+  await assert.rejects(away(ask), (err: unknown) => err instanceof TitleFailed && err.again);
+
+  const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify({ title: "Ship it" }), { status: 200 })]);
+  assert.equal(await createTitleAsk({ baseUrl: "http://ih.test", fetch })(ask), "Ship it");
+  assert.equal(calls[0]!.url.toString(), "http://ih.test/title");
+  assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), ask);
 });
 
 test("no wire call sends an authorization header — admit, each stream poll, and abort (ADR-0058)", async () => {

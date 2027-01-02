@@ -22,12 +22,12 @@ import {
   activeConversation,
   addressOf,
   fleetEntries,
-  fleetRuns,
   callerLabel,
   callerScopes,
   gateCount,
   machineDocSource,
   may,
+  railRuns,
   runList,
   selectedRun,
   selectedRunFailure,
@@ -36,6 +36,9 @@ import {
   selectedRunStarter,
   selectedRunWaiting,
   visibleGates,
+  workflowFacts,
+  observedRuns,
+  runWaits,
   SETTLED_CAP,
   activeSlot,
   olderAssembly,
@@ -43,6 +46,7 @@ import {
   selectedDocSource,
   selectedRunDrift,
   runFacts,
+  runTitle,
   slotRows,
   slotTabs,
   type CallerView,
@@ -51,8 +55,10 @@ import {
   type GateCard,
   type WaitingLine,
   type SeatedBody,
+  type Store,
   type WorkflowListing,
 } from "../../console/store.ts";
+import { ALL_RUNS, type RunsFilter } from "../../console/runs-list.ts";
 import { foldEntries, mergeEntries, readSse, type ConversationEntry } from "../../console/conversation.ts";
 
 const run = (runId: string, status = "active", workflow = "wf") => ({
@@ -228,7 +234,6 @@ test("`select` keeps the global halves — the inbox and the fleet outlive a nav
 
   assert.ok(store.fleet.has("other"), "snapshots are the fleet's, not the selection's");
   assert.ok(store.gates.has("x"), "the inbox is global (ADR-0032) — a navigation is not a 401");
-  assert.ok(store.expanded.has("wf"), "the selection auto-expands in the rail");
 });
 
 test("selecting the already-selected workflow changes nothing — popstate re-fires are free", () => {
@@ -310,51 +315,194 @@ test("the run of an address is read although the rail's page does not list it", 
   assert.equal(store.records.size, 1, "a feed that attaches again does not drop its record");
 });
 
-// ---- The fleet (rail snapshots + folding) -------------------------------------------------------
+// ---- The fleet (the rail) -----------------------------------------------------------------------
 // One EventSource, ever: the selected workflow holds it, the rest of the fleet is REST snapshots
-// (`{kind:"fleet"}` frames). `fleetRuns` is the painter's one door to both.
+// (`{kind:"fleet"}` frames).
 
 test("a fleet snapshot is one workflow's whole set, replaced wholesale — same idiom as `runs`", () => {
   let store = fold({ kind: "fleet", workflow: "other", runs: [run("x", "active", "other")] });
   store = applyFrame(store, { kind: "fleet", workflow: "other", runs: [run("y", "active", "other")] });
 
   assert.deepEqual(
-    fleetRuns(store, "other").map((r) => r.runId),
+    store.fleet.get("other")?.map((r) => r.runId),
     ["y"],
     "the snapshot is whatever the server just said",
   );
 });
 
-test("fleetRuns serves the selection from the feed and the rest from snapshots", () => {
+test("the rail says of each workflow: its live runs, how many wait for a person, and how its newest run ended", () => {
   const store = fold(
     { kind: "select", workflow: "wf" },
+    ...unlocked,
     { kind: "status", status: run("a") },
-    { kind: "gone", runId: "a" },
     { kind: "status", status: run("b") },
     { kind: "fleet", workflow: "other", runs: [run("x", "active", "other")] },
+    { kind: "lastEnded", workflow: "wf", status: "done" },
+    { kind: "lastEnded", workflow: "other", status: "failed" },
+    {
+      kind: "waits",
+      runs: [
+        { runId: "a", workflow: "wf" },
+        { runId: "x", workflow: "other" },
+      ],
+    },
+    inbox(["a", "wf", [gate()]], ["b", "wf", [gate()]]),
   );
+  assert.deepEqual(workflowFacts(store, "wf"), { live: 2, waits: 2, last: "done" }, "a run in both is counted once");
+  assert.deepEqual(workflowFacts(store, "other"), { live: 1, waits: 1, last: "failed" });
+  assert.deepEqual(workflowFacts(store, "unknown"), { live: 0, waits: 0, last: null });
 
-  assert.deepEqual(
-    fleetRuns(store, "wf").map((r) => [r.runId, r.settled]),
-    [
-      ["b", false],
-      ["a", true],
-    ],
-    "the selected workflow keeps the feed's memory, settled runs included",
-  );
-  assert.deepEqual(
-    fleetRuns(store, "other").map((r) => [r.runId, r.settled]),
-    [["x", false]],
-    "an unselected workflow is its latest snapshot — no settled half, a snapshot has no memory",
-  );
-  assert.deepEqual(fleetRuns(store, "unknown"), [], "no snapshot yet is an empty list, not a crash");
+  // The run ends: it waits no more, and the page knows how it ended before the server lists it.
+  const gone = [{ kind: "status", status: run("a", "error") } as Frame, { kind: "gone", runId: "a" } as Frame];
+  assert.deepEqual(workflowFacts(gone.reduce(applyFrame, store), "wf"), { live: 1, waits: 1, last: "error" });
+  // Guarded facts go with the credential; the live count is the open feed's.
+  const out = applyFrame(store, { kind: "token", state: "invalid" });
+  assert.deepEqual(workflowFacts(out, "wf"), { live: 2, waits: 0, last: null });
+  const noRead = fold(...unlockAs({ via: "token", name: "ci", may: { answer: "all" } }), {
+    kind: "lastEnded",
+    workflow: "other",
+    status: "done",
+  });
+  assert.equal(noRead.lastEnded.size, 0);
+
+  // Another Workflow is selected: the page still knows how the newest run of this one ended.
+  const away = applyFrame(store, { kind: "select", workflow: "other" });
+  assert.equal(workflowFacts(away, "wf").last, "done");
 });
 
-test("the rail's folding is per workflow and toggles", () => {
-  let store = fold({ kind: "toggleWorkflow", workflow: "wf" });
-  assert.ok(store.expanded.has("wf"));
-  store = applyFrame(store, { kind: "toggleWorkflow", workflow: "wf" });
-  assert.ok(!store.expanded.has("wf"), "folded shut again");
+test("the rail lists a few runs: those that wait, then live, then ended, and the selected one always", () => {
+  const live = ["l1", "l2", "l3"].map((id): Frame => ({ kind: "status", status: run(id) }));
+  const store = fold(
+    { kind: "select", workflow: "wf" },
+    ...unlocked,
+    ...live,
+    { kind: "waits", runs: [{ runId: "l1", workflow: "wf" }] },
+    {
+      kind: "history",
+      workflow: "wf",
+      runs: ["e1", "e2", "e3"].map((id) => ended(id)),
+      live: [ended("l1", "active", { startedAt: "2026-11-02T00:00:00.000Z", incidents: 2 })],
+    },
+  );
+  const ids = (s: Store) => railRuns(s).runs.map((r) => r.runId);
+  assert.deepEqual(ids(store), ["l1", "l3", "l2", "e1", "e2"]);
+  const [first] = railRuns(store).runs;
+  assert.deepEqual([first?.waits, first?.startedAt, first?.incidents], [true, "2026-11-02T00:00:00.000Z", 2]);
+  assert.deepEqual(ids(applyFrame(store, { kind: "selectRun", runId: "e3" })), ["l1", "l3", "l2", "e1", "e2", "e3"]);
+
+  const many = ["l4", "l5", "l6", "l7"].map((id): Frame => ({ kind: "status", status: run(id) }));
+  const busy = railRuns(many.reduce(applyFrame, applyFrame(store, { kind: "selectRun", runId: "l2" })));
+  assert.deepEqual(
+    [busy.runs.map((r) => r.runId), busy.moreLive],
+    [["l1", "l7", "l6", "l5", "l4", "l2"], 1],
+    "the selected run is listed, and is not counted as one more",
+  );
+});
+
+// ---- The Runs page (ADR-0032) -------------------------------------------------------------------
+
+test("with no Workflow, the Runs page is that of them all, and a run of any Workflow opens from it", () => {
+  const inOther = { ...ended("o"), workflow: "other" };
+  let store = fold(
+    { kind: "select", workflow: null, runs: ALL_RUNS },
+    { kind: "fleet", workflow: "wf", runs: [run("a")] },
+    { kind: "fleet", workflow: "other", runs: [run("x", "active", "other")] },
+  );
+  assert.deepEqual(addressOf(store), { workflow: null, runId: null, conversation: null, runs: ALL_RUNS });
+  assert.deepEqual(
+    observedRuns(store)
+      .map((r) => r.runId)
+      .sort(),
+    ["a", "x"],
+    "no credential: the live runs of each",
+  );
+  const rows: Frame = { kind: "runsList", workflow: null, filter: ALL_RUNS, rows: [inOther], next: null };
+  assert.equal(applyFrame(store, rows).runsPage.rows, null, "no credential");
+  store = [...unlocked, rows, { kind: "waits", runs: [{ runId: "x", workflow: "other" }] } as Frame].reduce(
+    applyFrame,
+    store,
+  );
+  assert.equal(store.runsPage.rows?.length, 1);
+  assert.deepEqual([runWaits(store, "x"), runWaits(store, "a")], [true, false]);
+
+  // The Workflow is one more filter: the others stay.
+  const failed: RunsFilter = { show: "failed", since: "7d", find: "" };
+  store = applyFrame(store, { kind: "runsPage", open: true, filter: failed });
+  store = applyFrame(store, { kind: "select", workflow: "wf", runs: store.runsPage.filter });
+  assert.deepEqual(addressOf(store), { workflow: "wf", runId: null, conversation: null, runs: failed });
+  store = applyFrame(store, { kind: "select", workflow: null, runs: failed });
+  store = applyFrame(store, { kind: "select", workflow: "other", runId: "o" });
+  assert.deepEqual(addressOf(store), { workflow: "other", runId: "o", conversation: null });
+  assert.deepEqual(store.runsPage.filter, failed, "the filter stays for the way back");
+});
+
+test("the live runs of a Workflow that the person leaves stay in the rail and on the page of all the Workflows", () => {
+  const on: Frame[] = [
+    { kind: "select", workflow: "wf" },
+    { kind: "connection", state: "live" },
+    { kind: "runs", runs: [run("a"), run("b")] },
+  ];
+  const all = fold(...on, { kind: "select", workflow: null, runs: ALL_RUNS });
+  assert.equal(workflowFacts(all, "wf").live, 2);
+  assert.deepEqual(
+    observedRuns(all).map((r) => r.runId),
+    ["b", "a"],
+  );
+  // A feed that did not connect says nothing of the runs: the last snapshot stays.
+  const early = fold(
+    { kind: "fleet", workflow: "wf", runs: [run("a")] },
+    { kind: "select", workflow: "wf" },
+    { kind: "select", workflow: null },
+  );
+  assert.equal(workflowFacts(early, "wf").live, 1);
+});
+
+test("the run that the page selects alone is the newest live one, and it stays when a newer one starts", () => {
+  let store = fold({ kind: "select", workflow: "wf" }, { kind: "runs", runs: [run("old"), run("new")] });
+  assert.equal(store.selectedRunId, "new");
+  store = applyFrame(store, { kind: "status", status: run("newer") });
+  assert.equal(store.selectedRunId, "new");
+});
+
+test("the Runs page is in the address with its filter, and a run that opens from it leaves the filter", () => {
+  const failed: RunsFilter = { show: "failed", since: "7d", find: "" };
+  let store = fold({ kind: "select", workflow: "wf", runId: "a" }, ...unlocked, { kind: "runsPage", open: true });
+  assert.deepEqual(addressOf(store), { workflow: "wf", runId: null, conversation: null, runs: ALL_RUNS });
+  assert.equal(store.selectedRunId, "a", "the graph's run is still there when the person goes back to it");
+  store = applyFrame(store, { kind: "runsPage", open: true, filter: failed });
+  store = applyFrame(store, { kind: "runsList", workflow: "wf", filter: failed, rows: [ended("e")], next: null });
+  store = applyFrame(store, { kind: "selectRun", runId: "e" });
+  assert.deepEqual(addressOf(store), { workflow: "wf", runId: "e", conversation: null });
+  store = applyFrame(store, { kind: "runsPage", open: true });
+  assert.deepEqual([store.runsPage.filter, store.runsPage.rows?.length], [failed, 1]);
+
+  // Back and a link: `select` with a filter is the page, and without one it is the graph.
+  store = applyFrame(store, { kind: "select", workflow: "wf", runs: ALL_RUNS });
+  assert.deepEqual([store.runsPage.open, store.runsPage.rows, store.selectedRunId], [true, null, "e"]);
+  assert.equal(applyFrame(store, { kind: "select", workflow: "wf", runId: null }).runsPage.open, false);
+  const next = applyFrame(store, { kind: "select", workflow: "other" });
+  assert.deepEqual(next.runsPage, { open: false, filter: ALL_RUNS, rows: null, next: null });
+  assert.deepEqual(next.graph, { workflow: "wf", runId: "e" }, "where the page of all the Workflows goes back to");
+  assert.equal(fold({ kind: "runsPage", open: true }).runsPage.open, false, "no workflow, no Runs page");
+});
+
+test("the rows of the Runs page are guarded, and are those of its filter", () => {
+  const rows: Frame = { kind: "runsList", workflow: "wf", filter: ALL_RUNS, rows: [ended("e")], next: { part: 1 } };
+  const open: Frame[] = [
+    { kind: "select", workflow: "wf" },
+    { kind: "runsPage", open: true },
+  ];
+  assert.equal(fold(...open, rows).runsPage.rows, null, "no credential");
+  const store = fold(...open, ...unlocked, rows);
+  assert.equal(store.runsPage.rows?.length, 1);
+  const late = { ...rows, filter: { ...ALL_RUNS, find: "ab" }, rows: [] } as Frame;
+  assert.equal(applyFrame(store, late), store, "an answer for a filter that the page left is dropped");
+  assert.equal(applyFrame(store, { ...rows, workflow: "other" } as Frame), store);
+  assert.equal(applyFrame(store, { kind: "token", state: "invalid" }).runsPage.rows, null);
+  assert.equal(
+    applyFrame(store, { kind: "caller", caller: { via: "token", name: "ci", may: {} } }).runsPage.rows,
+    null,
+  );
 });
 
 // ---- The token ----------------------------------------------------------------------------------
@@ -513,7 +661,7 @@ test("`selectNode` holds one node at a time — a new click replaces, a repeat c
   store = applyFrame(store, { kind: "selectNode", nodeId: "wf.plan" });
   assert.equal(store.selectedNodeId, "wf.plan", "the new selection replaces the old — never two outlines");
   store = applyFrame(store, { kind: "selectNode", nodeId: "wf.plan" });
-  assert.equal(store.selectedNodeId, null, "with no other click behavior, re-click is the deselect");
+  assert.equal(store.selectedNodeId, null, "a second click on the box deselects it");
 });
 
 test("`select` clears the node selection — elk node ids are scoped to the diagram that minted them", () => {
@@ -530,13 +678,13 @@ test("selectedRunGates follows the selected run — the pin is a view over facts
   let store = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
-    { kind: "runs", runs: [run("a"), run("b")] },
+    { kind: "runs", runs: [run("b"), run("a")] },
     inbox(["a", "wf", [gate()]], ["b", "wf", [gate("veto")]]),
   );
   assert.deepEqual(
     selectedRunGates(store).map((g) => g.gate),
     ["approval"],
-    "selection fell to the first run, so its card is the pin's input",
+    "selection fell to the newest run, so its card is the pin's input",
   );
   store = applyFrame(store, { kind: "selectRun", runId: "b" });
   assert.deepEqual(
@@ -575,7 +723,7 @@ test("`waiting` follows the selected run, is whole per run, and an empty re-fetc
   let store = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
-    { kind: "runs", runs: [run("a"), run("b")] },
+    { kind: "runs", runs: [run("b"), run("a")] },
     { kind: "waiting", runId: "a", workflow: "wf", waiting: [wait("F-1"), wait("F-2", "quota")] },
   );
   assert.deepEqual(
@@ -748,12 +896,25 @@ test("a bound run draws its own Machine, per run id; any other run draws the Wor
   assert.deepEqual(machineDocSource("charted", { runId: "r1", bound: true }), {
     key: "run:r1",
     path: "/workflows/charted/runs/r1/machine",
+    code: "/runs/r1/code",
   });
   assert.deepEqual(machineDocSource("charted", { runId: "r2" }), {
     key: "workflow:charted@",
     path: "/workflows/charted/machine",
+    code: "/workflows/charted/code",
   });
   assert.deepEqual(machineDocSource("charted", null), machineDocSource("charted", { runId: "r3" }));
+});
+
+test("the code of the Scripts and the Queries needs the credential, and goes with it (ADR-0090)", () => {
+  const code = { kind: "code", code: { a1: { text: "() => 1", file: "lib/a.ts", line: 3 } } } as const;
+  assert.equal(applyFrame(emptyStore(), code).code.size, 0, "a late answer with no token");
+  const live = applyFrame(applyFrame(emptyStore(), { kind: "token", state: "live" }), code);
+  const more = applyFrame(live, { kind: "code", code: { b2: { text: "() => 2" } } });
+  assert.deepEqual([...more.code.keys()], ["a1", "b2"]);
+  for (const state of ["none", "invalid"] as const) {
+    assert.equal(applyFrame(more, { kind: "token", state }).code.size, 0, state);
+  }
 });
 
 test("a named Chart's name rides the doc route as one encoded segment", () => {
@@ -834,7 +995,7 @@ test("`dispatchedBy` is kept through `runs`, `status` and `gone`, with no token"
 
 test("a fleet snapshot keeps `dispatchedBy` for an unselected workflow's runs", () => {
   const store = applyFrame(emptyStore(), { kind: "fleet", workflow: "wf", runs: [dispatched("a")] });
-  assert.equal(fleetRuns(store, "wf")[0]?.dispatchedBy?.slot, "review");
+  assert.equal(store.fleet.get("wf")?.[0]?.dispatchedBy?.slot, "review");
 });
 
 test("the row badge and the pane strip name the caller; a run nobody dispatched shows neither", () => {
@@ -1089,7 +1250,7 @@ test("the starter is guarded state: it goes with the credential, the selection a
   assert.equal(applyFrame(live, { kind: "starter", runId: "a", startedBy: null }).starters.size, 0);
 });
 
-// ---- The ended runs in the rail (ADR-0032, ADR-0009) --------------------------------------------
+// ---- The runs of the selected workflow (ADR-0032, ADR-0009) -------------------------------------
 
 const ended = (runId: string, status = "done", extra: Partial<RunSummaryView> = {}): RunSummaryView => ({
   runId,
@@ -1099,7 +1260,7 @@ const ended = (runId: string, status = "done", extra: Partial<RunSummaryView> = 
   ...extra,
 });
 
-test("the rail lists live runs, then the ended runs: the ones the page watched end, then `GET /runs`'s", () => {
+test("the page holds the live runs, then the ended runs: the ones the page watched end, then `GET /runs`'s", () => {
   const store = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
@@ -1113,7 +1274,7 @@ test("the rail lists live runs, then the ended runs: the ones the page watched e
     },
   );
   assert.deepEqual(
-    fleetRuns(store, "wf").map((r) => [r.runId, r.status, r.settled, r.reason ?? null]),
+    runList(store).map((r) => [r.runId, r.status, r.settled, r.reason ?? null]),
     [
       ["a", "active", false, null],
       ["w", "failed", true, "boom"],
@@ -1260,12 +1421,20 @@ test("a run on an older Assembly is drawn on its own Machine, before its status 
   let store = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
-    { kind: "runs", runs: [run("a"), run("b")] },
+    { kind: "runs", runs: [run("b"), run("a")] },
     assembly("cafe00000000", { cafe00000000: ["a"], "0123456789ab": ["b"] }),
   );
-  assert.deepEqual(selectedDocSource(store), { key: "workflow:wf@cafe00000000", path: "/workflows/wf/machine" });
+  assert.deepEqual(selectedDocSource(store), {
+    key: "workflow:wf@cafe00000000",
+    path: "/workflows/wf/machine",
+    code: "/workflows/wf/code",
+  });
   store = applyFrame(store, { kind: "selectRun", runId: "b" });
-  assert.deepEqual(selectedDocSource(store), { key: "run:b", path: "/workflows/wf/runs/b/machine" });
+  assert.deepEqual(selectedDocSource(store), {
+    key: "run:b",
+    path: "/workflows/wf/runs/b/machine",
+    code: "/runs/b/code",
+  });
 
   store = applyFrame(store, {
     kind: "history",
@@ -1274,7 +1443,11 @@ test("a run on an older Assembly is drawn on its own Machine, before its status 
   });
   store = applyFrame(store, { kind: "selectRun", runId: "e" });
   assert.equal(selectedRun(store), null);
-  assert.deepEqual(selectedDocSource(store), { key: "run:e", path: "/workflows/wf/runs/e/machine" });
+  assert.deepEqual(selectedDocSource(store), {
+    key: "run:e",
+    path: "/workflows/wf/runs/e/machine",
+    code: "/runs/e/code",
+  });
   assert.equal(selectedDocSource(emptyStore()), null);
 });
 
@@ -1312,7 +1485,11 @@ test("an ended run on the current Assembly is drawn on its own kept Machine: its
   assert.equal(selectedDocSource(store)?.key, "run:c:aaaaaaaaaaaa");
   store = applyFrame(store, { kind: "status", status: run("c", "done", "charted") });
   store = applyFrame(store, { kind: "gone", runId: "c" });
-  assert.deepEqual(selectedDocSource(store), { key: "run:c", path: "/workflows/charted/runs/c/machine" });
+  assert.deepEqual(selectedDocSource(store), {
+    key: "run:c",
+    path: "/workflows/charted/runs/c/machine",
+    code: "/runs/c/code",
+  });
 
   store = applyFrame(store, {
     kind: "history",
@@ -1421,7 +1598,7 @@ test("one tab for each Agent slot, a dot where a Turn is open, steerable as `GET
 });
 
 test("entries merge in sequence order, each once, and a list or entries for another run are dropped", () => {
-  let store = fold({ kind: "select", workflow: "wf" }, ...unlocked, { kind: "runs", runs: [run("a"), run("b")] });
+  let store = fold({ kind: "select", workflow: "wf" }, ...unlocked, { kind: "runs", runs: [run("b"), run("a")] });
   store = applyFrame(store, { kind: "conversations", runId: "a", rows: [row("a/x/coder", "x/coder", true)] });
   store = applyFrame(store, {
     kind: "entries",
@@ -1547,7 +1724,15 @@ test("the run bar says that a `done` run has Incidents, off the listing and then
     workflow: "wf",
     runs: [ended("e", "done", { startedAt: AT, endedAt: "2026-11-06T10:01:18.000Z", incidents: 5 })],
   });
-  const facts = { runId: "e", live: false, status: "done", incidents: 5, conversations: null, took: "1 m 18 s" };
+  const facts = {
+    runId: "e",
+    live: false,
+    status: "done",
+    title: null,
+    incidents: 5,
+    conversations: null,
+    took: "1 m 18 s",
+  };
   assert.deepEqual(runFacts(store, now), { ...facts, tokens: null });
   assert.deepEqual(
     runList(store).map((r) => [r.incidents, r.endedAt]),
@@ -1577,6 +1762,7 @@ test("the run bar says that a `done` run has Incidents, off the listing and then
     runId: "e",
     live: false,
     status: null,
+    title: null,
     incidents: 0,
     conversations: null,
     took: null,
@@ -1590,6 +1776,30 @@ test("the run bar says that a `done` run has Incidents, off the listing and then
   );
   assert.equal(runFacts(live, now)?.took, "1 m 30 s", "a live run: until now");
   assert.equal(runFacts(applyFrame(live, { kind: "selectRun", runId: null }), now), null);
+});
+
+test("runTitle: the title comes off the listing, the run's record or the Runs page, and needs `read` (ADR-0009)", () => {
+  let store = fold({ kind: "select", workflow: "wf", runId: "a" }, ...unlocked, { kind: "runs", runs: [run("a")] });
+  assert.equal(runTitle(store, "a"), null);
+  // The record was read before the model wrote the title; the next listing has it.
+  store = applyFrame(store, { kind: "record", runId: "a", record: { startedAt: "2026-11-06T10:00:00.000Z" } });
+  const live = [{ runId: "a", workflow: "wf", status: "active", title: "Ship 0.18.0", titleGenerated: true as const }];
+  store = applyFrame(store, {
+    kind: "history",
+    workflow: "wf",
+    runs: [ended("e", "done", { title: "Ship 0.17.0" })],
+    live,
+  });
+  assert.deepEqual(runTitle(store, "a"), { text: "Ship 0.18.0", generated: true });
+  assert.deepEqual(runTitle(store, "e"), { text: "Ship 0.17.0", generated: false });
+  assert.deepEqual(runFacts(store, 0)?.title, { text: "Ship 0.18.0", generated: true });
+  // A run that no listing has: its record.
+  const old = fold({ kind: "select", workflow: "wf", runId: "a" }, ...unlocked, { kind: "runs", runs: [run("a")] });
+  const read = applyFrame(old, { kind: "record", runId: "a", record: { title: "Ship 0.1.0" } });
+  assert.deepEqual(runTitle(read, "a"), { text: "Ship 0.1.0", generated: false });
+
+  const observer = applyFrame(store, { kind: "token", state: "none" });
+  assert.deepEqual([runTitle(observer, "a"), runTitle(observer, "e")], [null, null]);
 });
 
 test("a card says the last read of its Gate's look: when it failed, why, and how many in a row, and why a read waits (ADR-0011, ADR-0090)", () => {

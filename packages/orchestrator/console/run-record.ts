@@ -8,9 +8,11 @@
 
 import { turnEnd, type ConversationRow } from "./conversation.ts";
 import type {
+  EffectView,
   FunctionView,
   IncidentView,
   ModelUsageView,
+  ProgramView,
   RunRecordView,
   Store,
   UsageView,
@@ -27,10 +29,20 @@ const SHOWN_TEXT = 300;
 export function shownText(v: unknown, max = SHOWN_TEXT): string {
   if (typeof v !== "string") return "?";
   const cut = [...v].slice(0, max).join("");
-  return (
-    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
-    (cut.length < v.length ? "…" : "")
-  );
+  return cut.replace(UNSAFE, "\ufffd") + (cut.length < v.length ? "…" : "");
+}
+
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/** The code of a function, safe to show by the rule of {@link shownText}, with its lines and its tabs. The indent of its
+ *  file is taken off: its first line starts at the function, and the others at the margin. */
+export function shownCode(text: string): string {
+  const [first = "", ...rest] = text.split(/\r?\n/);
+  const indents = rest.filter((l) => l.trim() !== "").map((l) => /^[ \t]*/.exec(l)![0].length);
+  const off = indents.length ? Math.min(...indents) : 0;
+  return [first, ...rest.map((l) => l.slice(off))]
+    .join("\n")
+    .replace(UNSAFE, (c) => (c === "\n" || c === "\t" ? c : "\ufffd"));
 }
 
 /** A byte count as a Size is written: `1.9Gi`, `512Mi`. A value that is not a finite number of 0
@@ -43,7 +55,7 @@ export function memorySize(bytes: unknown): string {
 }
 
 /** A count of the record, as a whole number with all its digits (no exponent), or `?`. */
-const count = (n: unknown): string =>
+export const count = (n: unknown): string =>
   typeof n === "number" && Number.isFinite(n) ? BigInt(Math.trunc(n)).toString() : "?";
 
 /** A count of the record with its noun: the singular for 1, else the plural. */
@@ -279,10 +291,14 @@ export function recordOf(body: unknown): RunRecordView | null {
   const b = objectOf<Record<string, unknown>>(body);
   if (!b) return null;
   const record: RunRecordView = {};
+  if (typeof b.title === "string") record.title = b.title;
+  if (b.titleGenerated === true) record.titleGenerated = true;
   if (typeof b.startedAt === "string") record.startedAt = b.startedAt;
   if (typeof b.endedAt === "string") record.endedAt = b.endedAt;
   if (Array.isArray(b.functions) && b.functions.length) record.functions = b.functions as FunctionView[];
   if (typeof b.functionsDropped === "number") record.functionsDropped = b.functionsDropped;
+  if (Array.isArray(b.effects) && b.effects.length) record.effects = b.effects as EffectView[];
+  if (typeof b.effectsDropped === "number") record.effectsDropped = b.effectsDropped;
   const usage = objectOf<UsageView>(b.usage);
   if (usage) record.usage = usage;
   if (Array.isArray(b.incidents) && b.incidents.length) record.incidents = b.incidents as IncidentView[];
@@ -320,21 +336,58 @@ export function rereadSelected(store: Store, reads: number): boolean {
 /** One step of the Activity tab. `conversation`: the Instance ID that the step opens. */
 export type Step = {
   at: string | null;
-  kind: "run" | "function" | "agent" | "incident";
+  kind: "run" | "effect" | "agent" | "incident";
   text: string;
-  /** The child Machine of a Script or a Query, by its actor path. */
+  /** The child Machine of an Effect, by its actor path. */
   where?: string;
+  /** Why an Effect did not do its work. */
+  why?: string;
   /** An Agent's step: its name; the text is then the conversation's title. */
   agent?: string;
   conversation?: string;
   end: string;
-  tone: "live" | "ok" | "bad" | "dim";
+  tone: Tone;
+  /** A Script's step: its command lines, and how many older ones the record does not have. */
+  commands?: CommandLine[];
+  older?: number;
 };
 
-const FUNCTION_TONE: Record<string, Step["tone"]> = { running: "live", returned: "dim", aborted: "dim" };
+type Tone = "live" | "ok" | "bad" | "dim";
 
-/** The steps of a run, in time order (ADR-0032): its start, each Script and Query, each Agent's
- *  conversation, each Incident that no conversation shows, and its end. A Script's time is its end,
+/** One command line of a Script, and how it ended when that says something: not for a code 0. */
+export type CommandLine = { line: string; end: string; tone: Tone };
+
+/** The most characters of a command line: the record has no longer one. */
+const SHOWN_LINE = 1001;
+
+function commandLine(p: ProgramView, running: boolean): CommandLine {
+  const line = shownText(p.line ?? p.program, SHOWN_LINE);
+  if (p.outcome === undefined)
+    return running ? { line, end: "running", tone: "live" } : { line, end: "ended with the Script", tone: "dim" };
+  if (p.outcome === "exited") {
+    if (p.code === 0) return { line, end: "", tone: "dim" };
+    return { line, end: `exit ${typeof p.code === "number" ? p.code : "?"}`, tone: "bad" };
+  }
+  const by = p.outcome === "killed" && p.signal !== undefined ? ` by ${shownText(p.signal, 32)}` : "";
+  return { line, end: `${shownText(p.outcome, 32)}${by}`, tone: "bad" };
+}
+
+const FUNCTION_TONE: Record<string, Tone> = { running: "live", returned: "dim", aborted: "dim" };
+
+/** How an Effect ended, by the fact of its kind: the status of an answer or of a run that it waited for, an exit code, a
+ *  signal, or its outcome, such as `pushed`. */
+function effectEnd(e: EffectView): string {
+  const outcome = shownText(e.outcome, 32);
+  if (e.outcome === "response" || e.outcome === "settled") return shownText(String(e.status ?? outcome), 32);
+  if (e.outcome === "exited") return `exit ${typeof e.code === "number" ? e.code : "?"}`;
+  if (e.outcome === "killed" && e.signal !== undefined) return `killed by ${shownText(e.signal, 32)}`;
+  // An answer of an MCP server that says that it is an error.
+  if (e.outcome === "returned" && e.passed === false) return "error";
+  return outcome;
+}
+
+/** The steps of a run, in time order (ADR-0032): its start, each Script, Query and other Effect, each Agent's
+ *  conversation, each Incident that no conversation shows, and its end. An Effect's time is its end,
  *  as the run's record has it. */
 export function runSteps(
   record: RunRecordView | undefined,
@@ -345,11 +398,26 @@ export function runSteps(
   for (const f of objectsOf<FunctionView>(record?.functions)) {
     steps.push({
       at: typeof f.at === "string" ? f.at : null,
-      kind: "function",
+      kind: "effect",
       text: shownText(f.slot),
       ...(f.child ? { where: shownText(f.child) } : {}),
       end: shownText(f.outcome, 32),
       tone: FUNCTION_TONE[f.outcome] ?? "bad",
+      ...(f.kind === "script"
+        ? { commands: objectsOf<ProgramView>(f.programs).map((p) => commandLine(p, f.outcome === "running")) }
+        : {}),
+      ...(typeof f.programsDropped === "number" ? { older: f.programsDropped } : {}),
+    });
+  }
+  for (const e of objectsOf<EffectView>(record?.effects)) {
+    steps.push({
+      at: typeof e.at === "string" ? e.at : null,
+      kind: "effect",
+      text: shownText(e.slot),
+      ...(e.child ? { where: shownText(e.child) } : {}),
+      ...(e.passed === false && e.reason ? { why: shownText(e.reason) } : {}),
+      end: effectEnd(e),
+      tone: e.outcome === "running" ? "live" : e.passed === false ? "bad" : "dim",
     });
   }
   for (const row of rows) {
@@ -409,6 +477,28 @@ export function dayTime(iso: string | null | undefined, now: number): string {
   const month = d.toLocaleString("en-US", { month: "short" });
   const year = d.getFullYear() === today.getFullYear() ? "" : ` ${d.getFullYear()}`;
   return `${month} ${d.getDate()}${year} ${time}`;
+}
+
+/** How long ago a time is, in its largest unit: `3 min ago`, `5 h ago`, `12 d ago`. */
+export function ago(iso: string | null | undefined, now: number): string {
+  const m = Math.floor((now - Date.parse(iso ?? "")) / 60_000);
+  if (!Number.isFinite(m)) return "";
+  if (m < 1) return "now";
+  return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`;
+}
+
+/** The day of a time as a list's heading names it: `today`, `yesterday`, `Mon, Dec 28`, with the year
+ *  when it is not this one. */
+export function dayOf(iso: string | null | undefined, now: number): string {
+  const d = new Date(iso ?? "");
+  if (Number.isNaN(d.getTime())) return "no time";
+  const today = new Date(now);
+  const before = new Date(now);
+  before.setDate(before.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "today";
+  if (d.toDateString() === before.toDateString()) return "yesterday";
+  const year = d.getFullYear() === today.getFullYear() ? {} : { year: "numeric" as const };
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...year });
 }
 
 /** A duration in its two largest units: `45 s`, `1 m 18 s`, `2 h 5 m`, `3 d 4 h`. Null when it is not

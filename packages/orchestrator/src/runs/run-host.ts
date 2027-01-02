@@ -53,6 +53,8 @@ import {
   type Settlement,
   type WorkspaceReport,
 } from "@jr2/agent-protocol/wire";
+import type { TitleRequest } from "@jr2/agent-protocol/wire";
+import { passed } from "../effects/outcome.ts";
 import { answerOf, childErrorOf, replyOf, type Hold } from "../turns/holds.ts";
 import { PickCauses } from "../turns/cause.ts";
 import { restOf, runningBelow } from "../turns/rest.ts";
@@ -138,16 +140,19 @@ import { failurePayload, isFailure, type FailureInput } from "../turns/fail.ts";
 import { unroutedMechanismEvent, type MicrostepView } from "../authoring/mechanism-routes.ts";
 import { fingerprintOf } from "./fingerprint.ts";
 import {
+  openDoc,
   serializeMachine,
   type ChildMachineDoc,
   type MachineBodyDoc,
   type MachineDoc,
   type MachineStateDoc,
 } from "./machine-doc.ts";
+import type { FunctionCode } from "../assembly/function-code.ts";
 import type { EndedRow, SandboxDelete, SnapshotStore, StandingHead } from "./snapshot-store.ts";
 import {
   encodeCursor,
   isAfter,
+  isFound,
   LIVE_STATUS,
   newestFirst,
   placingOf,
@@ -158,6 +163,8 @@ import {
   type RunSummary,
   type ShownStatus,
 } from "./run-list.ts";
+import { RunTitles, titleInput } from "./run-titles.ts";
+import { titleOf } from "../lib/run-title.ts";
 import { grantOpens } from "../config/tokens.ts";
 import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook } from "../authoring/pool.ts";
 import { sweptReadsDone, type AgentAdmission, type HarnessRestarts, type TurnEnd } from "../turns/actor.ts";
@@ -386,6 +393,12 @@ export type RunRecord = {
   instanceId: string;
   /** When the run started, ISO-8601 (ADR-0009): the order of `GET /runs`. */
   startedAt: string;
+  /** The run's title (ADR-0009): what its start gave, else what the model of `titles` wrote, which
+   * comes after the start. Behind the token, like `context`: it is made from the run's input, and
+   * {@link observe} never carries it. Absent when the run has none. */
+  title?: string;
+  /** The model of `titles` wrote the title. Absent when the start gave it. */
+  titleGenerated?: true;
   dispatchedBy?: DispatchedBy;
   startedBy?: RunStarter;
   /** The Caller whose `jr2 run` resumed this standing run (ADR-0017, ADR-0078). */
@@ -875,12 +888,19 @@ export type RunStatus = RunRecord & {
    * when the run cut none. */
   worktrees?: RunWorktree[];
   /** The Scripts and the Queries of the run (ADR-0090), oldest first, read off its ledger: each one that runs, and the newest
-   * 50 that ended. It has how each one ended, the runs that it used, and the programs of a Script. Behind the token, like `context`: the name of a program is the Workflow's data.
-   * Absent when the run started none. */
+   * 50 that ended. It has how each one ended, the runs that it used, and the command lines of a Script. Behind the token,
+   * like `context`: a command line is the Workflow's data. Absent when the run started none. */
   functions?: RunFunction[];
   /** How many older ones that ended `functions` leaves out. Not in the count: the reads of a look before its newest 20, which
    * jr2 does not keep. */
   functionsDropped?: number;
+  /** The other Effects of the run (ADR-0067), oldest first, read off its ledger: each `command`, `http`, `push`, `dispatch`,
+   * `mcp` and cut of a Worktree that runs, and the newest 50 that ended. It has how each one ended, and no output: the feed
+   * has that. Behind the token, like `context`: a reason can have a word of a Sandbox or of a service. Absent when the run
+   * started none. */
+  effects?: RunEffect[];
+  /** How many older ones that ended `effects` leaves out. */
+  effectsDropped?: number;
   /** What went wrong under the run (ADR-0087), in the order that jr2 recorded them: each memory
    * kill, kernel kill, lost Sandbox, Harness restart, Runaway, provider error and Orchestrator
    * restart that jr2 witnessed, once each, whether or not it ended the run. The last 50 recorded
@@ -924,12 +944,36 @@ export type RunFunction = {
   outcome: "running" | "aborted" | "error" | "returned" | "threw" | "invalid" | "timeout" | "unknown";
   /** How many times jr2 ran the function, or asked a pod for it: more than 1 after a lost pod, and 0 when it had none. */
   runs: number;
-  /** Of a Script: the programs that its newest run with one started, in the order of their starts, the newest 20. A program
-   * with no `outcome` runs, or, when the Script ended, jr2 ended it with the Script. Of the Scripts that ended, only the
-   * newest 20 keep them. */
+  /** Of a Script: the programs that its newest run with one started, in the order of their starts, the newest 20, each with
+   * its command line. A program with no `outcome` runs, or, when the Script ended, jr2 ended it with the Script. Of the
+   * Scripts that ended, only the newest 20 keep them. */
   programs?: ScriptProgram[];
   /** How many more programs that run started. */
   programsDropped?: number;
+  /** When its row was written: its start while it runs, else its end. ISO-8601. */
+  at: string;
+};
+
+/** One Effect of a run that is no Script and no Query (ADR-0067), as its row of the ledger has it. */
+export type RunEffect = {
+  /** A cut of a Worktree is a `command`. */
+  kind: "command" | "http" | "push" | "dispatch" | "mcp";
+  slot: string;
+  /** The Machine that invokes it, as {@link RunFunction} has it. `""`: the root, or a run of an older jr2. */
+  child: string;
+  /** The id of the Effect, which the feed has too. */
+  effect: string;
+  /** The `outcome` of its output; `running` while its state holds it; or `aborted`: its state exited while it ran. */
+  outcome: string;
+  /** Whether it did its work, by the rule of `passed`. Absent: it has no output. */
+  passed?: boolean;
+  /** The HTTP status of an answer, or how the run that a `dispatch` waited for ended. */
+  status?: number | string;
+  /** The exit code of a `command`, or the signal that ended it. */
+  code?: number;
+  signal?: string;
+  /** Why it did not do its work, at most 300 characters. */
+  reason?: string;
   /** When its row was written: its start while it runs, else its end. ISO-8601. */
   at: string;
 };
@@ -989,6 +1033,12 @@ export function observe(status: RunStatus): RunObservation {
     ...(status.dispatchedBy ? { dispatchedBy: routingOf(status.dispatchedBy) } : {}),
     ...(status.dispatched ? { dispatched: status.dispatched.map(({ slot, run }) => ({ slot, run })) } : {}),
   };
+}
+
+/** The title fields of a run's record, blob or row (ADR-0009). */
+function titleOfRun(of: { title?: string; titleGenerated?: true }): { title?: string; titleGenerated?: true } {
+  if (of.title === undefined) return {};
+  return { title: of.title, ...(of.titleGenerated ? { titleGenerated: true as const } : {}) };
 }
 
 /** What one restore did with the runs it found persisted (ADR-0007, ADR-0030). */
@@ -1605,6 +1655,11 @@ export type RunHostOptions = {
    * or with no `instanceHarness`, nothing is stated.
    */
   liveSet?: (endpoint: string, pinned?: HarnessPinned) => (live: LiveConversation[]) => Promise<unknown>;
+  /**
+   * Build the question for a run's title to the Instance Harness (ADR-0031), as `liveSet` is built.
+   * Absent, or with no `instanceHarness`, no title is asked.
+   */
+  titles?: (endpoint: string, pinned?: HarnessPinned) => (ask: TitleRequest, signal: AbortSignal) => Promise<string>;
   /** How often the live set is stated, before jitter. Default: the Lease's cadence (ADR-0021).
    * Tests shrink it. */
   liveSetIntervalMs?: number;
@@ -1680,6 +1735,9 @@ type RunBlob = {
   /** When the run started (ADR-0009). The store copies it into a column of its own, which orders
    * `GET /runs`. Absent in a blob written before the field. */
   startedAt?: string;
+  /** The run's title, and whether the model of `titles` wrote it (ADR-0009). */
+  title?: string;
+  titleGenerated?: true;
   /** The run that dispatched this one (ADR-0071), its key included: the store finds a run by its
    * key here (`findByDispatch`), so a re-sent start answers the run it already made. */
   dispatchedBy?: DispatchedBy;
@@ -2104,6 +2162,8 @@ export class RunHost {
   private readonly dispatching = new Map<string, Promise<DispatchedRun>>();
   private readonly echoFactory?: RunHostOptions["echo"];
   private readonly liveSetPush?: (live: LiveConversation[]) => Promise<unknown>;
+  /** The titles that a model writes (ADR-0031); undefined on a host with no Instance Harness. */
+  private readonly titles?: RunTitles;
   private readonly liveSetIntervalMs: number;
   private readonly now: () => number;
   private liveSetTimer?: ReturnType<typeof setTimeout>;
@@ -2217,6 +2277,13 @@ export class RunHost {
       opts.instanceHarness && opts.liveSet
         ? opts.liveSet(opts.instanceHarness, opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE))
         : undefined;
+    this.titles =
+      opts.instanceHarness && opts.titles
+        ? new RunTitles({
+            write: opts.titles(opts.instanceHarness, opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE)),
+            give: (runId, title) => void this.giveTitle(runId, title),
+          })
+        : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
     this.#storedCompiles = opts.storedCompiles ?? new StoredCompiles();
@@ -2293,8 +2360,9 @@ export class RunHost {
 
   /** The config of the current Assembly (ADR-0087): the Usage metrics count a model of it under
    * its own name (`usageModelsOf`). The Instance gives it at its boot and at each publish. */
-  useConfig(config: Pick<JR2Config, "harness"> | undefined): void {
+  useConfig(config: Pick<JR2Config, "harness" | "titles"> | undefined): void {
     this.#config = config;
+    if (this.titles) this.titles.model = config?.titles?.model;
     this.#usageModels = undefined;
   }
 
@@ -2534,7 +2602,14 @@ export class RunHost {
   /** The registered template Machine's serialized structure (`GET /workflows/:name/machine`). */
   machine(name: string): MachineDoc | undefined {
     const def = this.workflowDefs.get(name);
-    return def && serializeMachine(name, def.machine);
+    return def && openDoc(serializeMachine(name, def.machine));
+  }
+
+  /** The code of each Script and of each Query of the registered Machine, by its id in the doc (`GET /workflows/:name/code`).
+   * Behind `read` (ADR-0014). */
+  machineCode(name: string): Record<string, FunctionCode> | undefined {
+    const def = this.workflowDefs.get(name);
+    return def && (serializeMachine(name, def.machine).code ?? {});
   }
 
   /**
@@ -2545,6 +2620,18 @@ export class RunHost {
    * for an unknown run, and for a stored run with no copy whose Workflow is not registered.
    */
   async runMachine(runId: string): Promise<MachineDoc | undefined> {
+    const doc = await this.wholeRunMachine(runId);
+    return doc && openDoc(doc);
+  }
+
+  /** The code of each Script and of each Query of the run's Machine, by its id in the doc (`GET /runs/:runId/code`), and the
+   * Workflow of the run. Behind `read` (ADR-0014). Empty for a run that ended before jr2 kept the code. */
+  async runCode(runId: string): Promise<{ workflow: string; code: Record<string, FunctionCode> } | undefined> {
+    const doc = await this.wholeRunMachine(runId);
+    return doc && { workflow: doc.workflow, code: doc.code ?? {} };
+  }
+
+  private async wholeRunMachine(runId: string): Promise<MachineDoc | undefined> {
     const live = this.runs.get(runId);
     if (live) return this.liveMachineDoc(live);
     // An ended run's Machine as its terminal write kept it (ADR-0069): the Machine it ran on, which
@@ -2598,7 +2685,8 @@ export class RunHost {
         notDrawn.push({ path: route.path.join("/"), src: route.src, reason: compiled });
         continue;
       }
-      const { workflow: _w, opaqueStates: _o, ...body } = serializeMachine(route.src, compiled);
+      const { workflow: _w, opaqueStates: _o, code, ...body } = serializeMachine(route.src, compiled);
+      if (code) doc.code = { ...doc.code, ...code };
       placeBody(doc, route.srcs, body);
     }
     return notDrawn.length ? { ...doc, chartsNotDrawn: notDrawn } : doc;
@@ -2644,16 +2732,19 @@ export class RunHost {
    *
    * `startedBy` is who starts it (ADR-0078), which the run records. Absent with `dispatchedBy`, the
    * start is a local dispatch's, and the run records the caller's run and slot.
+   *
+   * `title` is the run's title (ADR-0009). With none, the model of `titles` writes one after the
+   * start, when the config has it. The title of a run that the key found does not change.
    */
   async start(
     workflow: string,
     input: Record<string, unknown> = {},
-    opts: { dispatchedBy?: DispatchedBy; startedBy?: RunStarter } = {},
+    opts: { dispatchedBy?: DispatchedBy; startedBy?: RunStarter; title?: string } = {},
   ): Promise<{ runId: string; instanceId: string; existing?: true }> {
     const by = opts.dispatchedBy;
     const startedBy: RunStarter | undefined =
       opts.startedBy ?? (by ? { kind: "run", run: by.run, slot: by.slot } : undefined);
-    if (!by) return this.startFresh(workflow, input, undefined, startedBy);
+    if (!by) return this.startFresh(workflow, input, undefined, startedBy, opts.title);
     // The starts in flight are held by the key in its Workflow's scope.
     const scoped = JSON.stringify([workflow, dispatchKeyOf(by)]);
     const inFlight = this.dispatching.get(scoped);
@@ -2665,7 +2756,7 @@ export class RunHost {
         existing = true;
         return found;
       }
-      return this.startFresh(workflow, input, by, startedBy);
+      return this.startFresh(workflow, input, by, startedBy, opts.title);
     })();
     this.dispatching.set(scoped, started);
     try {
@@ -2707,6 +2798,7 @@ export class RunHost {
     workflow: string,
     input: Record<string, unknown>,
     by: DispatchedBy,
+    title?: string,
   ): Promise<DispatchStart> {
     // The key first: a re-sent start answers its run whatever the Assembly holds now.
     const found = await this.dispatched(workflow, dispatchKeyOf(by));
@@ -2724,7 +2816,10 @@ export class RunHost {
       return { ok: false, status: 409, report: [`named Chart "${workflow}" cannot run: ${unrunnable}`] };
     }
     try {
-      const started = await this.start(workflow, input, { dispatchedBy: by });
+      const started = await this.start(workflow, input, {
+        dispatchedBy: by,
+        ...(title !== undefined ? { title } : {}),
+      });
       return { ok: true, runId: started.runId, existing: started.existing === true };
     } catch (err) {
       if (err instanceof ChartRefusal) return { ok: false, status: 422, report: err.report };
@@ -2747,8 +2842,13 @@ export class RunHost {
     input: Record<string, unknown>,
     dispatchedBy?: DispatchedBy,
     startedBy?: RunStarter,
+    title?: string,
   ): Promise<{ runId: string; instanceId: string }> {
-    return this.startNow(workflow, input, dispatchedBy, startedBy);
+    const given = titleOf(title);
+    const ids = this.startNow(workflow, input, dispatchedBy, startedBy, undefined, given);
+    // The input as the caller sent it: a named Chart's own text is no part of it.
+    if (given === undefined) this.askTitle(ids.runId, workflow, input);
+    return ids;
   }
 
   /** {@link startFresh}, synchronous: a standing Pool's hand-over starts the new run and ends the old
@@ -2759,6 +2859,7 @@ export class RunHost {
     dispatchedBy?: DispatchedBy,
     startedBy?: RunStarter,
     resumedBy?: CallerRecord,
+    title?: string,
   ): { runId: string; instanceId: string } {
     const def = this.workflowDefs.get(workflow);
     if (!def) throw new UnknownWorkflowError(`no workflow registered as "${workflow}"`);
@@ -2791,6 +2892,7 @@ export class RunHost {
       workflow,
       instanceId,
       startedAt: new Date(this.now()).toISOString(),
+      ...(title !== undefined ? { title } : {}),
       ...(dispatchedBy ? { dispatchedBy } : {}),
       ...(startedBy ? { startedBy } : {}),
       ...(resumedBy ? { resumedBy } : {}),
@@ -2815,6 +2917,36 @@ export class RunHost {
     });
     actor.start();
     return { runId, instanceId };
+  }
+
+  /** Ask the model of `titles` for the title of a run that its start gave none (ADR-0031). Not for a
+   * run with no input: there is nothing that tells it from the others. */
+  private askTitle(runId: string, workflow: string, input: Record<string, unknown>): void {
+    if (this.titles?.model === undefined || Object.keys(input).length === 0) return;
+    const description = this.workflowDefs.get(workflow)?.machine.root.description;
+    this.titles.ask({ runId, workflow, ...(description ? { description } : {}), input: titleInput(input) });
+  }
+
+  /** Write a title that the model gave (ADR-0009): on a live run, whose next save has it, else on the
+   * saved blob of a run that ended first. Never over a title that the run has. */
+  private async giveTitle(runId: string, title: string): Promise<void> {
+    const named = { title, titleGenerated: true as const };
+    const run = this.runs.get(runId);
+    if (run) {
+      if (run.record.title !== undefined) return;
+      Object.assign(run.record, named);
+      // A Machine that ended has its last save still to come, which takes the record as it is.
+      if (machineActive(run)) void this.persist(run);
+      return;
+    }
+    try {
+      await this.store.amend(runId, (snapshot) => {
+        const blob = snapshot as RunBlob | null;
+        return blob && typeof blob === "object" && blob.title === undefined ? { ...blob, ...named } : undefined;
+      });
+    } catch (err) {
+      console.error(orchestratorLine("save-failed", ["run", runId], ["error", errorOf(err)]));
+    }
   }
 
   /**
@@ -3036,6 +3168,7 @@ export class RunHost {
           startedAt: blob.startedAt ?? stored.startedAt ?? new Date(this.now()).toISOString(),
           ...(blob.dispatchedBy ? { dispatchedBy: blob.dispatchedBy } : {}),
           ...(blob.startedBy ? { startedBy: blob.startedBy } : {}),
+          ...titleOfRun(blob),
           ...(blob.resumedBy ? { resumedBy: blob.resumedBy } : {}),
         };
 
@@ -4565,6 +4698,7 @@ export class RunHost {
       workflow: blob.workflow,
       instanceId: blob.instanceId,
       startedAt: blob.startedAt ?? stored.startedAt ?? "",
+      ...titleOfRun(blob),
       ...(stored.status !== "live" && stored.updatedAt !== undefined ? { endedAt: stored.updatedAt } : {}),
       status,
       value: snap.value,
@@ -4592,6 +4726,7 @@ export class RunHost {
       ...dispatchedField(blob.effects ?? {}),
       ...worktreesField(blob.effects ?? {}),
       ...functionsField(blob.effects ?? {}),
+      ...effectsField(blob.effects ?? {}),
       // A blob written before the fields has none, and shows none.
       ...runView(blob.incidents, blob.workspaces),
       ...usageField(blob.usage),
@@ -4638,17 +4773,25 @@ export class RunHost {
           .filter((s) => query.workflow === undefined || s.workflow === query.workflow)
           .filter((s) => query.since === undefined || s.startedAt >= query.since)
           .filter((s) => query.after === undefined || isAfter(s, query.after))
+          .filter((s) => query.find === undefined || isFound(s, query.find))
           .map((s) => this.summaryOf(s))
+          .filter((r) => !query.has?.includes("gates") || r.openGates > 0)
+          .filter((r) => !query.has?.includes("incidents") || (r.incidents ?? 0) > 0)
       : [];
+    // A Gate is open only in a run that the registry holds, so no row of the store has one.
+    const stored = !query.has?.includes("gates");
     const filter = {
       ...(readable !== "all" ? { workflows: readable } : {}),
       ...(query.workflow !== undefined ? { workflow: query.workflow } : {}),
       ...(query.since !== undefined ? { since: query.since } : {}),
+      ...(query.find !== undefined ? { find: query.find } : {}),
+      ...(query.has?.includes("incidents") ? { incidents: true as const } : {}),
       ...(query.after !== undefined ? { after: query.after } : {}),
     };
     const summary = (row: EndedRow, ended: boolean): RunSummary => ({
       runId: row.runId,
       workflow: row.workflow,
+      ...titleOfRun(row),
       status: ended ? shownOfRow(row.status) : LIVE_STATUS,
       ...(row.reason !== undefined ? { reason: row.reason } : ended ? {} : { reason: "waiting for restore" }),
       ...(row.startedBy !== undefined ? { startedBy: row.startedBy as RunStarter } : {}),
@@ -4664,16 +4807,18 @@ export class RunHost {
     // A `live` row that the registry does not hold: a restore deferred or failed (ADR-0069,
     // ADR-0030). Each hosted run takes at most one of the rows asked for, so asking for that many
     // more leaves a full page.
-    const waiting = query.live
-      ? (await this.store.liveRows({ ...filter, limit: query.limit + 1 + this.runs.size }))
-          .filter((row) => !this.runs.has(row.runId))
-          .map((row) => summary(row, false))
-      : [];
-    const ended = query.ended
-      ? (await this.store.ended({ statuses: query.ended, ...filter, limit: query.limit + 1 })).map((row) =>
-          summary(row, true),
-        )
-      : [];
+    const waiting =
+      query.live && stored
+        ? (await this.store.liveRows({ ...filter, limit: query.limit + 1 + this.runs.size }))
+            .filter((row) => !this.runs.has(row.runId))
+            .map((row) => summary(row, false))
+        : [];
+    const ended =
+      query.ended && stored
+        ? (await this.store.ended({ statuses: query.ended, ...filter, limit: query.limit + 1 })).map((row) =>
+            summary(row, true),
+          )
+        : [];
     // A run is in one half: `persist()` writes the terminal row and drops the run from the registry
     // in one synchronous step. The live one wins all the same.
     const liveIds = new Set(live.map((r) => r.runId));
@@ -4690,6 +4835,7 @@ export class RunHost {
     return {
       runId: status.runId,
       workflow: status.workflow,
+      ...titleOfRun(status),
       status: status.status,
       ...(status.reason !== undefined
         ? { reason: status.reason }
@@ -4762,6 +4908,7 @@ export class RunHost {
     // Harness re-asks on ADR-0042's ladder, and never 404, which says a Turn is over (ADR-0026).
     this.#stopping = true;
     clearTimeout(this.liveSetTimer);
+    this.titles?.close();
     // A run's timers stay armed (a run is untouched by a close), but none holds the process alive.
     for (const timer of this.timers) (timer as { unref?: () => void }).unref?.();
     // Every long poll answers `outstanding` now, so the server can close; the Harness asks again,
@@ -5878,6 +6025,7 @@ export class RunHost {
       ...dispatchedField(run.effects),
       ...worktreesField(run.effects),
       ...functionsField(run.effects),
+      ...effectsField(run.effects),
       ...runView(run.incidents, run.workspaces),
       ...usageField(run.usage),
     };
@@ -5949,7 +6097,7 @@ export class RunHost {
       firstCaller: () => this.firstCaller(record.runId),
       // A `dispatch` with no target (ADR-0071): the run host itself, with no wire and no token.
       dispatch: {
-        start: (workflow, input, by) => this.dispatchStart(workflow, input, by),
+        start: (workflow, input, by, title) => this.dispatchStart(workflow, input, by, title),
         settled: (runId, signal) => this.settledOf(runId, signal),
         lookup: (workflow, key) => this.dispatched(workflow, key),
       },
@@ -6162,7 +6310,12 @@ export class RunHost {
       recordEffect: (effectId, row, save = "now") => {
         const prior = effects[effectId];
         const look = looks.get(effectId) ?? prior?.look;
-        effects[effectId] = look === undefined ? row : { ...row, look };
+        const child = row.child ?? prior?.child;
+        effects[effectId] = {
+          ...row,
+          ...(child !== undefined ? { child } : {}),
+          ...(look !== undefined ? { look } : {}),
+        };
         // An Effect's end, once (ADR-0087): from its intent row or from no row, never a second end.
         const ended = effectEnded(prior, row, this.now(), effectId);
         if (ended) this.tell(record.runId, label, ended, standing);
@@ -6603,6 +6756,7 @@ export class RunHost {
       workflow: run.record.workflow,
       instanceId: run.record.instanceId,
       startedAt: run.record.startedAt,
+      ...titleOfRun(run.record),
       ...(run.record.dispatchedBy ? { dispatchedBy: run.record.dispatchedBy } : {}),
       ...(run.record.startedBy ? { startedBy: run.record.startedBy } : {}),
       ...(run.record.resumedBy ? { resumedBy: run.record.resumedBy } : {}),
@@ -6783,8 +6937,9 @@ function dispatchedField(effects: Record<string, EffectRow>): { dispatched?: Dis
   return out.length ? { dispatched: out } : {};
 }
 
-/** How many ended Scripts and Queries `RunStatus.functions` has: a look or a loop makes one with each pass. */
-const FUNCTIONS_SHOWN = 50;
+/** How many ended ones `RunStatus.functions` and `RunStatus.effects` each have: a look or a loop makes one with each pass.
+ * Two lists, so the reads of a look do not push out a push. */
+const EFFECTS_SHOWN = 50;
 
 /** The Scripts and the Queries of a run (ADR-0090), from its ledger: each one that runs, and the newest ones that ended. */
 function functionsField(effects: Record<string, EffectRow>): { functions?: RunFunction[]; functionsDropped?: number } {
@@ -6815,13 +6970,45 @@ function functionsField(effects: Record<string, EffectRow>): { functions?: RunFu
       },
     ];
   });
-  out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  const ended = out.filter((f) => f.outcome !== "running");
-  const dropped = new Set(ended.slice(0, -FUNCTIONS_SHOWN));
-  return {
-    ...(out.length ? { functions: out.filter((f) => !dropped.has(f)) } : {}),
-    ...(dropped.size ? { functionsDropped: dropped.size } : {}),
-  };
+  const { shown, dropped } = newestOf(out);
+  return { ...(shown.length ? { functions: shown } : {}), ...(dropped ? { functionsDropped: dropped } : {}) };
+}
+
+/** Each one that runs and the newest ones that ended, oldest first, and how many that leaves out. */
+function newestOf<T extends { outcome: string; at: string }>(all: T[]): { shown: T[]; dropped: number } {
+  all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const dropped = new Set(all.filter((e) => e.outcome !== "running").slice(0, -EFFECTS_SHOWN));
+  return { shown: all.filter((e) => !dropped.has(e)), dropped: dropped.size };
+}
+
+/** The most characters of the `reason` of a {@link RunEffect}. */
+const REASON_SHOWN = 300;
+
+/** The other Effects of a run, from its ledger (ADR-0067). A read of a look is none of them: a Gate or a Pool makes one
+ * again and again, and it would push out the work of the run. */
+function effectsField(effects: Record<string, EffectRow>): { effects?: RunEffect[]; effectsDropped?: number } {
+  const out = Object.entries(effects).flatMap(([effect, row]): RunEffect[] => {
+    if (row.kind === "script" || row.kind === "query" || row.look !== undefined) return [];
+    const { kind, slot, child = "", at } = row;
+    const base = { kind, slot, child, effect };
+    if (row.state !== "settled") return [{ ...base, outcome: row.state === "intent" ? "running" : "aborted", at }];
+    const output = row.output as { outcome: string } & Record<string, unknown>;
+    const { outcome, status, code, signal, reason } = output;
+    return [
+      {
+        ...base,
+        outcome,
+        passed: passed(output),
+        ...(typeof status === "number" || typeof status === "string" ? { status } : {}),
+        ...(typeof code === "number" ? { code } : {}),
+        ...(typeof signal === "string" ? { signal } : {}),
+        ...(typeof reason === "string" ? { reason: [...reason].slice(0, REASON_SHOWN).join("") } : {}),
+        at,
+      },
+    ];
+  });
+  const { shown, dropped } = newestOf(out);
+  return { ...(shown.length ? { effects: shown } : {}), ...(dropped ? { effectsDropped: dropped } : {}) };
 }
 
 /** The Worktrees a run's cuts made (ADR-0075), from the settled `ready` rows of its ledger, in the

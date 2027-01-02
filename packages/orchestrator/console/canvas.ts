@@ -51,8 +51,8 @@ declare const ELK: new () => {
 
 // ---- The component seam -------------------------------------------------------------------------
 
-/** What the canvas reports OUT: a box click (selection is the store's), a click on an Agent's state
- *  while a run shows (its conversations are the drawer's), and the zoom readout. */
+/** What the canvas reports OUT: a box click (selection is the store's), a click on an Agent's
+ *  badge (its conversations are the drawer's), and the zoom readout. */
 export type CanvasHooks = {
   onSelectNode(nodeId: string): void;
   onOpenAgent(slot: string, instanceId: string | null): void;
@@ -100,14 +100,21 @@ const ROW_H = 16;
 const textW = (s: string): number => s.length * CHAR_W;
 
 /** A display row inside a state box. `place`: the key of the Agent's place, whose row has the speech
- *  bubble. `badge`: a row that holds the count of that place's conversations. */
-type Row = { text: string; cls: string; place?: string; badge?: true };
+ *  bubble. `badge`: a row that holds the count of that place's conversations. `gear`: a Script or another
+ *  Effect. */
+type Row = { text: string; cls: string; place?: string; badge?: true; gear?: true };
 
 /** The speech bubble that marks an Agent, in a 12 px square: the sign of its state, its tab, its steps
  *  and the legend (icon.ts draws the same path). */
 export const AGENT_ICON = "M1.5 1.5h9v6.5h-5l-2.5 2.5v-2.5h-1.5z";
 
-/** The width of the bubble and its gap, before the Agent's name. */
+/** The gear that marks a Script or another Effect, in the same square. It is a path and no character: each
+ *  browser takes `⚙` from a font of its own, with a width and a height of its own. */
+export const GEAR_ICON =
+  "M6 2.7a3.3 3.3 0 1 0 0 6.6a3.3 3.3 0 1 0 0-6.6zM6 4.9a1.1 1.1 0 1 0 0 2.2a1.1 1.1 0 1 0 0-2.2z" +
+  "M6 2.7v-1.7M6 9.3v1.7M2.7 6h-1.7M9.3 6h1.7M3.67 3.67l-1.2-1.2M8.33 3.67l1.2-1.2M3.67 8.33l-1.2 1.2M8.33 8.33l1.2 1.2";
+
+/** The width of a sign and its gap, before the name. */
 const ICON_W = 17;
 
 /** The longest badge that a box keeps room for, so a count that grows is no new layout. */
@@ -136,7 +143,7 @@ function stateRows(state: MachineStateDoc, scope: string, selfTransitions: Machi
       const place = `${scope}${state.id}#${inv.id}`;
       rows.push({ text: inv.src, cls: "state-row--agent", place });
       if (shown.talk) rows.push({ text: "", cls: "state-row--badge", place, badge: true });
-    } else if (!nested.has(inv.src)) rows.push({ text: `⚙ ${actorName(inv.src)}`, cls: "state-row--invoke" });
+    } else if (!nested.has(inv.src)) rows.push({ text: actorName(inv.src), cls: "state-row--invoke", gear: true });
   }
   for (const t of selfTransitions) {
     rows.push({ text: `↺ ${t.label}${guardSuffix(t.guard)}`, cls: "state-row--self" });
@@ -212,7 +219,8 @@ function buildElkGraph(doc: MachineBodyDoc, live: RunChild[]): { meta: Map<strin
    * their children, so a box can come back narrower than its own header asked for. The renderer
    * clips the text to the box it lands in ({@link fitText}) rather than let it hang over the edge. */
   const container = (id: string, title: string, rows: Row[], children: ElkNode[]): ElkNode => {
-    const rowW = (r: Row): number => (r.badge ? badgeW(BADGE_ROOM) + 24 : textW(r.text) + 28 + (r.place ? ICON_W : 0));
+    const rowW = (r: Row): number =>
+      r.badge ? badgeW(BADGE_ROOM) + 24 : textW(r.text) + 28 + (r.place || r.gear ? ICON_W : 0);
     const headerW = Math.max(textW(title) + 28, ...rows.map(rowW), 76);
     const headerH = 26 + rows.length * ROW_H;
     if (!children.length) return { id, width: headerW, height: Math.max(headerH + 10, 40) };
@@ -342,8 +350,7 @@ function fitText(el: SVGTextElement, text: string, boxWidth: number): void {
 }
 
 /** The header + rows shared by a state box and a child-machine subgraph. Clicking any box selects
- *  it — outline only, one node at a time, the behavior itself RESERVED (brief: nothing else hangs
- *  off it yet). `stopPropagation`, or a click on a leaf would select its every ancestor in turn and
+ *  it, one node at a time, and the Machine tab shows it. `stopPropagation`, or a click on a leaf would select its every ancestor in turn and
  *  the deepest dispatch would win by accident rather than by choice. */
 function renderBox(node: LaidNode, title: string, rows: Row[], parent: SVGElement, cls: string): SVGGElement {
   const g = svgEl("g", { class: cls, transform: `translate(${node.x},${node.y})` }, parent);
@@ -356,19 +363,20 @@ function renderBox(node: LaidNode, title: string, rows: Row[], parent: SVGElemen
       badgeEls.set(row.place!, svgEl("g", { class: "agent-badge", transform: `translate(12,${y - 11})` }, g));
       return;
     }
-    if (row.place) svgEl("path", { class: "agent-icon", d: AGENT_ICON, transform: `translate(12,${y - 10})` }, g);
-    const x = row.place ? 12 + ICON_W : 12;
+    const sign = row.place ? { class: "agent-icon", d: AGENT_ICON } : { class: "gear-icon", d: GEAR_ICON };
+    const signed = row.place !== undefined || row.gear === true;
+    if (signed) svgEl("path", { ...sign, transform: `translate(12,${y - 10})` }, g);
+    const x = signed ? 12 + ICON_W : 12;
     const r = svgEl("text", { class: `state-row ${row.cls}`, x, y }, g);
     fitText(r, row.text, node.width - (x - 12));
   });
-  const place = rows.find((row) => row.place)?.place;
   g.addEventListener("click", (e) => {
     e.stopPropagation();
-    hooks.onSelectNode(node.id);
-    // An Agent's state opens its conversations; of two Agents, the badge that was clicked says which.
-    const clicked = (e.target as Element).closest?.<SVGGElement>(".agent-badge")?.dataset.place ?? place;
+    // The badge opens the conversations of its Agent; the rest of the box selects the state.
+    const clicked = (e.target as Element).closest?.<SVGGElement>(".agent-badge")?.dataset.place;
     const talk = clicked === undefined ? undefined : shown.talk?.get(clicked);
     if (talk) hooks.onOpenAgent(talk.place.slot, newestOf(talk.rows)?.instanceId ?? null);
+    else hooks.onSelectNode(node.id);
   });
   return g;
 }

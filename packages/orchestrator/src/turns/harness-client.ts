@@ -84,6 +84,8 @@ import {
   type LiveConversation,
   type LiveSetRequest,
   type LiveSetResponse,
+  type TitleRequest,
+  type TitleResponse,
   type MemoryKillsResponse,
   type NotKeptResponse,
   MAX_KILL_NAME,
@@ -980,6 +982,50 @@ export function createLiveSetPush(
     }
     const { freed } = (await res.json().catch(() => ({}))) as Partial<Record<keyof LiveSetResponse, unknown>>;
     return { freed: typeof freed === "number" ? freed : 0 };
+  };
+}
+
+/** A question for a title that got none (ADR-0031). `again`: the Instance Harness was not there, or
+ * drains, so the same question can get an answer later. */
+export class TitleFailed extends Error {
+  override name = "TitleFailed";
+  readonly again: boolean;
+  constructor(message: string, again: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.again = again;
+  }
+}
+
+/** How long one title question may take: longer than the Harness's own bound on the model. */
+const TITLE_BOUND_MS = 90_000;
+
+/** Build the question for a run's title to the Instance Harness (ADR-0031): `POST /title`. One try;
+ * the caller decides on another by {@link TitleFailed.again}. */
+export function createTitleAsk(
+  options: { baseUrl: string } & HarnessWire,
+): (ask: TitleRequest, signal?: AbortSignal) => Promise<string> {
+  const wire = harnessTransport(options.baseUrl, options, globalFetch);
+  return async (ask, signal) => {
+    const late = AbortSignal.timeout(TITLE_BOUND_MS);
+    const url = new URL("/title", wire.baseUrl).toString();
+    const res = await wire
+      .fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(ask satisfies TitleRequest),
+        signal: signal ? AbortSignal.any([signal, late]) : late,
+      })
+      .catch((err: unknown) => {
+        // A question that the Harness held for the whole time is not asked again.
+        const why = `the title question to ${url} failed: ${transportDetail(err)}`;
+        throw new TitleFailed(why, !late.aborted, { cause: err });
+      });
+    if (!res.ok) {
+      throw new TitleFailed(`no title (${res.status}): ${await errorDetail(res)}`, res.status === 503);
+    }
+    const { title } = (await res.json().catch(() => ({}))) as Partial<Record<keyof TitleResponse, unknown>>;
+    if (typeof title !== "string") throw new TitleFailed("no title: the answer has none", false);
+    return title;
   };
 }
 

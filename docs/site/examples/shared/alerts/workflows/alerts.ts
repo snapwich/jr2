@@ -26,5 +26,6 @@ export const machine = pool(dispatch("triage", { input: triageDoor, wait: true }
   source: alerts,
   itemId: (alert) => `sentry-${alert.issue}`,
   cap: 8,
+  itemTitle: (alert) => alert.title,
   itemInput: (alert) => ({ issue: alert.issue, title: alert.title }),
 });

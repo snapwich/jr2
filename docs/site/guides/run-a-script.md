@@ -323,6 +323,19 @@ The feed does not wait for the end of a program. A program can write faster than
 such text for each program. Above that, the oldest text is lost, and `dropped` in the line tells how much. The function
 still gets the whole output, up to `maxOutput`.
 
+The feed keeps nothing. jr2 keeps the command lines with the run, each of at most 1000 characters, and not the output.
+The Machine tab of the Console shows them, with the code of the function
+([Read a Machine](open-the-console.md#read-a-machine)), and the JSON of `jr2 status` has them
+([Watch a run](watch-a-run.md)).
+
+::: warning
+
+Do not give a token as an argument of a program. jr2 gives no secret to a Script, but a Script can read a file of the
+Sandbox that has one. Each Caller with the `read` scope for the Workflow reads the command lines, for as long as jr2
+keeps the run. Give the program the name of the file, or give the value in `env` or in `stdin`, which jr2 does not show.
+
+:::
+
 A Script holds no [Effect secret](../reference/glossary.md#effect-secret), and neither does its Command pod. Thus its
 programs have none to print. jr2 does not change what a program writes. In a command line and in a line of `$.log`, it
 removes the control characters. Each [Caller](../reference/glossary.md#caller) with the `read` scope for the Workflow

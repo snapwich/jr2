@@ -114,10 +114,11 @@ GET  /workflows/:name/runs/:runId/machine     # the run's own Machine, Charts co
 GET  /workflows/:name/events           # SSE: the whole workflow, level-triggered (ADR-0022) [open]
 POST /workflows/:name/runs             # start a run (push work); body = input → { runId } [start]
                                        # a standing Workflow: resume a paused one [?drop-held=true] (ADR-0017)
-GET  /runs                             # run summaries; ?status ?workflow ?since ?cursor  [read]
+GET  /runs                             # run summaries; ?status ?workflow ?since ?has ?find ?cursor  [read]
 GET  /runs/:runId                      # durable run status (read-through)               [read]
 GET  /runs/resolve?prefix=<p>          # run ids sharing a prefix, live + settled        [any scope]
 GET  /runs/:runId/events               # SSE: status replay + live deltas                [read]
+GET  /workflows/:name/code  /runs/:runId/code  # the code of the Scripts and the Queries (ADR-0090) [read]
 GET  /runs/:runId/conversations        # the run's kept conversations (ADR-0023)         [read]
 GET  /runs/:runId/conversations/:iid[?after=<seq>]  /events   # entries; SSE follow   [read]
 GET  /gates                            # open Gates the Caller may answer; ?workflow     [answer]
@@ -391,10 +392,11 @@ so `status` / `GET /runs/:runId` **read through to the store** — a completed r
 instead of `404`.
 
 **`GET /runs` lists history.** Its filters are `status` (`live` by default; `ended`, `all`, or a list of statuses),
-`workflow` and `since` (a duration back from now, such as `7d`, or an ISO-8601 time). It lists the newest start first, a
-page at a time: `limit` (50 by default, at most 500) and `cursor`, and the answer is `{ runs, next? }`. An item is a
-summary, not the whole `RunStatus`:
-`{ runId, workflow, status, reason?, startedBy?, startedAt, endedAt?, assembly?, openGates, placing?, dispatchedBy?, cost?, costComplete?, incidents? }`,
+`workflow`, `since` (a duration back from now, such as `7d`, or an ISO-8601 time), `has` (`gates`, `incidents`, or both:
+only the runs with an open Gate, with an Incident) and `find` (the start of a run ID, or a part of a title in any case).
+It lists the newest start first, a page at a time: `limit` (50 by default, at most 500) and `cursor`, and the answer is
+`{ runs, next? }`. An item is a summary, not the whole `RunStatus`:
+`{ runId, workflow, status, title?, titleGenerated?, reason?, startedBy?, startedAt, endedAt?, assembly?, openGates, placing?, dispatchedBy?, cost?, costComplete?, incidents? }`,
 where `placing` names the child paths of the Workspaces that wait for capacity
 ([ADR-0064](0064-a-workspace-waits-for-capacity.md)) and `dispatchedBy` names the run that started this one
 ([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)), because `jr2 runs` prints both. `cost` is the cost
@@ -403,7 +405,20 @@ that the Usage is not complete, so `cost` is a lower bound or absent ([ADR-0087]
 `incidents` is the count of the run's Incidents, absent when it has none, because a run with Incidents can end `done`. A
 `drifted` run is listed, with its reason (ADR-0030). A `live` row whose restore a boot deferred or that failed is listed
 as `active`, with the reason `waiting for restore`. A run is listed while its row is kept (`runs.retain`, ADR-0065).
-`jr2 runs` takes the same filters as `--status`, `--workflow` and `--since`.
+`jr2 runs` takes the first three filters as `--status`, `--workflow` and `--since`; the Runs page of the Console takes
+each one ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)).
+
+**A run has a title, which its start gives.** A run id tells a person nothing, and a list of runs of one Workflow is a
+list of ids. So a start can give one line, at most 120 characters, that says what the run is about: `jr2 run --title`,
+the header `jr2-title` of a start (percent-encoded, because a header has ASCII only), the `title` of a `dispatch` slot
+([ADR-0071](0071-a-run-starts-a-run-through-a-dispatch-effect.md)), the `itemTitle` of a Pool of runs
+([ADR-0017](0017-pool-over-a-source-port.md)), or the field of the Console's start form. The body of a start is the
+run's input and nothing else ([ADR-0033](0033-a-machine-declares-the-input-that-starts-it.md)), so the title is beside
+it and no Machine reads it. When the start gives none, the model of `titles` in the config can write it
+([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)): `titleGenerated: true` says so. A title that a start
+gave is the only one, and no model is asked. A repeated start with a key that a run has does not change the title of
+that run. The run of a standing Workflow takes no title, because there is one of it. The title is data of the run's
+input, so it needs `read`, and it is in no log line, metric or span.
 
 **Run ids abbreviate to a unique prefix.** A run id is a bare uuid, so every id-taking verb takes a git-style short
 form: `jr2 status 1a2b3c4d`. **Prefix only** — not fuzzy, not suffix — which keeps it an indexed range scan and keeps

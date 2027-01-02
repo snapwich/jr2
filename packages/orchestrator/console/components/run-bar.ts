@@ -1,20 +1,48 @@
-// The run bar: one line above the graph that says how the selected run is (ADR-0032). Its status, its
+// The run bar: one line above the graph that says which run is selected and how it is (ADR-0032). Its title, its status, its
 // Incidents (a run with Incidents can end `done`, so the count is here and not only in the record),
 // its conversations, its time and its tokens, then the two acts on a run: copy its link, and cancel
-// it. What needs more than a word is in the Run tab, so the graph keeps its space.
+// it. What needs more than a word is in the Run tab, so the graph keeps its space. Its first control
+// changes the center between the graph and the Runs page.
 
 import { h, type JSX } from "preact";
 import { useState } from "preact/hooks";
-import { may, olderAssemblyMark, runFacts, type Store } from "../store.ts";
+import { may, mayListRuns, olderAssemblyMark, runFacts, type Store } from "../store.ts";
 import { AgentIcon } from "./icon.ts";
+import { ALL_RUNS } from "../runs-list.ts";
+import { runTitleOf } from "./run-title.ts";
 import type { AppApi } from "./app.ts";
 
 export function RunBar(props: { store: Store; onOpenRun: () => void; api: AppApi }): JSX.Element | null {
   const { store, onOpenRun, api } = props;
-  if (!store.workflow) return null;
+  const { open } = store.runsPage;
+  const which = mayListRuns(store) ? "runs" : "live runs";
+  // `Runs` is the runs of all the Workflows, with none selected; the rail links to those of one. `Graph`
+  // goes back to what the person left.
+  const pages = h(
+    "span",
+    { id: "center-pages", class: "choice" },
+    h("button", { "aria-pressed": !open, onClick: () => showGraph(store, api) }, "Graph"),
+    h("button", { "aria-pressed": open, onClick: () => showRuns(store, api) }, "Runs"),
+  );
+  if (!store.workflow) {
+    if (!open) return null;
+    // An address of this page that the person opened has no graph to go back to.
+    return h(
+      "div",
+      { id: "run-bar" },
+      store.graph ? pages : null,
+      h("span", { class: "dim" }, `the ${which} of all Workflows`),
+    );
+  }
+  if (open) return h("div", { id: "run-bar" }, pages, h("span", { class: "dim" }, `the ${which} of ${store.workflow}`));
   const facts = runFacts(store, Date.now());
   if (!facts) {
-    return h("div", { id: "run-bar", class: "dim" }, "no run is chosen: this is the Machine alone");
+    return h(
+      "div",
+      { id: "run-bar" },
+      pages,
+      h("span", { class: "dim" }, "no run is chosen: this is the Machine alone"),
+    );
   }
   const { runId, live, status, incidents, conversations, took, tokens } = facts;
   const older = olderAssemblyMark(store, runId);
@@ -22,6 +50,8 @@ export function RunBar(props: { store: Store; onOpenRun: () => void; api: AppApi
   return h(
     "div",
     { id: "run-bar" },
+    pages,
+    runTitleOf(store, runId),
     status === null
       ? h(
           "span",
@@ -63,6 +93,17 @@ export function RunBar(props: { store: Store; onOpenRun: () => void; api: AppApi
       live && may(store, "cancel", store.workflow) ? h(CancelRun, { key: "cancel", runId, api }) : null,
     ),
   );
+}
+
+function showGraph(store: Store, api: AppApi): void {
+  if (store.workflow !== null) return api.dispatch({ kind: "runsPage", open: false });
+  if (store.graph) void api.selectWorkflow(store.graph.workflow, { push: true, runId: store.graph.runId });
+}
+
+function showRuns(store: Store, api: AppApi): void {
+  // With no `read`, the page has the live runs only, as its link in the rail says.
+  const runs = may(store, "read") ? store.runsPage.filter : { ...ALL_RUNS, show: "live" as const };
+  void api.selectWorkflow(null, { push: true, runs });
 }
 
 /** Copy the address, which says what the page shows. */

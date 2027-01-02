@@ -17,12 +17,12 @@ built.
   ([ADR-0005](0005-sandbox-pod-composition.md)). `jr2 up` converges that pod — a StatefulSet of one, the Kit images of
   each Custodian, the same wires — whenever any Agent slot carried by a registered Machine (ADR-0049's walk) declares
   `workspace: "none"` ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)), a
-  registered Machine places an Effect on the Instance Effector, or a Hook needs that Effector
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and deletes it otherwise.
-  The scan is static and definition-level, deliberately not workflow-level (workflow internals are not statically
-  recoverable — the same line ADR-0018 drew for model preflight); a declared-but-never-invoked `"none"` Agent
-  over-deploys, erring toward "the convention works when you need it". No config key names, sizes, addresses, or enables
-  it.
+  registered Machine places an Effect on the Instance Effector, a Hook needs that Effector
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), or the config names a model
+  for the titles of runs (below), and deletes it otherwise. The scan is static and definition-level, deliberately not
+  workflow-level (workflow internals are not statically recoverable — the same line ADR-0018 drew for model preflight);
+  a declared-but-never-invoked `"none"` Agent over-deploys, erring toward "the convention works when you need it". No
+  config key names, sizes, or addresses it, and none is a switch for it.
 - **Placement is definition-wins, not nearest-wins.** A `workspace: "none"` Agent's Turn runs on the Instance Harness
   _always_ — even invoked from inside a `workspace()`. It is ADR-0028's thesis extended one step: an Agent that touches
   no Workspace has no reason to run in one, and a Sandbox — torn down at its Workspace's final state, replaced after an
@@ -64,6 +64,29 @@ built.
   ([ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md),
   [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md),
   [ADR-0005](0005-sandbox-pod-composition.md)). No config key names an image of the kit.
+
+## The Instance Harness writes the titles of runs
+
+With `titles: { model }` in the config, a run that got no title at its start gets one from that model
+([ADR-0009](0009-cli-and-instance-interface.md)).
+
+- **The Orchestrator asks after the start, and the run never waits.** The question is `POST /title` on the Harness's
+  wire: the Workflow's name, the description of its Machine, and the run's input as JSON, with each long text cut. The
+  Harness makes one call of the model, with no tool, and answers with one line. It keeps nothing: this is no
+  conversation and no Submission. A run that ended before its title came gets it in its record.
+- **A title that does not come costs nothing.** The Orchestrator asks again while the Harness is away or drains, for
+  some minutes. It asks at most four at one time. It keeps no question over a restart. After that the run has no title
+  and shows its ID, and the log has `action=title-failed`.
+- **No title is asked for a run with no input**, because the model would have nothing that tells it from the others, and
+  none for the run of a standing Workflow.
+- **The model is the Instance's choice, in the config.** It is the one model that no definition names, because no
+  Machine wants the title: a person who reads the list does. It gets its key as a `"none"` Agent's model does, and
+  `jr2 up` checks it with the same preflight, so it must be able to call a tool, which a title does not need.
+- **The input of each such run goes to that model's provider.** An Instance whose inputs must not go there names a model
+  that may read them, or none.
+- **Its cost is in no run's Usage** ([ADR-0087](0087-jr2-tells-what-it-does.md)): the Usage of a run is that of its
+  Agents, and a title is no work of the Machine. The Harness prints one line for each title, `action=title`, with the
+  model, the tokens and the cost, and without the title.
 
 ## The Instance Harness holds a conversation as long as its run, and frees the rest
 
@@ -190,6 +213,11 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   like everything else; an instructions tweak rides the next admission, no image build. The stub Harness keeps its one
   job: a test fixture reached by explicit `endpoint`.
 
+- **The Orchestrator calls the model for a title itself.** Rejected: it would need the key of a provider, which only a
+  `proxy` holds (ADR-0059), and a client of each provider, which only the Harness has.
+- **An Agent of the Machine, or a step of each Workflow, writes the title.** Rejected: each author would write it again,
+  and the list of an Instance needs it for the Workflows that did not.
+
 ## Consequences
 
 - **The Agent's resolution grows one arm**: explicit `endpoint` (tests; a host with Harness keys refuses it, ADR-0058) →
@@ -198,8 +226,8 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
 - **A `"none"` conversation survives the Instance Custodian pod's restart**: the StatefulSet restores the endpoint and
   the volume restores the history. A Turn in flight at the restart settles `failed`; nothing is continued silently — a
   Turn whose state is busy is re-admitted with a prompt that says it was cut.
-- **An instance with no `"none"` definitions deploys nothing new.** The feature is invisible until the first
-  `agent({ ..., workspace: "none" })` a Machine carries, which is its entire user-facing surface.
+- **An instance with no `"none"` definitions and no `titles` deploys no Instance Harness.** The first
+  `agent({ ..., workspace: "none" })` that a Machine carries brings it, with no config.
 - **An instance with no Workspace has nothing behind a Fence**, and `jr2 up` runs the Fence's Trial all the same when
   there is an Instance Custodian (ADR-0084): the Instance Custodian's own policy, which admits the Orchestrator alone,
   needs a network that enforces a policy.

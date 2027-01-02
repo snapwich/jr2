@@ -149,14 +149,28 @@ test("the walk of the parts and the Machine doc read the slot of a Script and of
     ],
   );
   assert.deepEqual(openEffects, []);
-  const states = serializeMachine("w", machine).root.states;
+  const { root, code } = serializeMachine("w", machine);
+  const { states } = root;
+  const [id] = Object.keys(code!);
+  assert.deepEqual(code, { [id!]: { text: String(green) } }, "one function at two slots is there one time");
   assert.deepEqual(states[0]!.invoke[0]!.effect, {
     kind: "script",
     pin: false,
     idempotent: false,
     timeoutMs: 3_600_000,
+    code: id,
   });
-  assert.deepEqual(states[1]!.invoke[0]!.effect, { kind: "query", uses: ["runs"], timeoutMs: 600_000 });
+  const ci = states[1]!.invoke[0]!.effect!;
+  assert.ok(ci.kind === "query");
+  assert.deepEqual(
+    { ...ci, calls: ci.calls.map((c) => [c.name, c.effect.kind]) },
+    {
+      kind: "query",
+      calls: [["runs", "http"]],
+      timeoutMs: 600_000,
+      code: id,
+    },
+  );
 });
 
 test("the env of a program takes plain values: a secret() is refused with the reason", () => {
