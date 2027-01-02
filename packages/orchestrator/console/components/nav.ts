@@ -1,5 +1,5 @@
-// The nav: breadcrumb (the address, made clickable), the Machine's id, the zoom controls, the
-// fleet-wide attention badge, the feed state, and the credential box (ADR-0032). The token INPUT is
+// The nav: breadcrumb (the address, made clickable: the fleet, the Workflow, the run), the fleet-wide
+// attention badge, the feed state, and the credential box (ADR-0032). The token INPUT is
 // uncontrolled — its value is the reader's secret, never state — seeded once from sessionStorage
 // and committed on the change event; the store carries only the token's STATE, which is what the
 // badge renders, and the Caller that `GET /whoami` said it is.
@@ -11,6 +11,7 @@
 import { h, type JSX } from "preact";
 import { useRef } from "preact/hooks";
 import { callerLabel, callerScopes, gateCount, may, type Store, type TokenState } from "../store.ts";
+import { formatAddress } from "../address.ts";
 import type { LoginIssuer } from "../login.ts";
 import type { AppApi } from "./app.ts";
 
@@ -18,15 +19,13 @@ const TOKEN_BADGES: Record<TokenState, string> = { none: "", checking: "…", li
 
 export function Nav(props: {
   store: Store;
-  machineId: string | null;
-  zoomPct: number;
   initialToken: string;
   logins: readonly LoginIssuer[];
   loginNote: string | null;
   onChooseTab: (tab: "attention") => void;
   api: AppApi;
 }): JSX.Element {
-  const { store, machineId, zoomPct, initialToken, logins, loginNote, onChooseTab, api } = props;
+  const { store, initialToken, logins, loginNote, onChooseTab, api } = props;
   const field = useRef<HTMLInputElement>(null);
   const actingAs = callerLabel(store);
   const connection = store.workflow ? store.connection : "idle";
@@ -51,16 +50,30 @@ export function Nav(props: {
         h("span", { class: "mark" }, "jr2"),
       ),
       h("span", { id: "crumb-sep", class: "dim", hidden: !store.workflow }, "/"),
-      h("h1", { id: "workflow-name" }, store.workflow ?? ""),
-    ),
-    h("span", { id: "machine-id", class: "dim" }, machineId ? `machine: ${machineId}` : ""),
-    h(
-      "div",
-      { class: "zoom" },
-      h("button", { id: "zoom-out", title: "zoom out", onClick: () => api.zoomOut() }, "−"),
-      h("button", { id: "zoom-reset", title: "reset zoom", onClick: () => api.zoomReset() }, `${zoomPct}%`),
-      h("button", { id: "zoom-in", title: "zoom in", onClick: () => api.zoomIn() }, "+"),
-      h("button", { id: "zoom-fit", title: "fit the whole Machine", onClick: () => api.zoomFit() }, "fit"),
+      h(
+        "h1",
+        { id: "workflow-name" },
+        store.workflow === null
+          ? ""
+          : h(
+              "a",
+              {
+                href: formatAddress({ workflow: store.workflow, runId: null, conversation: null }),
+                title: "the Machine alone, with no run",
+                onClick: (e: Event) => {
+                  e.preventDefault();
+                  void api.selectWorkflow(store.workflow, { push: true, runId: null });
+                },
+              },
+              store.workflow,
+            ),
+      ),
+      store.selectedRunId !== null
+        ? [
+            h("span", { key: "sep", class: "dim" }, "/"),
+            h("span", { key: "run", id: "crumb-run", title: store.selectedRunId }, store.selectedRunId.slice(0, 8)),
+          ]
+        : null,
     ),
     h(
       "button",

@@ -389,6 +389,7 @@ test("the admission is ledgered host-side and persisted beside the snapshot (ADR
       model: "test/model",
       endpoint: "http://harness.invalid",
       slot: "root/coder",
+      paths: [["coder"]],
       turnId,
       // The Turn's start rides it: a restore measures the Turn from it (ADR-0087).
       turnStarted: (agents?.[iid] as { turnStarted?: unknown } | undefined)?.turnStarted,
@@ -475,6 +476,7 @@ test("a second host restores an in-flight run and re-attaches by persisted admis
         model: "test/model",
         endpoint: "http://harness.invalid",
         slot: "root/coder",
+        paths: [["coder"]],
         turnId: clientsA.get(instanceId)!.admitted!.turnId,
         turnStarted: (reattachedClient!.settled[0] as { turnStarted?: string } | undefined)?.turnStarted,
       },

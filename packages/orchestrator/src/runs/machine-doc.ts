@@ -19,6 +19,7 @@ import type { AnyStateMachine, StateNode, TransitionDefinition } from "xstate";
 import { z } from "zod";
 import type { EventAudience } from "../turns/define-event.ts";
 import { argvText, isEffect, targetText, type EffectParts } from "../effects/effect.ts";
+import { isAgent } from "../turns/agent.ts";
 import { isFailSlot } from "../turns/fail.ts";
 import { loadWarningsOf, seatsOf, vocabularyOf, type MachineSeat } from "../turns/vocabulary.ts";
 import { open } from "../turns/open.ts";
@@ -90,8 +91,8 @@ export type MachineStateDoc = {
   initial?: string;
   /** Each invoke's id and slot; an Effect's carries its plain-data parts (ADR-0067) — what it runs,
    * where, and for how long, read without running anything. `fail`: the slot is a `fail()`, so this
-   * state can fail the run (ADR-0073). */
-  invoke: Array<{ id: string; src: string; effect?: EffectDoc; fail?: true }>;
+   * state can fail the run (ADR-0073). `agent`: the slot is an Agent, and `src` its name. */
+  invoke: Array<{ id: string; src: string; effect?: EffectDoc; fail?: true; agent?: true }>;
   tags: string[];
   description?: string;
   states: MachineStateDoc[];
@@ -350,6 +351,7 @@ function serializeState(node: StateNode<any, any>, into: MachineTransitionDoc[],
     invoke: node.invoke.map((inv) => {
       const logic = typeof inv.src === "string" ? scope.actors[inv.src] : undefined;
       if (isFailSlot(logic)) return { id: inv.id, src: srcName(inv.src), fail: true as const };
+      if (isAgent(logic)) return { id: inv.id, src: srcName(inv.src), agent: true as const };
       if (!isEffect(logic)) return { id: inv.id, src: srcName(inv.src) };
       return { id: inv.id, src: srcName(inv.src), effect: effectDoc(logic.effect) };
     }),

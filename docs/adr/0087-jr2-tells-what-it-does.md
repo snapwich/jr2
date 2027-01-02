@@ -250,13 +250,13 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   a run id is only in a bucket's exemplar. The trace store gets run ids and the Usage of each run and each Turn (Traces,
   below), and no message, process name or Agent name from a Chart; the state names of a Chart, which its planner wrote,
   are in the event `state` (Traces, below). A blob with none of the fields shows none of them. A cost is a sum of
-  floats: a reader compares it with a tolerance. With `read`, the Console's run page shows the selected run's record in
-  the words of `jr2 status`: the Usage total, with one line for each row and for `rest`; each Incident, with the line of
-  the dropped ones; and each Workspace's figures. Each name and text is a text node, with the same U+FFFD replacement as
-  `jr2 status`. An ended run sends no frame when its record changes
-  ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while the selected run is not live and its
-  Usage is not complete or a Workspace's figures are not final, the page reads the run again at each snapshot of the
-  fleet (10 s), at most 12 times.
+  floats: a reader compares it with a tolerance. With `read`, the Console's Run tab shows the selected run's record: the
+  Usage total, with each Agent, its models and `rest`; the Incidents, the same ones together with the time of each and a
+  link to the conversation that it happened in, and the line of the dropped ones; and each Workspace's figures. Each
+  name and text is a text node, with the same U+FFFD replacement as `jr2 status`. An ended run sends no frame when its
+  record changes ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). So while the selected run is not
+  live and its Usage is not complete or a Workspace's figures are not final, the page reads the run again at each
+  snapshot of the fleet (10 s), at most 12 times.
 
 - **A provider error comes from a source that jr2 trusts.** A Settlement's error has `provider: { limit }` when the Turn
   failed on its model provider (ADR-0027). In jr2's engine, it is set when the last model answer ended in a provider

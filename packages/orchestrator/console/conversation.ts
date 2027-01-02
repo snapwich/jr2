@@ -18,12 +18,40 @@ export type ConversationRow = {
   /** The Agent slot from the run's admission ledger: the address that a Steering message takes. */
   slot?: string;
   instanceId: string;
+  /** The first line of its first prompt that is the task's own words. */
+  title?: string;
+  startedAt?: string;
+  /** The actor path of each invoke whose Turn used it, oldest first. */
+  paths?: string[][];
   open: boolean;
+  /** How its newest Turn ended, as the run's record has it. Absent while the Turn is open. */
+  ended?: { cause: string; at?: string; pick?: string; reason?: string };
   bytes: number;
   cut: boolean;
   /** The space guard deleted the entries (ADR-0065); the row stays. */
   swept?: string;
 };
+
+/** How a row's newest Turn ended, as one word and its tone: the pick's name, `fault` or `aborted`,
+ *  and `open` while it is not ended. Null for a run that did not record it. */
+export function turnEnd(row: ConversationRow): { text: string; tone: "live" | "ok" | "bad" | "dim" } | null {
+  if (row.open) return { text: "open", tone: "live" };
+  switch (row.ended?.cause) {
+    case undefined:
+      return null;
+    case "pick":
+      return { text: row.ended?.pick ?? "pick", tone: "ok" };
+    case "fault":
+      return { text: "fault", tone: "bad" };
+    default:
+      return { text: row.ended!.cause, tone: "dim" };
+  }
+}
+
+/** The line that names a prompt in a fold: the first one that is not empty and not one of jr2's tags. */
+export function promptLine(text: string): string {
+  return text.split("\n").find((l) => l.trim() !== "" && !TURN_TAG.test(l)) ?? "";
+}
 
 /** One Agent slot of a run, as `GET /runs/:id/agents` lists it (ADR-0002): whether it has an open
  *  Turn, and whether a Caller may steer it. */

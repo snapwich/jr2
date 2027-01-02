@@ -11,6 +11,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import type { StoredSnapshot } from "./durability.ts";
+import { incidentCount, type IncidentRecord } from "../turns/incidents.ts";
 import { readUsage, usageCost } from "../turns/usage.ts";
 
 export interface SnapshotStore {
@@ -258,6 +259,8 @@ export type EndedRow = {
   cost?: number;
   /** False when the run's Usage is not complete (ADR-0087). */
   costComplete?: false;
+  /** The count of the run's Incidents (ADR-0087), when it has one. */
+  incidents?: number;
 };
 
 /** The part of a blob that a listing shows (ADR-0009), copied into the `summary` column by `save`
@@ -270,6 +273,7 @@ type RowSummary = {
   fault?: string;
   cost?: number;
   costComplete?: false;
+  incidents?: number;
 };
 
 /** The listing fields of a blob: its Workflow (null when it names none), its start, and the
@@ -281,6 +285,7 @@ function listingOf(
   const blob = (typeof snapshot === "object" && snapshot !== null ? snapshot : {}) as Record<string, unknown>;
   const text = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
   const failure = blob.failure as { reason?: unknown } | undefined;
+  const incidents = incidentCount(blob.incidents as IncidentRecord | undefined);
   const summary: RowSummary = {
     ...(blob.startedBy !== undefined ? { startedBy: blob.startedBy } : {}),
     ...(text(blob.assembly) !== undefined ? { assembly: text(blob.assembly) } : {}),
@@ -289,6 +294,7 @@ function listingOf(
     ...(text(blob.fault) !== undefined ? { fault: text(blob.fault) } : {}),
     // The Usage's cost (ADR-0087): `readUsage` reads a blob of any age.
     ...usageCost(readUsage(blob.usage)),
+    ...(incidents > 0 ? { incidents } : {}),
   };
   return {
     workflow: text(blob.workflow) ?? null,
@@ -315,6 +321,7 @@ function storedOf(row: Row): StoredSnapshot {
     runId: row.run_id,
     status: row.status,
     snapshot: row.snapshot === null ? null : JSON.parse(row.snapshot),
+    updatedAt: row.updated_at,
   };
   if (row.reason !== null) stored.reason = row.reason;
   if (row.started_at !== null) stored.startedAt = row.started_at;
@@ -714,6 +721,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
         ...(summary.dispatchedBy !== undefined ? { dispatchedBy: summary.dispatchedBy } : {}),
         ...(typeof summary.cost === "number" && Number.isFinite(summary.cost) ? { cost: summary.cost } : {}),
         ...(summary.costComplete === false ? { costComplete: false as const } : {}),
+        ...(typeof summary.incidents === "number" && summary.incidents > 0 ? { incidents: summary.incidents } : {}),
       };
     });
   }

@@ -7,7 +7,7 @@
 // assertions, so the only playwright surface here is Locator waiting — `waitFor` for "it appears",
 // plus plain node:assert once it has.
 
-import { Given, Then, When } from "@cucumber/cucumber";
+import { Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { Locator, Page } from "playwright";
 import { E2EWorld } from "./world.ts";
@@ -190,6 +190,11 @@ Then("the diagram shows a child-machine subgraph with states inside", async func
   assert.ok((await box.locator("g.state").count()) > 0, "the subgraph renders its inner states");
 });
 
+When("I fit the diagram to the page", async function (this: E2EWorld): Promise<void> {
+  // A large Machine starts at a readable size on its first state, so a box below is not on the page.
+  await thePage(this).getByRole("button", { name: "fit", exact: true }).click({ timeout: APPEAR });
+});
+
 When("I click the child-machine box body", async function (this: E2EWorld): Promise<void> {
   // The box's own TITLE text — always in the header strip, never over an inner state or the fold
   // icon, whatever scale the diagram landed at. (Document order puts the box's title before any
@@ -217,8 +222,8 @@ Then("the child-machine subgraph is folded shut", async function (this: E2EWorld
 
 // --- the seats (ADR-0015) --------------------------------------------------------------------------
 
-When("I open the seats", async function (this: E2EWorld): Promise<void> {
-  await thePage(this).locator("#seats summary").click({ timeout: APPEAR });
+When(/^I open the (Run|Machine) tab$/, async function (this: E2EWorld, tab: string): Promise<void> {
+  await thePage(this).locator(`#tab-${tab.toLowerCase()}`).click({ timeout: APPEAR });
 });
 
 Then(
@@ -275,14 +280,14 @@ Then(
   "the bottom drawer has a tab for {string} with a live dot",
   async function (this: E2EWorld, slot: string): Promise<void> {
     await thePage(this)
-      .locator("#bottom-drawer .slot-tab", { hasText: slot })
+      .locator(`#bottom-drawer .slot-tab[data-slot="${slot}"]`)
       .locator(".live-dot")
       .waitFor({ state: "attached", timeout: APPEAR });
   },
 );
 
 When("I open the bottom drawer tab {string}", async function (this: E2EWorld, slot: string): Promise<void> {
-  await thePage(this).locator("#bottom-drawer .slot-tab", { hasText: slot }).click({ timeout: APPEAR });
+  await thePage(this).locator(`#bottom-drawer .slot-tab[data-slot="${slot}"]`).click({ timeout: APPEAR });
 });
 
 Then("the conversation shows {string}", async function (this: E2EWorld, text: string): Promise<void> {
@@ -293,14 +298,71 @@ Then("the conversation shows {string}", async function (this: E2EWorld, text: st
 
 // --- the run's record (ADR-0087) -----------------------------------------------------------------
 
-Then("the run page shows the Usage {string}", async function (this: E2EWorld, total: string): Promise<void> {
-  // The Usage is counted after the sweep, and a save of a live run sends a frame that reads it.
-  await thePage(this)
-    .locator("#run-record #usage .usage-total", { hasText: total })
-    .waitFor({ state: "visible", timeout: APPEAR });
-  assert.equal(await thePage(this).locator("#run-record #usage .usage-total").innerText(), total);
+Then("the Run tab shows the Usage:", async function (this: E2EWorld, table: DataTable): Promise<void> {
+  const facts = thePage(this).locator("#run-record #usage .fact");
+  for (const [name, value] of table.raw() as [string, string][]) {
+    // The Usage is counted after the sweep, and a save of a live run sends a frame that reads it.
+    const fact = facts.filter({ has: thePage(this).locator("span", { hasText: new RegExp(`^${name}$`) }) });
+    await fact.filter({ hasText: value }).waitFor({ state: "visible", timeout: APPEAR });
+    assert.equal(await fact.locator("span").last().innerText(), value);
+  }
 });
 
-Then("the run page shows the Usage row {string}", async function (this: E2EWorld, row: string): Promise<void> {
-  await thePage(this).locator("#run-record #usage li", { hasText: row }).waitFor({ state: "visible", timeout: APPEAR });
+Then("the run bar shows {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).locator("#run-bar", { hasText: text }).waitFor({ state: "visible", timeout: APPEAR });
+});
+
+// --- the address, and the conversations on the graph (ADR-0032) ----------------------------------
+
+/** The address of the scenario's run, with a conversation by its Instance ID after the run's. */
+function runAddress(world: E2EWorld, conversation?: string): string {
+  assert.ok(world.runId, "a run was started");
+  const query = conversation === undefined ? "" : `?conversation=${conversation}`;
+  return `/workflows/review/runs/${world.runId}${query}`;
+}
+
+async function waitForAddress(world: E2EWorld, address: string): Promise<void> {
+  await thePage(world).waitForURL((url) => url.pathname + url.search === address, { timeout: APPEAR });
+}
+
+Then("the address names that run", async function (this: E2EWorld): Promise<void> {
+  await waitForAddress(this, runAddress(this));
+});
+
+Then(
+  "the address names that run and the conversation {string}",
+  async function (this: E2EWorld, conversation: string): Promise<void> {
+    await waitForAddress(this, runAddress(this, conversation));
+  },
+);
+
+When(
+  "I open the Console at the address of that run and the conversation {string}",
+  async function (this: E2EWorld, conversation: string): Promise<void> {
+    assert.ok(this.server?.url, "the orchestrator is serving");
+    await thePage(this).goto(`${this.server.url}${runAddress(this, conversation)}`);
+  },
+);
+
+When("I go back", async function (this: E2EWorld): Promise<void> {
+  await thePage(this).goBack();
+});
+
+When(
+  "I click the {string} mark of the state {string}",
+  async function (this: E2EWorld, mark: string, state: string): Promise<void> {
+    await thePage(this)
+      .locator("#machine-svg .state--agent")
+      .filter({ has: thePage(this).locator(".state-title", { hasText: state }) })
+      .locator(".agent-badge", { hasText: mark })
+      .click({ timeout: APPEAR });
+  },
+);
+
+Then("the bottom drawer is closed", async function (this: E2EWorld): Promise<void> {
+  await thePage(this).locator("#conversation").waitFor({ state: "detached", timeout: APPEAR });
+});
+
+Then("the Console says {string}", async function (this: E2EWorld, text: string): Promise<void> {
+  await thePage(this).getByText(text).first().waitFor({ state: "visible", timeout: APPEAR });
 });

@@ -29,9 +29,9 @@ export const INCIDENT_KINDS = [
 ] as const;
 export type IncidentKind = (typeof INCIDENT_KINDS)[number];
 
-/** Where and when an Incident happened: `at` an ISO time; `workspace` the Workspace's name and
- * `agent` the Agent's, when the witness can tell. */
-type Where = { at: string; workspace?: string; agent?: string };
+/** Where and when an Incident happened: `at` an ISO time; `workspace` the Workspace's name, `agent`
+ * the Agent's, and `instanceId` the conversation's Instance ID, when the witness can tell. */
+type Where = { at: string; workspace?: string; agent?: string; instanceId?: string };
 
 /** One Incident, as the run's record keeps it and `RunStatus` shows it. The facts of each kind:
  * - `memory-kill`: the guard killed the Agent's processes; its own `peak` and `limit`, and the

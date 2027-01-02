@@ -7,7 +7,8 @@
 // (`chart file` or `chart`) and, when a publish no longer admits it, `unrunnable` with the reason.
 //
 // Under the selected Workflow's live runs are its ended runs (ADR-0032): those `GET /runs` lists,
-// with a Caller that has `read`, each with its status, and a `drifted` run with its reason. A run on
+// with a Caller that has `read`, each with its status, when it ended and how many Incidents it has (a
+// run with Incidents can end `done`), and a `drifted` run with its reason. A run on
 // an older Assembly carries the mark "older Assembly · <hash>" (ADR-0069).
 
 import { h, type JSX } from "preact";
@@ -22,6 +23,7 @@ import {
   type RailRun,
   type Store,
 } from "../store.ts";
+import { dayTime } from "../run-record.ts";
 import { SchemaForm } from "./schema-form.ts";
 import type { AppApi } from "./app.ts";
 
@@ -69,7 +71,12 @@ function workflowItem(
     },
     h(
       "div",
-      { class: "wf-head", onClick: () => void api.selectWorkflow(name, { push: true }) },
+      {
+        class: "wf-head",
+        // The Workflow that shows: a click on its name is the Machine alone.
+        onClick: () =>
+          void api.selectWorkflow(name, { push: true, ...(name === store.workflow ? { runId: null } : {}) }),
+      },
       h(
         "button",
         {
@@ -175,6 +182,16 @@ function runRow(name: string, run: RailRun, store: Store, api: AppApi): JSX.Elem
       : null,
     older ? h("span", { class: "older-assembly dim", title: olderAssemblyTitle(store, run.runId) }, older) : null,
     h("span", { class: `run-status status--${run.status}` }, run.status),
+    run.endedAt !== undefined || run.incidents
+      ? h(
+          "div",
+          { class: "run-when" },
+          h("span", { class: "dim", title: run.endedAt ?? "" }, dayTime(run.endedAt, Date.now())),
+          run.incidents
+            ? h("span", { class: "run-incidents" }, `${run.incidents} Incident${run.incidents === 1 ? "" : "s"}`)
+            : null,
+        )
+      : null,
     run.status === "drifted" && run.reason !== undefined ? h("div", { class: "run-reason dim" }, run.reason) : null,
   );
 }

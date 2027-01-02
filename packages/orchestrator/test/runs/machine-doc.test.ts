@@ -15,6 +15,7 @@ import { commandWith } from "../../src/effects/command-effect.ts";
 import { httpWith } from "../../src/effects/http-effect.ts";
 import { bearer, secret } from "../../src/effects/http-parts.ts";
 import { dispatch } from "../../src/effects/dispatch-effect.ts";
+import { agent } from "../../src/turns/agent-slot.ts";
 import { open } from "../../src/turns/open.ts";
 
 test("an Effect's invoke carries its parts — argv, timeout — read without running it (ADR-0067)", () => {
@@ -38,6 +39,27 @@ test("an Effect's invoke carries its parts — argv, timeout — read without ru
       effect: { kind: "command", argv: ["pnpm", "lint", "<path>"], timeoutMs: 90_000 },
     },
   ]);
+});
+
+test("an Agent's invoke says so, and a fake that took its slot does not (ADR-0049, ADR-0032)", () => {
+  const coder = agent({ model: "test/model", instructions: "code" });
+  const machine = jr2Setup({
+    types: {} as { context: Record<string, never> },
+    events: [defineEvent({ name: "finish", input: z.object({}) })],
+    actors: { coder, other: fromPromise(async () => 1) },
+  }).createMachine({
+    on: { "agent.fault": {} },
+    id: "m",
+    context: {},
+    initial: "a",
+    states: {
+      a: { invoke: { src: "coder", input: { prompt: "go" } }, on: { finish: "b" } },
+      b: { invoke: { src: "other", id: "other" } },
+    },
+  });
+  const [a, b] = serializeMachine("wf", machine).root.states;
+  assert.deepEqual(a!.invoke, [{ id: "0.m.a", src: "coder", agent: true }]);
+  assert.deepEqual(b!.invoke, [{ id: "other", src: "other" }]);
 });
 
 test("an http Effect's invoke carries its method, fixed target and secret names — never a value (ADR-0068)", () => {

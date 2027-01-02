@@ -1,51 +1,88 @@
-// The drawer: Attention (the gate inbox) + Activity (the emit log). The Attention tab is there only
-// for a Caller with `answer` on some Workflow (ADR-0032, ADR-0078) — without it the page is the
-// observer band of ADR-0014 — and a card is only ever a fact that `GET /gates` stated: it empties
-// when the server's next answer leaves it out, never through bookkeeping on this side.
+// The right panel: one tab for each thing to know beside the graph (ADR-0032). Run is the selected
+// run's record, Activity its steps and the emits, Machine what the graph cannot say of the Machine,
+// and Attention the Gate inbox. With no run there is no Run tab, and Machine is the first. The
+// Attention tab is there only for a Caller with `answer` on some Workflow (ADR-0078) — without it the
+// page is the observer band of ADR-0014 — and a card is only ever a fact that `GET /gates` stated: it
+// empties when the server's next answer leaves it out, never through bookkeeping on this side.
 
 import { h, type JSX } from "preact";
-import { lookLine, may, visibleGates, type GateCard, type Store } from "../store.ts";
+import { lookLine, may, selectedRunGates, visibleGates, type GateCard, type Store } from "../store.ts";
+import type { MachineDoc } from "../machine.ts";
+import type { Place } from "../places.ts";
+import { ActivityTab } from "./activity-tab.ts";
+import { MachineTab } from "./machine-tab.ts";
+import { RunTab } from "./run-tab.ts";
 import { SchemaForm } from "./schema-form.ts";
 import type { AppApi } from "./app.ts";
 
-/** Which tab the reader last chose. View state like the zoom, not belief — the store's `token`
- *  decides whether Attention exists at all. */
-export type DrawerTab = "attention" | "activity";
+/** Which tab the reader last chose. View state like the zoom, not belief — the store decides which
+ *  tabs exist at all. */
+export type DrawerTab = "run" | "activity" | "machine" | "attention";
+
+const LABELS: Record<DrawerTab, string> = {
+  run: "Run",
+  activity: "Activity",
+  machine: "Machine",
+  attention: "Attention",
+};
+
+/** The tab that shows: the chosen one while the page has it; else the Gate that the selected run
+ *  waits at, the run's record, or, with no run, a Gate that waits elsewhere, else the Machine. */
+function shownTab(store: Store, tabs: readonly DrawerTab[], chosen: DrawerTab | null, canRead: boolean): DrawerTab {
+  if (chosen !== null && tabs.includes(chosen)) return chosen;
+  const attention = tabs.includes("attention");
+  if (store.selectedRunId === null) return attention && visibleGates(store).length ? "attention" : "machine";
+  if (attention && selectedRunGates(store).length) return "attention";
+  return canRead ? "run" : "activity";
+}
 
 export function Drawer(props: {
   store: Store;
-  chosenTab: DrawerTab;
+  doc: MachineDoc | null;
+  places: readonly Place[];
+  /** The Caller has `read` on the selected Workflow. */
+  canRead: boolean;
+  chosenTab: DrawerTab | null;
   onChooseTab: (tab: DrawerTab) => void;
   api: AppApi;
 }): JSX.Element {
-  const { store, chosenTab, onChooseTab, api } = props;
-  const unlocked = may(store, "answer");
-  const tab = unlocked ? chosenTab : "activity"; // no `answer`: no Attention tab — the observer's drawer
+  const { store, doc, places, canRead, chosenTab, onChooseTab, api } = props;
+  const answers = may(store, "answer");
+  const order: DrawerTab[] =
+    store.selectedRunId === null ? ["machine", "attention", "activity"] : ["run", "activity", "machine", "attention"];
+  const tabs = order.filter((t) => t !== "attention" || answers);
+  const tab = shownTab(store, tabs, chosenTab, canRead);
   return h(
     "aside",
     { id: "drawer" },
     h(
       "div",
       { class: "drawer-tabs" },
-      h(
-        "button",
-        {
-          id: "tab-attention",
-          hidden: !unlocked,
-          class: tab === "attention" ? "tab--active" : "",
-          onClick: () => onChooseTab("attention"),
-        },
-        "Attention",
-      ),
-      h(
-        "button",
-        { id: "tab-activity", class: tab === "activity" ? "tab--active" : "", onClick: () => onChooseTab("activity") },
-        "Activity",
+      tabs.map((t) =>
+        h(
+          "button",
+          { key: t, id: `tab-${t}`, class: t === tab ? "tab--active" : "", onClick: () => onChooseTab(t) },
+          LABELS[t],
+        ),
       ),
     ),
     h(
       "div",
-      { id: "attention-panel", hidden: tab !== "attention" },
+      { class: "drawer-body", key: tab === "attention" ? "-" : tab, hidden: tab === "attention" },
+      tab === "run" ? h(RunTab, { store, places, canRead, api }) : null,
+      tab === "activity" ? h(ActivityTab, { store, canRead, api }) : null,
+      tab === "machine" ? h(MachineTab, { doc }) : null,
+    ),
+    // Rendered also while another tab shows, so a half-typed form stays. A person who works in it
+    // chose it: the Gate that they answer goes, and the panel must not move to another tab then.
+    h(
+      "div",
+      {
+        id: "attention-panel",
+        key: "attention",
+        hidden: tab !== "attention",
+        onPointerDown: () => onChooseTab("attention"),
+      },
       h(
         "label",
         { class: "inbox-scope" },
@@ -60,7 +97,6 @@ export function Drawer(props: {
       ),
       h("ul", { id: "gate-inbox" }, inbox(store, api)),
     ),
-    h("div", { id: "activity-panel", hidden: tab !== "activity" }, h("ul", { id: "emit-log" }, activity(store))),
   );
 }
 
@@ -129,12 +165,5 @@ function inboxCard(runId: string, workflow: string, view: GateCard, store: Store
         }),
       ),
     ),
-  );
-}
-
-function activity(store: Store): JSX.Element | JSX.Element[] {
-  if (!store.emits.length) return h("li", { class: "empty" }, "no emits yet");
-  return store.emits.map((emitted) =>
-    h("li", null, emitted.type, h("span", { class: "dim" }, emitted.runId.slice(0, 8))),
   );
 }

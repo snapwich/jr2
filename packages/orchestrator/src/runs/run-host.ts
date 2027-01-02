@@ -160,7 +160,7 @@ import {
 } from "./run-list.ts";
 import { grantOpens } from "../config/tokens.ts";
 import { HAND_OVER, standingCarryOf, standingPoolOf, standingTaken, standingTook } from "../authoring/pool.ts";
-import { sweptReadsDone, type AgentAdmission, type HarnessRestarts } from "../turns/actor.ts";
+import { sweptReadsDone, type AgentAdmission, type HarnessRestarts, type TurnEnd } from "../turns/actor.ts";
 import { isRelook, type AnyHandler } from "../authoring/gate.ts";
 import {
   dropSavedTails,
@@ -798,6 +798,11 @@ export type ConversationPlace = {
   agent?: string;
   sandbox?: string;
   slot?: string;
+  /** The actor path of each invoke whose Turn used the conversation, oldest first. */
+  paths?: string[][];
+  /** How its newest Turn ended. Absent while the Turn is open, and for a conversation that a runaway
+   * reroll replaced (ADR-0035): the ledger's entry then speaks of the newer one. */
+  ended?: TurnEnd;
 };
 
 /** A run's current observable state. `fault` carries the error message when status is "error"
@@ -807,6 +812,8 @@ export type RunStatus = RunRecord & {
   status: ShownStatus;
   value: unknown;
   context: unknown;
+  /** When the run ended, ISO-8601: its terminal write (ADR-0009). Absent for a live run. */
+  endedAt?: string;
   /** The live child machines beneath the root — where most of a run actually is. */
   children: RunChild[];
   /** Every Workspace waiting for capacity, and why (ADR-0064). Behind the token: the reason is
@@ -2147,6 +2154,8 @@ export class RunHost {
   /** The registration each hold was opened under, this boot: the same address re-registered by
    * another invocation (`continue: true`) is another Turn. A restored hold adopts the first. */
   private readonly holdRegs = new WeakMap<Hold, Registration>();
+  /** The newest pick that each registered Turn sent and the Machine was given (`lastPickOf`). */
+  private readonly lastPicks = new WeakMap<Registration, string>();
   /** The long polls waiting on each open hold (ADR-0024). */
   private readonly holdWaiters = new Map<Hold, Set<() => void>>();
   /** The pick being delivered now, and the last reply from below its Agent's state inside its own
@@ -3398,7 +3407,7 @@ export class RunHost {
           instanceId === key || (instanceId.startsWith(`${key}-r`) && /^\d+$/.test(instanceId.slice(key.length + 2))),
       );
     if (row) {
-      const [, admission] = row;
+      const [key, admission] = row;
       if (admission.agent === undefined) return { runId, live };
       return {
         runId,
@@ -3406,6 +3415,10 @@ export class RunHost {
         agent: admission.agent,
         ...(admission.sandbox !== undefined ? { sandbox: admission.sandbox } : {}),
         ...(admission.slot !== undefined ? { slot: admission.slot } : {}),
+        ...(admission.paths !== undefined ? { paths: admission.paths } : {}),
+        ...(admission.ended !== undefined && (admission.instanceId ?? key) === instanceId
+          ? { ended: admission.ended }
+          : {}),
       };
     }
     return { runId, live };
@@ -3615,6 +3628,8 @@ export class RunHost {
     const outer = this.sending;
     const sending: Sending | undefined = invoking && { reg: invoking, pick: type, chain: [] };
     this.sending = sending;
+    // Before the delivery: a pick that ends the Turn stops its Actor inside it.
+    if (invoking) this.lastPicks.set(invoking, type);
     try {
       this.table.deliver(address, type, payload);
     } catch (err) {
@@ -4550,6 +4565,7 @@ export class RunHost {
       workflow: blob.workflow,
       instanceId: blob.instanceId,
       startedAt: blob.startedAt ?? stored.startedAt ?? "",
+      ...(stored.status !== "live" && stored.updatedAt !== undefined ? { endedAt: stored.updatedAt } : {}),
       status,
       value: snap.value,
       context: snap.context,
@@ -4643,6 +4659,7 @@ export class RunHost {
       ...(row.dispatchedBy !== undefined ? { dispatchedBy: row.dispatchedBy as DispatchedBy } : {}),
       ...(row.cost !== undefined ? { cost: row.cost } : {}),
       ...(row.costComplete === false ? { costComplete: false as const } : {}),
+      ...(row.incidents !== undefined ? { incidents: row.incidents } : {}),
     });
     // A `live` row that the registry does not hold: a restore deferred or failed (ADR-0069,
     // ADR-0030). Each hosted run takes at most one of the rows asked for, so asking for that many
@@ -4668,6 +4685,7 @@ export class RunHost {
 
   /** A live run's summary (ADR-0009): its open Gates counted now, its Workspaces in `placing`. */
   private summaryOf(status: RunStatus): RunSummary {
+    const incidents = incidentCount(this.runs.get(status.runId)?.incidents);
     const placing = placingOf(status.value, status.children);
     return {
       runId: status.runId,
@@ -4685,6 +4703,7 @@ export class RunHost {
       ...(placing.length ? { placing } : {}),
       ...(status.dispatchedBy ? { dispatchedBy: status.dispatchedBy } : {}),
       ...usageCost(this.runs.get(status.runId)?.usage),
+      ...(incidents > 0 ? { incidents } : {}),
     };
   }
 
@@ -6165,6 +6184,16 @@ export class RunHost {
       turnEndedByPick: (instanceId) => {
         const reg = this.table.lookup(agentAddress(instanceId));
         return reg !== undefined && reg.runId === record.runId && causes.endedByPick(reg);
+      },
+      // No save here: the Agent's Actor stops inside a transition or in the run's end, and the save
+      // that follows either one carries the entry.
+      turnEnded: (instanceId, end) => {
+        const entry = agents[instanceId];
+        if (entry !== undefined) agents[instanceId] = { ...entry, ended: end };
+      },
+      lastPickOf: (instanceId) => {
+        const reg = this.table.lookup(agentAddress(instanceId));
+        return reg && this.lastPicks.get(reg);
       },
       // A Chart by name (ADR-0070, D-C): among the Charts of the wrapper that is the run's Workflow.
       chartNamed: (name) => this.namedChart(wrapperName(record.workflow), name)?.text,

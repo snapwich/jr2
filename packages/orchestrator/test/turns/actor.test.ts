@@ -146,6 +146,7 @@ test("admits the run over a port built from input.endpoint and ledgers the admis
     endpoint: "http://sandbox-7.harness.local:8080",
     // The slot rides it too: the kept conversation's route checks it (ADR-0023, ADR-0076).
     slot: "root/coder",
+    paths: [["run"]],
     // The Turn's task rides the ledger: a restore drops `prompt` (ADR-0062).
     task: "do the thing",
     // Its start rides it too: a restore measures the Turn from it (ADR-0087).
@@ -1098,6 +1099,7 @@ test("no-signal: a completed turn with no menu call is re-prompted on the SAME i
       model: "test/model",
       endpoint: "http://sandbox-7.harness.local:8080",
       slot: "root/coder",
+      paths: [["run"]],
       turnStarted: ledger["inst-42"]?.turnStarted,
     },
     "the nudge's admission is ledgered like any other",
@@ -1281,6 +1283,7 @@ test("runaway: a FRESH turn is rerolled ONCE — fresh conversation, IDENTICAL p
     endpoint: "http://sandbox-7.harness.local:8080",
     // The slot rides it too: the kept conversation's route checks it (ADR-0023, ADR-0076).
     slot: "root/coder",
+    paths: [["run"]],
     // The Turn's task rides the ledger: a restore drops `prompt` (ADR-0062).
     task: "do the thing",
     turnStarted: ledger["inst-42"]?.turnStarted,

@@ -34,7 +34,7 @@ import {
   type AnyStateMachine,
 } from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "./define-event.ts";
-import type { AgentAdmission, SweptReads } from "./actor.ts";
+import type { AgentAdmission, SweptReads, TurnEnd } from "./actor.ts";
 import type { CallerRecord } from "../config/callers.ts";
 import type { PlacementRoute } from "../config/held-secrets.ts";
 import type { AnyHandler, GateSlotParts } from "../authoring/gate.ts";
@@ -808,6 +808,15 @@ export type RunBinding = {
    * sweep then says no cause.
    */
   turnEndedByPick?: (instanceId: string) => boolean;
+  /** The newest pick that the registered Turn of `instanceId` sent and the Machine was given: the name
+   * that `turnEnded` keeps when a pick ended the Turn. */
+  lastPickOf?: (instanceId: string) => string | undefined;
+  /**
+   * The Turn whose conversation is ledgered under `instanceId` ended: keep how in the admission
+   * ledger. Told by the Agent's Actor as its invocation stops, in the transition that stops it, so the
+   * save that follows the transition carries it. Absent outside a RunHost.
+   */
+  turnEnded?: (instanceId: string, end: TurnEnd) => void;
   /**
    * Record an Incident of this run (ADR-0087) under `key` (`incidentKey`): a key that the run has
    * already, kept or dropped, adds nothing, so each witness of one Incident records it. A new one is
