@@ -274,6 +274,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     Scenario: the Agent calls a tool of each of two servers on one host, each with its own key, then picks
       Given the kind instance is serving
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
+      And the converge checked the model "fake/model-x" at the thinking level "low" from that check pod
       When I start the "tooled" workflow in mode "agent" detached
       Then the run's Sandbox becomes Ready
       And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret

@@ -367,12 +367,12 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   start. A line that a function writes with `console.log` or `$.log` is a line of the run's feed and no log line
   (ADR-0090). What a function writes straight to its stdout or stderr is on the pod's stderr, in no form.
 
-  `jr2.preflight` has no `action=`: a line names what it checked (`model=`, `mcp=`, or `guest=<n>`, the place of the
-  guest harness in the check's argv) and its `result=` (`start`, `ok`, `fault`, `listed`, `models` and others). A list
-  (the tools of an MCP server, the models of a guest harness) is a count and numbered keys,
-  `tools=<n> tool1=… tool<n>=…`, so that the bound of 300 bytes cuts no list. A reason is written in parts. A tool name
-  of more than 300 bytes is cut; `jr2 up` reads it as a name that no allowlist can hold, because an MCP tool name has at
-  most 128 characters.
+  `jr2.preflight` has no `action=`: a line names what it checked (`model=`, with `thinking=` for a check at a thinking
+  level, `mcp=`, or `guest=<n>`, the place of the guest harness in the check's argv) and its `result=` (`start`, `ok`,
+  `fault`, `listed`, `models` and others). A list (the tools of an MCP server, the models of a guest harness) is a count
+  and numbered keys, `tools=<n> tool1=… tool<n>=…`, so that the bound of 300 bytes cuts no list. A reason is written in
+  parts. A tool name of more than 300 bytes is cut; `jr2 up` reads it as a name that no allowlist can hold, because an
+  MCP tool name has at most 128 characters.
 
 - **`run=` is on a line whose component knows the run.** The Orchestrator puts it on each line about one run. The lines
   of a Custodian (`proxy`, the Effector, the Harness of a Sandbox) and of the guest agent have no `run=`: a Sandbox and
@@ -759,6 +759,12 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
   the run's record, not on its span. The root has the Usage of the run's record and its status, so a trace store lists
   the runs with their cost.
 
+- **The root counts the run's Incidents, and its status does not change for them.** `jr2.run.incidents` is the count of
+  the Incidents of the run's record at its end, and of those that the record adds while the root waits. A Machine can
+  recover from a fault, or go on without the work of the Turn that failed, so a run with Incidents can end `done`, and
+  its root is then not ERROR. The count keeps such a run from a list of runs that looks well: "Recent runs" of the
+  Overview dashboard shows it beside the status.
+
 - **An Incident is a span of its own, with no length.** Its parent is the Turn of its Agent and Workspace whose time
   holds the Incident's time, else that Agent's newest Turn in that Workspace, else the root. A Turn on the Instance
   Harness has no Workspace, and an Incident can have none: then the match is on the Agent's label alone. An Incident
@@ -834,10 +840,10 @@ Agent or a model reads does not change, nothing is added to a Sandbox, and a slo
 
 - **The Kit ships three Grafana dashboards as files, and `jr2 up` writes no object for them.** They are
   `jr2-overview.json`, `jr2-usage.json` and `jr2-reliability.json`, in the folder `dashboards/` of `@jr2/orchestrator`.
-  Overview tells what runs now, what waits for a person, how runs end and whether jr2 itself is well. Usage tells what
-  the runs use, by Workflow, Agent and model, and whether the count is complete. Reliability tells what went wrong under
-  the runs and how long their parts take. A person loads the files into Grafana by the Grafana sidecar's ConfigMap label
-  or by an import. The guide "See an Instance in Grafana" tells both.
+  Overview tells what runs now, what waits for a person, how runs end, how many Incidents they had and whether jr2
+  itself is well. Usage tells what the runs use, by Workflow, Agent and model, and whether the count is complete.
+  Reliability tells what went wrong under the runs and how long their parts take. A person loads the files into Grafana
+  by the Grafana sidecar's ConfigMap label or by an import. The guide "See an Instance in Grafana" tells both.
 - **The files are generated, and a test holds them to the metrics.** One module of TypeScript for each dashboard, in
   `src/dashboards/`, gives its panels as data, and `pnpm --filter @jr2/orchestrator dashboards` writes the JSON with a
   stable key order. The JSON files are committed, and a test fails when a file is not what its source gives. The test

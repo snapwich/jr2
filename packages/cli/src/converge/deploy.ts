@@ -1020,6 +1020,10 @@ function mcpSpecOf(mcp: NonNullable<JR2Config["mcp"]>): Record<string, unknown> 
  * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to). */
 export const PREFLIGHT_MCP_ARG = "--mcp";
 
+/** The argv word of `provider-preflight.ts` before the thinking levels to check (`PREFLIGHT_LEVEL_ARG` in
+ * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to). */
+export const PREFLIGHT_LEVEL_ARG = "--level";
+
 /** The argv word of `provider-preflight.ts` before the guest harnesses to resolve (`PREFLIGHT_GUEST_ARG` in
  * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to; ADR-0086). */
 export const PREFLIGHT_GUEST_ARG = "--guest";

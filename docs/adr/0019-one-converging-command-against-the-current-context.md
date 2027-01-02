@@ -220,8 +220,15 @@ The layers of `up`:
     session id, and a one-line prompt (one text part, as a Turn's user message has parts). These are limits of the
     check:
     - An endpoint whose context is too small for a Turn's prompt can pass the check.
-    - A definition with a `thinkingLevel` is checked at the default level, because `up` knows the models of the
-      definitions and not their levels.
+    - A `thinkingLevel` that a Turn gets as a Dial, in the input of its invoke or from a Chart, is not checked: `up`
+      reads the definitions of the Agents, and not the Turns.
+    - The `thinkingLevel` of an Agent with a guest harness is not checked: the guest harness makes the Turn's request,
+      and the check cannot send the same one.
+  - **The thinking levels.** An endpoint can take one level and refuse the next: a vLLM answers a 400 to a
+    `reasoning_effort` that the model does not have. So after a model passes, the check pod calls it once more at each
+    `thinkingLevel` of a definition that names it, other than `off`, with the same rules and no forced tool. Each level
+    has the time of a model. A level that the endpoint refuses fails the converge, and the result names the Agents that
+    have it. When the model's own check fails, its levels are not checked, because they would fail for the same cause.
   - **The call.** The first call is the request that a Turn sends. So a pass always means that the Turn's request works.
     Its answer decides:
     - A tool call: the check passes.

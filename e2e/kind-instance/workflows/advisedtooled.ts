@@ -15,7 +15,8 @@ export const machine = jr2Setup({
   types: {} as { context: HostInjectedInput; input: HostInjectedInput },
   events: [advise],
   actors: {
-    advisor: agent({ ...advisor, mcp: [{ server: "lookup-b", tools: ["lookup"] }] }),
+    // The one thinking level of the tier, so each converge checks the model at it (ADR-0019).
+    advisor: agent({ ...advisor, thinkingLevel: "low", mcp: [{ server: "lookup-b", tools: ["lookup"] }] }),
     fail: fail(),
   },
 }).createMachine({

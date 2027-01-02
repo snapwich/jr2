@@ -257,6 +257,9 @@ export const CHECK_EVENT_GAP_MS = 60_000;
  * Beside a Turn's request, the check's options carry a `fetch` wrapper and an `onResponse` (a
  * Bedrock SDK middleware that a Turn does not have): they only read each try's status.
  *
+ * With `thinkingLevel`, the request has that level, as a Turn of an Agent whose definition has it. Each
+ * rule above holds, but no call forces the tool: an api can refuse a forced tool with thinking on.
+ *
  * A call waits `CHECK_FIRST_EVENT_MS` for its first event, then `CHECK_EVENT_GAP_MS` for each gap
  * between events. A call that runs out is a `fault` ("no answer"), unless the last status that any
  * try of it got was a 429 or a 529 (a later 200 or 503 clears it): then it is `busy`. Google's and
@@ -273,6 +276,8 @@ export async function checkModel(
     /** Whether a text answer may get a second, forced call. Default: not for a provider that
      * `harness.catalog` moves. A test sets it to reach that call through a local fake gateway. */
     mayForce?: boolean;
+    /** The thinking level of the request, as a definition states it. Default: none is sent. */
+    thinkingLevel?: ThinkingLevel;
     /** The model's whole budget (`provider-preflight.ts`): its abort ends every call. */
     signal?: AbortSignal;
   } = {},
@@ -288,6 +293,7 @@ export async function checkModel(
   const custom = customSpecs.get(models)?.id === model.provider;
   const moved = catalogReach.get(models)?.[model.provider] !== undefined;
   const onPayload = unlimitedPayload(model);
+  const level = options.thinkingLevel === undefined ? "off" : mapThinkingLevel(options.thinkingLevel);
 
   /** One call, streamed, with its two bounds. `stalled` names a bound that ran out; `limited` is
    * a limit the provider answered with on the way (a 429 or a 529, within pi's retries). */
@@ -324,6 +330,8 @@ export async function checkModel(
       {
         maxRetries: PROVIDER_RETRIES,
         maxRetryDelayMs: CHECK_MAX_RETRY_DELAY_MS,
+        // As pi's loop does for a Turn: `off` sends no `reasoning`.
+        ...(level !== "off" ? { reasoning: level } : {}),
         ...(toolChoice !== undefined ? { toolChoice: toolChoice as SimpleStreamOptions["toolChoice"] } : {}),
         ...(onPayload ? { onPayload } : {}),
         // Each try's status, as each api tells it: pi-ai sends a fresh request on each retry. Through
@@ -381,7 +389,8 @@ export async function checkModel(
     return { kind: "fault", reason: `${why}, twice` };
   }
   const levels = getSupportedThinkingLevels(model);
-  const forced = levels.includes("off") && (options.mayForce ?? !moved) ? FORCED_TOOL[model.api] : undefined;
+  const forced =
+    level === "off" && levels.includes("off") && (options.mayForce ?? !moved) ? FORCED_TOOL[model.api] : undefined;
   if (forced === undefined) return { kind: "warn", reason: `${why}; the tool was not forced (${model.api})` };
   // Text where a Turn wants a call: a forced call tells a model that can call the tool from one
   // that cannot. The verdict stays a warning: the Turn's own request worked.

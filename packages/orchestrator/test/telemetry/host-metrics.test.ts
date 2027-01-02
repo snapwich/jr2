@@ -115,6 +115,7 @@ test("a run counts its start and its end once, with its time; a registered Workf
     at: 1_004_000,
     startedAt: 1_000_000,
     openReads: 0,
+    incidents: 0,
     labels: { workflow: "review", status: "done" },
   });
   assert.equal(ended[0]!.cost, undefined, "no counted Usage: no cost");
@@ -675,6 +676,9 @@ test("a restore that finds the Sandbox gone counts `lost`, with its `sandbox-los
     of("incident").map((e) => [e.runId, e.labels]),
     [[kept.runId, { workflow: "kept", kind: "sandbox-lost" }]],
   );
+  const counts = new Map(of("run-ended").map((e) => [e.runId, e.incidents]));
+  assert.equal(counts.get(kept.runId), 1, "the Incident that this restore adds is in the count");
+  assert.equal(counts.get("empty"), undefined, "no record to count");
 });
 
 test("a restore whose reconcile throws counts `failed`", async () => {

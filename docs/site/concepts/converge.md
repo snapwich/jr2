@@ -137,9 +137,10 @@ all the parts of the cluster, see [Architecture](architecture.md).
     pod has up to 5 minutes to start, and each model has up to 6 minutes. `jr2 up` writes each model's result as it
     comes. With `--skip-provider-preflight`, no pod checks the models, and `jr2 up` writes a warning that names each
     model that it did not check. For an Agent with a guest harness, the pod finds the models that its `extraModels`
-    gives, with the catalog of the Harness, and checks each one. The same pod asks each remote MCP server that an Agent
-    names for its tools. `jr2 up` refuses an allowlisted tool that the server does not list, and a server that refuses
-    the token. The flag skips this check too.
+    gives, with the catalog of the Harness, and checks each one. When the definition of an Agent has a `thinkingLevel`,
+    the pod also calls its model at that level, because an endpoint can refuse one level and take the others. The same
+    pod asks each remote MCP server that an Agent names for its tools. `jr2 up` refuses an allowlisted tool that the
+    server does not list, and a server that refuses the token. The flag skips this check too.
 14. It applies the admission policy `jr2-operator-boundary`, and tries it: the operator must be able to write only in
     the namespaces of the Instances. Then it applies the operator, and prints what proved each
     [Requirement](../reference/glossary.md#requirement). When a Machine has a Sandbox, it then installs agent-sandbox,

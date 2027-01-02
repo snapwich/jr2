@@ -5,12 +5,14 @@
 // its api, the `harness.catalog` gateway, and the Custodian that swaps the key in toward the bound
 // host. The key itself never reaches this process.
 //
-// The argv is the model specifiers to check, each one in turn, then `--guest` and the guest
+// The argv is the model specifiers to check, each one in turn, then `--level` and the thinking levels
+// that the Agents' definitions have, each one `<level>:<specifier>`, then `--guest` and the guest
 // harnesses to resolve (ADR-0086), then `--mcp` and the remote MCP servers to list (ADR-0079), each
 // one in turn. A guest harness is `{"model":…,"extraModels":…}`: the check resolves its models with
 // `guestModelsFor`, against this Harness's catalog, as a Turn does, and checks each model that the
-// argv did not name. Its refusal is a `fault`, and the converge fails. Two lines per model and per server on stdout
-// (`preflight-line.ts`): a start, then a verdict, which `jr2 up` reads as they come. A server's
+// argv did not name. Its refusal is a `fault`, and the converge fails. A model whose own check does not
+// fail is then called at each of its levels: an endpoint can refuse one level and take the others.
+// Two lines per model, per level and per server on stdout (`preflight-line.ts`): a start, then a verdict, which `jr2 up` reads as they come. A server's
 // verdict is its tool list: `jr2 up` holds the allowlists, and compares. The server's url and the
 // name of its secret come from the harness config's `mcp`, as a Turn's do; the bearer is the
 // Stand-in of that secret, in env, which the Custodian swaps for the value. The exit is 1 when any
@@ -23,6 +25,7 @@ import {
   mcpPreflightLine,
   mcpPreflightStart,
   PREFLIGHT_GUEST_ARG,
+  PREFLIGHT_LEVEL_ARG,
   PREFLIGHT_MCP_ARG,
   PREFLIGHT_MCP_BUDGET_SECONDS,
   PREFLIGHT_MODEL_BUDGET_SECONDS,
@@ -35,7 +38,7 @@ import {
 import { modelsFor, checkModel, resolveModel } from "../provider/provider.ts";
 import { PROXY_LOOPBACK_ENV, proxyLoopbackOf } from "../provider/proxy-reach.ts";
 import { definitionFault, loadHarnessSpec, type HarnessSpec } from "../wire/spec.ts";
-import type { GuestHarnessSpec } from "@jr2/agent-protocol/wire";
+import type { GuestHarnessSpec, ThinkingLevel } from "@jr2/agent-protocol/wire";
 
 /** Each model's whole budget (`PREFLIGHT_MODEL_BUDGET_SECONDS`): past it the model is a fault, and
  * the next model has its own budget, so one slow model never uses the time of the others. */
@@ -46,7 +49,14 @@ const cut = argv.indexOf(PREFLIGHT_MCP_ARG);
 const before = cut < 0 ? argv : argv.slice(0, cut);
 const servers = cut < 0 ? [] : argv.slice(cut + 1);
 const guestCut = before.indexOf(PREFLIGHT_GUEST_ARG);
-const specifiers = guestCut < 0 ? before : before.slice(0, guestCut);
+const named = guestCut < 0 ? before : before.slice(0, guestCut);
+const levelCut = named.indexOf(PREFLIGHT_LEVEL_ARG);
+const specifiers = levelCut < 0 ? named : named.slice(0, levelCut);
+// A level has no `:`, and a specifier can have one (`ollama/qwen3:8b`): the first one is the cut.
+const levels = (levelCut < 0 ? [] : named.slice(levelCut + 1)).map((word) => {
+  const at = word.indexOf(":");
+  return { level: word.slice(0, at) as ThinkingLevel, specifier: word.slice(at + 1) };
+});
 const guests = guestCut < 0 ? [] : before.slice(guestCut + 1);
 const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -82,21 +92,9 @@ for (const [i, word] of guests.entries()) {
   for (const model of verdict.models) if (!toCheck.includes(model)) toCheck.push(model);
 }
 for (const specifier of toCheck) {
-  console.log(preflightStart(specifier));
-  let verdict: PreflightVerdict;
-  if (!models) {
-    verdict = { kind: "fault", reason: refused! };
-  } else {
-    const budget = AbortSignal.timeout(MODEL_BUDGET_MS);
-    verdict = await checkModel(models, specifier, { signal: budget }).catch(
-      (err: unknown): PreflightVerdict => ({ kind: "fault", reason: said(err) }),
-    );
-    if (budget.aborted && verdict.kind === "fault") {
-      verdict = { kind: "fault", reason: `no verdict in ${MODEL_BUDGET_MS / 1000} s, the model's whole time` };
-    }
-  }
-  console.log(preflightLine(specifier, verdict));
-  if (verdict.kind === "fault") failed = true;
+  // A level of a model that fails with none would fail for the same cause, and say it again.
+  if (!(await checkOne(specifier))) continue;
+  for (const l of levels) if (l.specifier === specifier) await checkOne(specifier, l.level);
 }
 for (const name of servers) {
   console.log(mcpPreflightStart(name));
@@ -105,6 +103,27 @@ for (const name of servers) {
   if (verdict.kind === "fault") failed = true;
 }
 process.exitCode = failed ? 1 : 0;
+
+/** One model's check, at `level` when there is one, with its two lines. False when it is a fault. */
+async function checkOne(specifier: string, level?: ThinkingLevel): Promise<boolean> {
+  console.log(preflightStart(specifier, level));
+  let verdict: PreflightVerdict;
+  if (!models) {
+    verdict = { kind: "fault", reason: refused! };
+  } else {
+    const budget = AbortSignal.timeout(MODEL_BUDGET_MS);
+    verdict = await checkModel(models, specifier, {
+      signal: budget,
+      ...(level !== undefined ? { thinkingLevel: level } : {}),
+    }).catch((err: unknown): PreflightVerdict => ({ kind: "fault", reason: said(err) }));
+    if (budget.aborted && verdict.kind === "fault") {
+      verdict = { kind: "fault", reason: `no verdict in ${MODEL_BUDGET_MS / 1000} s, the model's whole time` };
+    }
+  }
+  console.log(preflightLine(specifier, verdict, level));
+  if (verdict.kind === "fault") failed = true;
+  return verdict.kind !== "fault";
+}
 
 /** One server's listing, with the Stand-in of its secret, as a Turn calls it: through `proxy`'s
  * loopback in a check pod made as a Custodian is made (ADR-0059), else through this pod's proxy. */

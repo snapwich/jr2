@@ -131,6 +131,14 @@ kind of Incident: `memory-kill`, `kernel-kill`, `sandbox-lost`, `sandbox-replace
 `provider-error` and `orchestrator-restart`. The root span also has `span.jr2.usage.cost_usd`, the cost of the run in US
 dollars. Thus `span.jr2.usage.cost_usd > 1` finds the runs that cost more than one dollar.
 
+A run can have [Incidents](../reference/glossary.md#incident) and end `done`, because its Machine recovered from the
+fault or went on without the work. The root span then has no error. Its `span.jr2.run.incidents` has the count, so this
+finds each run that had a fault:
+
+```text
+{ resource.service.name = "jr2" && resource.service.namespace = "<namespace>" && span.jr2.run.incidents > 0 }
+```
+
 ## Read a Turn
 
 The span `turn <agent>` holds the Turn from its start to its end. Its attributes give the model, how the Turn ended

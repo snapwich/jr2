@@ -407,7 +407,7 @@ export const METRICS = [
     help: "Incidents that the run's record added, by kind.",
     labels: ["workflow", "kind"],
     words: { kind: INCIDENT_KINDS },
-    reader: "Reliability: Incidents by kind; Reliability: Incidents; Reliability: Memory kills",
+    reader: "Overview: Incidents; Reliability: Incidents by kind; Reliability: Incidents; Reliability: Memory kills",
   },
   {
     name: "jr2_custodian_refusals",

@@ -180,6 +180,22 @@ const runEnded = (
 
 // --- The root ---------------------------------------------------------------------------------------------
 
+test("a run's root span has the count of its Incidents, also when it ended done, with one that comes while the root waits", () => {
+  const r = rig();
+  const incident: TapEvent = { type: "incident", runId: RUN, labels: { ...WF, kind: "provider-error" }, at: r.at(5) };
+  // Before the end: the record's count has it.
+  r.emit(incident);
+  r.emit(runEnded(r.at(10), { incidents: 4, openReads: 1 }));
+  r.advance(0);
+  r.emit(incident);
+  r.advance(60_000);
+  const [root] = need(ofKind(r.spans, "run"), 1);
+  checked(r.spans);
+  assert.equal(value(root, "jr2.run.incidents"), 5);
+  assert.equal(value(root, "jr2.run.status"), "done");
+  assert.equal(value(root, "error.type"), undefined);
+});
+
 test("a run's root span comes one tick after its end, with its Usage, status and events", () => {
   const r = rig();
   r.emit(

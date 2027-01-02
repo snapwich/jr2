@@ -33,6 +33,7 @@ Feature: The Orchestrator sends its spans to a trace endpoint
         | attribute               | value  |
         | jr2.workflow            | review |
         | jr2.run.status          | done   |
+        | jr2.run.incidents       | 0      |
         | jr2.run.starter         | caller |
         | jr2.usage.input_tokens  | 100    |
         | jr2.usage.output_tokens | 10     |
