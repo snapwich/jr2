@@ -57,6 +57,7 @@ import { INSTANCE_HARNESS_SERVICE } from "../config/names.ts";
 import { SENDER_KEY } from "./define-event.ts";
 import {
   agentAddress,
+  actorPath,
   agentSlot,
   continuedIid,
   allowedPicks,
@@ -91,6 +92,21 @@ import type {
 } from "./tap.ts";
 import { checkUsage } from "./usage.ts";
 import { CLAUDE_CODE_TOOL_NAMES } from "./guest-harness.ts";
+
+/** The most actor paths that one entry of the admission ledger keeps. */
+export const MAX_TURN_PATHS = 20;
+
+/** `paths` with `path` last, each path once, the oldest dropped past {@link MAX_TURN_PATHS}. */
+function withPath(paths: readonly string[][] | undefined, path: string[]): string[][] {
+  const same = (p: readonly string[]) => p.length === path.length && p.every((segment, i) => segment === path[i]);
+  return [...(paths ?? []).filter((p) => !same(p)), path].slice(-MAX_TURN_PATHS);
+}
+
+/**
+ * How a Turn ended, as the run's record keeps it: its `cause` is the word of `jr2.turn` (ADR-0087).
+ * `pick` is the pick that ended it, and `reason` the reason of its `agent.fault`.
+ */
+export type TurnEnd = { cause: (typeof TURN_END_CAUSES)[number]; at: string; pick?: string; reason?: string };
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -148,6 +164,18 @@ export type AgentAdmission = {
    * Harness lost must send the task again, and has no other copy of it (ADR-0062).
    */
   task?: string;
+  /**
+   * The actor path of each invoke whose Turn used this conversation ({@link actorPath}), oldest
+   * first, at most {@link MAX_TURN_PATHS} — stamped by the ACTOR at ledger time. A continued
+   * conversation has one for each state that continued it. A reader of the run finds the state with
+   * it, as it finds a Gate's state with the Gate's path (ADR-0032).
+   */
+  paths?: string[][];
+  /**
+   * How the newest Turn of this conversation ended — written by the host as the Agent's Actor stops
+   * (`turnEnded`). Absent while the Turn is open.
+   */
+  ended?: TurnEnd;
   /**
    * The Agent and the Harness base URL this admission was answered by — stamped by the ACTOR at
    * ledger time, like `instanceId`. Together with `instanceId` they name the conversation on its
@@ -1127,6 +1155,8 @@ export function agentActorWith(
     };
     // Set by `fault()`: the Turn ended with its `agent.fault`.
     let faulted = false;
+    /** The reason of that `agent.fault`, which the run's record keeps (`turnEnded`). */
+    let faultReason: string | undefined;
     const memoryFault = (name: string): Promise<MemoryKill | undefined> =>
       binding.sandbox?.memoryFault(name, turnStarted).catch(() => undefined) ?? Promise.resolve(undefined);
     // Replaced after a Harness restart that cut the Turn while its state was busy: the cut aborted it.
@@ -1181,6 +1211,7 @@ export function agentActorWith(
           ...(sandbox === undefined ? {} : { sandbox }),
           slot,
           ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
+          paths: withPath(binding.admissionOf?.(instanceId)?.paths, actorPath(self)),
         },
         delivered,
         taker,
@@ -1214,9 +1245,10 @@ export function agentActorWith(
       if (noticeWorkspace === undefined) return;
       for (const kill of kills) recordFound(killIncident(podUid() ?? noticeWorkspace, kill, noticeWorkspace));
     };
-    const where = (): { workspace?: string; agent: string } => ({
+    const where = (): { workspace?: string; agent: string; instanceId: string } => ({
       ...(noticeWorkspace === undefined ? {} : { workspace: noticeWorkspace }),
       agent: input.agentName,
+      instanceId: currentIid,
     });
     // A Settlement that says its Harness restarted can come before the watch's count does
     // (ADR-0021): the pod is read once, for a count above the Turn's mark, at most
@@ -1317,6 +1349,7 @@ export function agentActorWith(
           kind: "harness-restart",
           at: new Date().toISOString(),
           agent: input.agentName,
+          instanceId: currentIid,
           harness: "instance",
         });
       } else readRestarts();
@@ -1770,6 +1803,7 @@ export function agentActorWith(
       stopped = true;
       // What ended the Turn, read while its registration is still there (ADR-0024).
       const byPick = binding.turnEndedByPick?.(currentIid) === true;
+      const pick = byPick ? binding.lastPickOf?.(currentIid) : undefined;
       for (const dispose of disposers.splice(0)) dispose();
       // Stop consuming the stream. The remote end of the turn is the next paragraph.
       controller.abort();
@@ -1783,6 +1817,12 @@ export function agentActorWith(
       // The Turn ended (ADR-0087): by its pick, by its fault, or aborted by anything else.
       const endCause: (typeof TURN_END_CAUSES)[number] = byPick ? "pick" : faulted ? "fault" : "aborted";
       const endedAt = Date.now();
+      binding.turnEnded?.(instanceId, {
+        cause: endCause,
+        at: new Date(endedAt).toISOString(),
+        ...(pick !== undefined ? { pick } : {}),
+        ...(endCause === "fault" && faultReason !== undefined ? { reason: faultReason } : {}),
+      });
       // A step boundary's notices the Harness never acknowledged are pending again (ADR-0062).
       for (const iid of [...boundary.keys()]) releaseBoundary(iid);
       reraiseUnheard();
@@ -2123,6 +2163,7 @@ export function agentActorWith(
       const fault = (reason: string, opts: { conversationKept?: boolean } = {}) => {
         if (stopped) return;
         faulted = true;
+        faultReason = reason;
         // Burn the conversation before the fault lands (ADR-0057): the state the fault routes to
         // may invoke this Agent again in the same macrostep, and its mapper must already read the
         // bumped epoch. Continuations only — a fresh invocation mints its own conversation, so

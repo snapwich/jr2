@@ -8,93 +8,16 @@
 // Working state only, never belief: the fold set, the viewport transform, and what is SHOWN live
 // here — everything the page believes stays in store.ts and arrives as `updateCanvas` arguments.
 
-import type { GateCard, ObservedRun, Seat } from "./store.ts";
-
-// ---- The machine doc, as `GET /workflows/:name/machine` serves it -------------------------------
-// Mirrors machine-doc.ts (the server's serializer) the way store.ts mirrors `RunObservation`: the
-// Console typechecks as its own DOM project, so the wire shape is restated here rather than
-// imported across the Node boundary.
-
-/** One transition of the Machine, id-addressed at both ends — mirrors `MachineTransitionDoc`. */
-export type MachineTransitionDoc = {
-  source: string;
-  /** Target state ids; empty = targetless (self/internal) transition. */
-  targets: string[];
-  event: string;
-  label: string;
-  guard?: string;
-  kind: "event" | "always" | "after" | "done" | "error";
-};
-
-/** One state of the Machine; `states` nests in document order — mirrors `MachineStateDoc`. */
-export type MachineStateDoc = {
-  id: string;
-  /** Relative key — the segment that appears in a run's `status.value`. */
-  key: string;
-  type: "atomic" | "compound" | "parallel" | "final" | "history";
-  initial?: string;
-  invoke: Array<{ id: string; src: string }>;
-  tags: string[];
-  description?: string;
-  states: MachineStateDoc[];
-  /** The child MACHINES this state runs — see {@link ChildMachineDoc}. */
-  children: ChildMachineDoc[];
-  opaqueActions?: boolean;
-};
-
-/** A child Machine reached from a state. `src` is the JOIN KEY: it matches a live `RunChild.src`
- *  exactly, which is how run state hangs under the right subgraph — mirrors `ChildMachineDoc`. */
-export type ChildMachineDoc = {
-  src: string;
-  label: string;
-  via: "invoke" | "spawn";
-  /** The child's own structure. Absent iff `recursive`. */
-  machine?: MachineBodyDoc;
-  recursive?: true;
-};
-
-/** One event a Machine declares — its Vocabulary entry (ADR-0011) — mirrors `MachineEventDoc`. */
-export type MachineEventDoc = {
-  name: string;
-  description?: string;
-  /** Absent: each writing's state decides who may send it (ADR-0015). */
-  audience?: "agent" | "external" | "any";
-  /** The def's input schema as JSON Schema. */
-  input: unknown;
-};
-
-/** One Machine's structure, independent of what NAMES it — mirrors `MachineBodyDoc`. */
-export type MachineBodyDoc = {
-  id: string;
-  root: MachineStateDoc;
-  transitions: MachineTransitionDoc[];
-  /** The events THIS Machine declares, and only this one (ADR-0049): a nested Machine's ride its
-   *  own body doc, because event names are scoped to the Machine that declared them. */
-  events: MachineEventDoc[];
-  /** Who may send what, per state (ADR-0015) — mirrors `MachineSeat`. */
-  seats: Seat[];
-  /** What the build found legal and suspect (ADR-0015). */
-  warnings: string[];
-};
-
-/** The serialized structure of a workflow's Machine — mirrors `MachineDoc`. */
-export type MachineDoc = MachineBodyDoc & {
-  workflow: string;
-  /** States whose child list may be incomplete (enqueueActions closures) — surfaced as a notice. */
-  opaqueStates?: string[];
-  /** A run's doc only: each bound Chart it could not draw, and why (ADR-0070) — surfaced as a notice. */
-  chartsNotDrawn?: Array<{ path: string; src: string; reason: string }>;
-};
-
-/** One live child actor as the observation band reports it — `ObservedRun.children`, deepened
- *  (store.ts keeps the field loose; the canvas is the one consumer that walks it). */
-export type RunChild = {
-  id: string;
-  src: string;
-  status: string;
-  value: unknown;
-  children: RunChild[];
-};
+import { newestOf, faultsOf, type GateCard, type ObservedRun, type Seat } from "./store.ts";
+import type {
+  MachineTransitionDoc,
+  MachineStateDoc,
+  ChildMachineDoc,
+  MachineBodyDoc,
+  MachineDoc,
+  RunChild,
+} from "./machine.ts";
+import { placesOf, type Place, type PlaceTalk } from "./places.ts";
 
 // ---- elk (window.ELK — the UMD bundle the shell loads before this module) -----------------------
 
@@ -128,28 +51,33 @@ declare const ELK: new () => {
 
 // ---- The component seam -------------------------------------------------------------------------
 
-/** What the canvas reports OUT: a box click (selection is the store's), and the zoom readout. */
+/** What the canvas reports OUT: a box click (selection is the store's), a click on an Agent's state
+ *  while a run shows (its conversations are the drawer's), and the zoom readout. */
 export type CanvasHooks = {
   onSelectNode(nodeId: string): void;
+  onOpenAgent(slot: string, instanceId: string | null): void;
   onScale(pct: number): void;
 };
 
 // Set once by `initCanvas`, before anything below can run — the owning component mounts first.
 let canvasEl: HTMLElement;
 let svg: SVGSVGElement;
+let minimap: SVGSVGElement;
 let hooks: CanvasHooks;
 
 /** Take ownership of the mounted elements and wire the direct navigation. Called once, on mount. */
-export function initCanvas(els: { canvas: HTMLElement; svg: SVGSVGElement }, canvasHooks: CanvasHooks): void {
+export function initCanvas(
+  els: { canvas: HTMLElement; svg: SVGSVGElement; minimap: SVGSVGElement },
+  canvasHooks: CanvasHooks,
+): void {
   canvasEl = els.canvas;
   svg = els.svg;
+  minimap = els.minimap;
   hooks = canvasHooks;
   wireCanvasNavigation();
-  // The pane changes size with the window AND with the strips above the diagram (a wait, a held
-  // pick, the seats opening) — a fit follows either.
-  new ResizeObserver(() => {
-    if (fitting) fitWhole();
-  }).observe(svg);
+  wireMinimap();
+  // The pane changes size with the window and with the drawer — a fit follows either.
+  new ResizeObserver(() => (fitting ? fitView() : drawMinimap())).observe(svg);
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -171,8 +99,22 @@ const CHAR_W = 7.5;
 const ROW_H = 16;
 const textW = (s: string): number => s.length * CHAR_W;
 
-/** A display row inside a state box. */
-type Row = { text: string; cls: string };
+/** A display row inside a state box. `place`: the key of the Agent's place, whose row has the speech
+ *  bubble. `badge`: a row that holds the count of that place's conversations. */
+type Row = { text: string; cls: string; place?: string; badge?: true };
+
+/** The speech bubble that marks an Agent, in a 12 px square: the sign of its state, its tab, its steps
+ *  and the legend (icon.ts draws the same path). */
+export const AGENT_ICON = "M1.5 1.5h9v6.5h-5l-2.5 2.5v-2.5h-1.5z";
+
+/** The width of the bubble and its gap, before the Agent's name. */
+const ICON_W = 17;
+
+/** The longest badge that a box keeps room for, so a count that grows is no new layout. */
+const BADGE_ROOM = "88 conversations, 88 faults";
+/** The width of a character of a badge (11px, bold). */
+const BADGE_CHAR_W = 6.7;
+const badgeW = (s: string): number => Math.ceil(s.length * BADGE_CHAR_W) + 18;
 
 /** A guard's suffix. An anonymous guard has no name to show (the doc reports it as "inline"), and
  * nine characters of nothing is real width — an edge label's width is layer spacing. Mark it. */
@@ -186,11 +128,15 @@ const actorName = (src: string): string => (src.startsWith("xstate.invoke.") ? "
 
 /** The display rows inside a state box: invokes, targetless self-transitions, tags. A child MACHINE
  * renders as a nested subgraph, so its invoke row would only say the same thing twice. */
-function stateRows(state: MachineStateDoc, selfTransitions: MachineTransitionDoc[]): Row[] {
+function stateRows(state: MachineStateDoc, scope: string, selfTransitions: MachineTransitionDoc[]): Row[] {
   const nested = new Set(state.children.map((c) => c.src));
   const rows: Row[] = [];
   for (const inv of state.invoke) {
-    if (!nested.has(inv.src)) rows.push({ text: `⚙ ${actorName(inv.src)}`, cls: "state-row--invoke" });
+    if (inv.agent) {
+      const place = `${scope}${state.id}#${inv.id}`;
+      rows.push({ text: inv.src, cls: "state-row--agent", place });
+      if (shown.talk) rows.push({ text: "", cls: "state-row--badge", place, badge: true });
+    } else if (!nested.has(inv.src)) rows.push({ text: `⚙ ${actorName(inv.src)}`, cls: "state-row--invoke" });
   }
   for (const t of selfTransitions) {
     rows.push({ text: `↺ ${t.label}${guardSuffix(t.guard)}`, cls: "state-row--self" });
@@ -266,7 +212,8 @@ function buildElkGraph(doc: MachineBodyDoc, live: RunChild[]): { meta: Map<strin
    * their children, so a box can come back narrower than its own header asked for. The renderer
    * clips the text to the box it lands in ({@link fitText}) rather than let it hang over the edge. */
   const container = (id: string, title: string, rows: Row[], children: ElkNode[]): ElkNode => {
-    const headerW = Math.max(textW(title) + 28, ...rows.map((r) => textW(r.text) + 28), 76);
+    const rowW = (r: Row): number => (r.badge ? badgeW(BADGE_ROOM) + 24 : textW(r.text) + 28 + (r.place ? ICON_W : 0));
+    const headerW = Math.max(textW(title) + 28, ...rows.map(rowW), 76);
     const headerH = 26 + rows.length * ROW_H;
     if (!children.length) return { id, width: headerW, height: Math.max(headerH + 10, 40) };
     return {
@@ -337,7 +284,7 @@ function buildElkGraph(doc: MachineBodyDoc, live: RunChild[]): { meta: Map<strin
 
   const toElkNode = (state: MachineStateDoc, scope: string, body: MachineBodyDoc, live: RunChild[]): ElkNode => {
     const selfT = body.transitions.filter((t) => t.source === state.id && t.targets.length === 0);
-    const rows = stateRows(state, selfT);
+    const rows = stateRows(state, scope, selfT);
     meta.set(scope + state.id, { state, rows });
 
     const children = state.states.map((child) => toElkNode(child, scope, body, live));
@@ -383,6 +330,7 @@ function buildElkGraph(doc: MachineBodyDoc, live: RunChild[]): { meta: Map<strin
 // ---- Layouted elk graph -> SVG ------------------------------------------------------------------
 
 const stateEls = new Map<string, SVGGElement>(); // elk node id (scope + state id) -> <g>
+const badgeEls = new Map<string, SVGGElement>(); // a place's key -> the <g> of its badge row
 
 /** Write text into a box, cut to the width the box actually got (elk sizes a compound node from its
  * children, so the header it asked for is not always the header it gets). The whole string stays
@@ -403,12 +351,24 @@ function renderBox(node: LaidNode, title: string, rows: Row[], parent: SVGElemen
   svgEl("rect", { width: node.width, height: node.height, rx: 6 }, g);
   fitText(svgEl("text", { class: "state-title", x: 12, y: 18 }, g), title, node.width);
   rows.forEach((row, i) => {
-    const r = svgEl("text", { class: `state-row ${row.cls}`, x: 12, y: 18 + (i + 1) * ROW_H }, g);
-    fitText(r, row.text, node.width);
+    const y = 18 + (i + 1) * ROW_H;
+    if (row.badge) {
+      badgeEls.set(row.place!, svgEl("g", { class: "agent-badge", transform: `translate(12,${y - 11})` }, g));
+      return;
+    }
+    if (row.place) svgEl("path", { class: "agent-icon", d: AGENT_ICON, transform: `translate(12,${y - 10})` }, g);
+    const x = row.place ? 12 + ICON_W : 12;
+    const r = svgEl("text", { class: `state-row ${row.cls}`, x, y }, g);
+    fitText(r, row.text, node.width - (x - 12));
   });
+  const place = rows.find((row) => row.place)?.place;
   g.addEventListener("click", (e) => {
     e.stopPropagation();
     hooks.onSelectNode(node.id);
+    // An Agent's state opens its conversations; of two Agents, the badge that was clicked says which.
+    const clicked = (e.target as Element).closest?.<SVGGElement>(".agent-badge")?.dataset.place ?? place;
+    const talk = clicked === undefined ? undefined : shown.talk?.get(clicked);
+    if (talk) hooks.onOpenAgent(talk.place.slot, newestOf(talk.rows)?.instanceId ?? null);
   });
   return g;
 }
@@ -436,7 +396,8 @@ function renderState(node: LaidNode, meta: Map<string, NodeMeta>, parent: SVGEle
   }
 
   const title = state!.type === "history" ? `⟲ ${state!.key}` : state!.key;
-  const g = renderBox(node, title, rows, parent, `state state--${state!.type}`);
+  const agent = rows.some((row) => row.place) ? " state--agent" : "";
+  const g = renderBox(node, title, rows, parent, `state state--${state!.type}${agent}`);
   if (state!.type === "final") {
     svgEl("rect", { class: "final-inner", x: 3, y: 3, rx: 4, width: node.width - 6, height: node.height - 6 }, g);
   }
@@ -507,19 +468,88 @@ let layoutSize = { width: 0, height: 0 };
 let scale = 1;
 let panX = 0;
 let panY = 0;
-/** Fit the whole Machine to the canvas, and keep fitting it as the diagram or the pane changes —
- * until the reader takes the view into their own hands, after which it is theirs. */
-let fitting = true;
+/** Who has the view. `start`: the page's first view of a Machine, and `whole`: the whole Machine, at
+ * the reader's ask; each is kept as the diagram or the pane changes. `null`: the reader took the view
+ * into their own hands, and it is theirs. */
+let fitting: "start" | "whole" | null = "start";
 /** The <g> the current render mounted — the transform target; each re-render swaps it in and
  * re-applies the view, so a relayout never resets where the reader was looking. */
 let viewportG: SVGGElement | undefined;
+/** The drawing inside it, with no transform of its own: the minimap shows it too. */
+let drawingG: SVGGElement | undefined;
 
 /** Breathing room a fresh fit leaves around the diagram. */
 const FIT_PAD = 28;
 
 function applyView(): void {
   viewportG?.setAttribute("transform", `translate(${panX} ${panY}) scale(${scale})`);
-  hooks.onScale(Math.round(scale * 100)); // the nav readout follows every path
+  drawMinimap();
+  hooks.onScale(Math.round(scale * 100)); // the readout follows every path
+}
+
+// ---- The minimap --------------------------------------------------------------------------------
+// The whole Machine in a corner, with the part that the pane shows as a frame: a second view of the
+// same drawing (`<use>`), so a lit state is lit there too. Only while a part of the Machine is out of
+// the pane. A press or a drag in it moves the pane's view there.
+
+const MINIMAP = { width: 150, height: 250 };
+/** The id of the drawing that the pane and the minimap both show. */
+const DRAWING = "machine-drawing";
+
+function drawMinimap(): void {
+  const { width, height } = layoutSize;
+  const view = { x: -panX / scale, y: -panY / scale, w: svg.clientWidth / scale, h: svg.clientHeight / scale };
+  const whole = view.x <= 0 && view.y <= 0 && view.x + view.w >= width - 4 && view.y + view.h >= height - 4;
+  minimap.classList.toggle("minimap--off", !viewportG || whole || !width);
+  if (!viewportG || whole || !width) return;
+  // At most a part of the pane: an open drawer leaves a short one.
+  const room = Math.min(MINIMAP.height, svg.clientHeight * 0.4);
+  const fit = Math.min(MINIMAP.width / width, room / height);
+  minimap.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  minimap.style.width = `${width * fit}px`;
+  minimap.style.height = `${height * fit}px`;
+  if (!minimap.firstChild) {
+    svgEl("use", { href: `#${DRAWING}` }, minimap);
+    svgEl("rect", { class: "minimap-view" }, minimap);
+  }
+  // The frame, cut at the edge of the Machine: the pane can show space around it.
+  const x = Math.max(0, Math.min(width, view.x));
+  const y = Math.max(0, Math.min(height, view.y));
+  const frame = minimap.querySelector(".minimap-view")!;
+  frame.setAttribute("x", String(x));
+  frame.setAttribute("y", String(y));
+  frame.setAttribute("width", String(Math.max(0, Math.min(width, view.x + view.w) - x)));
+  frame.setAttribute("height", String(Math.max(0, Math.min(height, view.y + view.h) - y)));
+}
+
+function wireMinimap(): void {
+  const go = (e: PointerEvent): void => {
+    const box = minimap.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    fitting = null;
+    panX = svg.clientWidth / 2 - ((e.clientX - box.left) / box.width) * layoutSize.width * scale;
+    panY = svg.clientHeight / 2 - ((e.clientY - box.top) / box.height) * layoutSize.height * scale;
+    applyView();
+  };
+  minimap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation(); // not a pan of the pane below it
+    minimap.setPointerCapture(e.pointerId);
+    go(e);
+  });
+  minimap.addEventListener("pointermove", (e) => {
+    if (minimap.hasPointerCapture(e.pointerId)) go(e);
+  });
+}
+
+/** Bring a node to the middle of the pane, at a size that can be read: a link of the run's record to
+ *  the state that it names. A node that the fold or the run does not have changes nothing. */
+export function reveal(nodeId: string): void {
+  const el = stateEls.get(nearestRendered(nodeId) ?? "");
+  if (!el || el === drawingG) return;
+  fitting = null;
+  if (scale < CLOSE) setScale(CLOSE);
+  center(el);
 }
 
 /** Scale so the whole Machine — its width AND its height — lands in the pane, centered across.
@@ -536,10 +566,41 @@ function fitWhole(): void {
   applyView();
 }
 
-/** Re-scale about an anchor (svg px; the pane's center when none, for the nav buttons): the
+/** Below this scale the text of a box cannot be read. */
+const READABLE = 0.5;
+/** The scale of a view that goes to one place of a large Machine. */
+const CLOSE = 0.75;
+
+/** The view while the reader has not taken it. A Machine that can be read whole is shown whole. A
+ * larger one starts at a size that can be read, at the Agent that the reader looks for — one with a
+ * fault, else one with an open Turn, else one with a conversation — or at its first state; the
+ * minimap shows the rest. */
+function fitView(): void {
+  fitWhole();
+  if (fitting !== "start" || scale >= READABLE || !drawingG) return;
+  scale = CLOSE;
+  panX = (svg.clientWidth - layoutSize.width * scale) / 2;
+  applyView();
+  const talks = [...(shown.talk?.values() ?? [])].filter((t) => t.rows.length);
+  const talk = talks.find((t) => faultsOf(t.rows)) ?? talks.find((t) => t.rows.some((r) => r.open)) ?? talks[0];
+  const start = drawingG.querySelector(":scope > g > .initial-dot");
+  const el = talk ? stateEls.get(nearestRendered(talk.place.nodeId) ?? "") : start;
+  if (el) center(el, el === start ? 0.1 : undefined);
+}
+
+/** Move the view so that `el` is in the middle of the pane's width, and at the part `down` of its height. */
+function center(el: Element, down = 1 / 3): void {
+  const box = (el.querySelector(":scope > rect") ?? el).getBoundingClientRect();
+  const pane = svg.getBoundingClientRect();
+  panX += pane.left + pane.width / 2 - (box.left + box.width / 2);
+  panY += pane.top + pane.height * down - (box.top + Math.min(box.height, pane.height / 2) / 2);
+  applyView();
+}
+
+/** Re-scale about an anchor (svg px; the pane's center when none, for the buttons): the
  * diagram point under the anchor stays under it. */
 function setScale(next: number, anchor?: { x: number; y: number }): void {
-  fitting = false;
+  fitting = null;
   const a = anchor ?? { x: svg.clientWidth / 2, y: svg.clientHeight / 2 };
   const clamped = Math.min(4, Math.max(0.25, next));
   panX = a.x - ((a.x - panX) / scale) * clamped;
@@ -548,7 +609,7 @@ function setScale(next: number, anchor?: { x: number; y: number }): void {
   applyView();
 }
 
-// The nav's zoom controls — thin verbs over the viewport, exported for the components.
+// The zoom controls — thin verbs over the viewport, exported for the components.
 export function zoomIn(): void {
   setScale(scale * 1.2);
 }
@@ -559,8 +620,8 @@ export function zoomReset(): void {
   setScale(1);
 }
 export function zoomFit(): void {
-  fitting = true;
-  fitWhole();
+  fitting = "whole";
+  fitView();
 }
 
 // ---- Direct navigation: drag pans, wheel zooms --------------------------------------------------
@@ -611,7 +672,7 @@ function wireCanvasNavigation(): void {
       if (!panned && Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < PAN_NUDGE_PX) return;
       if (!panned) {
         panned = true;
-        fitting = false; // the reader took the view into their own hands
+        fitting = null; // the reader took the view into their own hands
         canvasEl.classList.add("panning");
         canvasEl.setPointerCapture(e.pointerId);
       }
@@ -642,16 +703,19 @@ async function renderMachine(doc: MachineBodyDoc, live: RunChild[]): Promise<voi
   svg.textContent = "";
   layoutSize = { width: layout.width + 4, height: layout.height + 4 };
   renderArrowDefs(svg);
-  const rootG = svgEl("g", {}, svg);
+  const viewG = svgEl("g", {}, svg);
+  const rootG = svgEl("g", { id: DRAWING }, viewG);
   stateEls.clear();
+  badgeEls.clear();
   stateEls.set(doc.root.id, rootG);
   for (const child of (layout.children ?? []) as LaidNode[]) renderState(child, meta, rootG);
   // INCLUDE_CHILDREN reports every edge's coordinates relative to the root — draw them all here,
   // never inside a state group.
   renderEdges(layout, rootG);
   // The fresh <g> becomes the viewport, wearing the view the reader already had (or a fit).
-  viewportG = rootG;
-  fitting ? fitWhole() : applyView();
+  viewportG = viewG;
+  drawingG = rootG;
+  fitting ? fitView() : applyView();
 }
 
 // ---- Live runs ----------------------------------------------------------------------------------
@@ -777,8 +841,43 @@ function setGatePin(g: SVGGElement, on: boolean): void {
   svgEl("title", {}, t).textContent = "open gate — this run is waiting for external input here";
 }
 
+/** What a badge says of a place's conversations. */
+function badgeText(rows: PlaceTalk["rows"]): string {
+  if (!rows.length) return "no conversation";
+  const faults = faultsOf(rows);
+  const n = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
+  return `${n(rows.length, "conversation")}${faults ? `, ${n(faults, "fault")}` : ""}`;
+}
+
+/** Write each Agent's count into its box, and mark the box: a fault, or no conversation. */
+function paintBadges(): void {
+  for (const [key, g] of badgeEls) {
+    const talk = shown.talk?.get(key);
+    const rows = talk?.rows ?? [];
+    const text = badgeText(rows);
+    const tone = !rows.length ? "none" : faultsOf(rows) ? "bad" : rows.some((r) => r.open) ? "live" : "ok";
+    g.setAttribute("class", `agent-badge agent-badge--${tone}`);
+    g.dataset.place = key;
+    if (g.dataset.text === text) continue;
+    g.dataset.text = text;
+    g.textContent = "";
+    if (rows.length) svgEl("rect", { width: badgeW(text), height: 15, rx: 7.5 }, g);
+    svgEl("text", { x: rows.length ? 9 : 0, y: 11.5 }, g).textContent = text;
+  }
+  for (const [id, el] of stateEls) {
+    if (!el.classList.contains("state--agent")) continue;
+    const talks = [...(shown.talk?.values() ?? [])].filter((t) => t.place.nodeId === id);
+    el.classList.toggle("state--silent", talks.length > 0 && talks.every((t) => !t.rows.length));
+    el.classList.toggle(
+      "state--faulted",
+      talks.some((t) => faultsOf(t.rows) > 0),
+    );
+  }
+}
+
 function highlight(): void {
   if (!shown.doc) return;
+  paintBadges();
   const active = activeIds(shown.doc, shown.status?.value, "", shown.live);
   // The pins are a VIEW over the store (selected run × its inbox card), recomputed whole on every
   // pass — a `gates` frame re-runs `updateCanvas`, so a delivered gate's pin leaves with its card.
@@ -809,8 +908,12 @@ type Shown = {
   status: ObservedRun | null;
   selectedNodeId: string | null;
   gates: GateCard[];
+  /** The conversations of each Agent's place, or null when the page knows none (no run, or a Caller
+   *  with no `read`): then no box has a badge. */
+  talk: ReadonlyMap<string, PlaceTalk> | null;
 };
-let shown: Shown = { doc: null, live: [], key: null, status: null, selectedNodeId: null, gates: [] };
+const NOTHING: Shown = { doc: null, live: [], key: null, status: null, selectedNodeId: null, gates: [], talk: null };
+let shown: Shown = NOTHING;
 let queue: Promise<void> = Promise.resolve(); // serializes re-layouts against a burst of status frames
 
 /** Re-lay out the Machine, then restore the highlight the new boxes should be wearing. */
@@ -827,21 +930,28 @@ function refresh(): Promise<void> {
   return queue;
 }
 
+/** The places of the Agents on `doc`, for the child Machines that `status` has live. */
+export function agentPlaces(doc: MachineDoc | null, status: ObservedRun | null): Place[] {
+  return placesOf(doc, (status?.children ?? []) as RunChild[]);
+}
+
 /**
  * The component's effect lands here on every input move: re-lay out only if the DOC or the
- * instance SET changed (a spawn or a stop); everything else — a transition, a node selection, a
- * `gates` frame — is a highlight pass over the boxes already on screen.
+ * instance SET changed (a spawn or a stop), or the badges come or go; everything else — a
+ * transition, a node selection, a `gates` frame, one more conversation — is a highlight pass over
+ * the boxes already on screen.
  */
 export function updateCanvas(
   doc: MachineDoc,
   status: ObservedRun | null,
   selectedNodeId: string | null,
   gates: GateCard[],
+  talk: ReadonlyMap<string, PlaceTalk> | null,
 ): void {
   const live = (status?.children ?? []) as RunChild[];
-  const key = instanceKey(live);
+  const key = `${talk ? "badges " : ""}${instanceKey(live)}`;
   const relayout = doc !== shown.doc || key !== shown.key;
-  shown = { doc, live, key, status, selectedNodeId, gates };
+  shown = { doc, live, key, status, selectedNodeId, gates, talk };
   if (relayout) void refresh();
   else highlight();
 }
@@ -849,8 +959,12 @@ export function updateCanvas(
 /** Forget the diagram NOW (the selection moved): frames landing before the next doc is in hand
  *  must not re-layout — or highlight — the machine the reader just left. */
 export function clearCanvas(): void {
-  shown = { doc: null, live: [], key: null, status: null, selectedNodeId: null, gates: [] };
+  shown = NOTHING;
+  fitting = "start"; // the next Machine is another drawing: the reader's view was of this one
   stateEls.clear();
+  badgeEls.clear();
   viewportG = undefined;
+  drawingG = undefined;
   svg.textContent = "";
+  drawMinimap();
 }

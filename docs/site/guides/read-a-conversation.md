@@ -122,9 +122,11 @@ with `… [<n> characters cut] …`. The model reads the full text.
 With a [Caller](../reference/glossary.md#caller) token that has the `read` scope for the Workflow, the
 [Console](../reference/glossary.md#console) shows the conversations of the run that you select:
 
-- The bottom drawer has one tab for each Agent slot of the run. A dot on a tab shows a slot whose Turn is open.
-- Click a tab. The drawer opens on the conversation of that slot. While the Turn is open, the drawer adds each new
-  entry.
+- On the graph, each state that uses an Agent shows the number of its conversations. Click it to open the newest one.
+- The bottom drawer has one tab for each Agent of the Machine, with the number of its conversations. A dot on a tab
+  shows an Agent whose Turn is open. Click a tab to see the list of its conversations, and click one to read it. While
+  the Turn is open, the drawer adds each new entry.
+- The address of the page names the conversation, so you can send a link to it.
 - The drawer folds each pick with its answer. A Working tool's call shows no result. It shows the Steering messages, the
   notices and each [Compaction](../reference/glossary.md#compaction).
 - The Fleet rail lists the ended runs of the Workflow under its live runs. Click an ended run to read its conversations.

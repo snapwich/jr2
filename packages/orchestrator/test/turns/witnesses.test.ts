@@ -259,6 +259,7 @@ test("a Settlement's provider error is a provider-error keyed by its Submission;
       kind: "provider-error",
       workspace: "ws-7",
       agent: "coder",
+      instanceId: "inst-1",
       limit: true,
       message: "provider limit: 429 Too Many Requests",
     },
@@ -281,6 +282,7 @@ test("a Runaway is an Incident of its Submission: the first says the reroll, the
       kind: "runaway",
       workspace: "ws-7",
       agent: "coder",
+      instanceId: "inst-1",
       reroll: true,
       message: "the turn would not conclude",
     },
@@ -289,6 +291,7 @@ test("a Runaway is an Incident of its Submission: the first says the reroll, the
       kind: "runaway",
       workspace: "ws-7",
       agent: "coder",
+      instanceId: "inst-1-r1",
       reroll: false,
       message: "the turn would not conclude",
     },
@@ -317,7 +320,7 @@ test("a restart of the Instance Harness is keyed by the new Harness's boot, or b
       );
     await waitFor(() => h.received.some((e) => e.type === "agent.fault"));
     assert.deepEqual(h.incidents.map(withoutAt), [
-      { key, kind: "harness-restart", agent: "advisor", harness: "instance" },
+      { key, kind: "harness-restart", agent: "advisor", instanceId: "inst-9", harness: "instance" },
     ]);
     h.actor.stop();
   }

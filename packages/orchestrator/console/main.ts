@@ -2,11 +2,15 @@
 // registered workflow, each expandable to its runs); the center is the selected workflow's Machine,
 // fetched from GET /workflows/:name/machine, laid out with elkjs (loaded as a UMD script ->
 // window.ELK), rendered as nested SVG (canvas.ts) and live-highlighted by the selected run; the
-// right drawer is Attention (the gate inbox) and Activity (the emit log); the bottom drawer is the
-// selected run's kept conversations, one tab for each Agent slot, with the Steering box.
+// run bar above it says how the selected run is; the right panel has the run's record, its steps, the
+// Machine's seats and the Gate inbox; the drawer below is the selected run's kept conversations, one
+// tab for each Agent slot, with the Steering box.
 //
-// The ADDRESS carries the selection: `/` and `/workflows/:name` serve these same bytes, the path
-// says which workflow is selected, pushState moves it on click and popstate restores it. ONE
+// The ADDRESS carries the selection (address.ts): `/`, `/workflows/:name` and
+// `/workflows/:name/runs/:runId` serve these same bytes, and `?conversation=` names the open
+// conversation. The store is the source: after each frame the page writes the address of what it
+// shows, as a new history entry for a person's act and in place for a change that nobody asked for;
+// popstate and the boot read it back. ONE
 // EventSource, ever, and it belongs to the SELECTION (GET /workflows/:name/events — ADR-0022);
 // the rest of the fleet is REST snapshots on an interval and on tab focus. Selecting a RUN is a
 // local act: it re-renders from state already in hand and touches no socket. `onerror` means
@@ -46,17 +50,15 @@
 
 import { h, render } from "preact";
 import {
-  activeSlot,
+  activeConversation,
+  addressOf,
   applyFrame,
   emptyStore,
   failureReason,
   machineDocSource,
-  recordOf,
-  rereadSelected,
   may,
   selectedDocSource,
   selectedRunDrift,
-  slotConversations,
   type CallerView,
   type Frame,
   type InboxGate,
@@ -68,6 +70,8 @@ import {
   type WaitingLine,
   type WorkflowListing,
 } from "./store.ts";
+import { formatAddress, parseAddress, type Address } from "./address.ts";
+import { recordOf, rereadSelected } from "./run-record.ts";
 import { readSse, type AgentLine, type ConversationEntry, type ConversationRow } from "./conversation.ts";
 import {
   authorizeUrl,
@@ -82,13 +86,14 @@ import {
   type LoginIssuer,
   type PendingLogin,
 } from "./login.ts";
-import { zoomFit, zoomIn, zoomOut, zoomReset, type MachineDoc } from "./canvas.ts";
+import { reveal, zoomFit, zoomIn, zoomOut, zoomReset } from "./canvas.ts";
+import type { MachineDoc } from "./machine.ts";
 import { App, type AppApi, type MachineView } from "./components/app.ts";
 
 let store: Store = emptyStore();
 /** The center pane's working state — see {@link MachineView}; the doc counterpart of old `shown`. */
 let view: MachineView = { doc: null, placeholder: null, note: null };
-/** The nav's zoom readout — canvas.ts reports through `api.onScale`; a render carries it. */
+/** The graph's zoom readout — canvas.ts reports through `api.onScale`; a render carries it. */
 let zoomPct = 100;
 /** The issuers the nav offers a login against (`GET /console/config`), and why the last login
  *  failed, if it did. Working state of the bootstrap, like the zoom: what the page KNOWS of a run
@@ -104,19 +109,40 @@ function rerender(): void {
 }
 
 /** Fold one frame and re-render. Every state change in this file goes through here — a page that
- *  writes anywhere else holds a private belief, which is the bug class store.ts exists to end. */
-function dispatch(frame: Frame): void {
+ *  writes anywhere else holds a private belief, which is the bug class store.ts exists to end.
+ *  `push`: a person's act, so an address that moves is a new entry of the history. */
+function dispatch(frame: Frame, push = false): void {
   const before = store;
   store = applyFrame(store, frame);
+  writeAddress(push);
   rerender();
   // A frame can change which doc the pane draws: a new selection, a run selected, a run that now
   // binds a Chart. The check is a key compare; only a change fetches.
   void syncMachine();
   // A frame can change the selected run, or the slot the bottom drawer shows: read what it needs.
   syncTalk();
-  // A new selection: read its details (waits, picks, failure, starter) and, for an ended run opened
-  // from the rail, its last status, so the graph lights where it ended.
+  // A new selection: read its details (waits, picks, failure, starter, record) and, for an ended
+  // run, its last status, so the graph lights where it ended.
   if (store.selectedRunId !== before.selectedRunId) readSelected();
+}
+
+// ---- The address (ADR-0032) ---------------------------------------------------------------------
+
+/** The boot has read the address: before that the store selects nothing, and a write would lose the
+ *  address that the person opened. */
+let addressRead = false;
+
+/** Make the address say what the page shows. */
+function writeAddress(push: boolean): void {
+  if (!addressRead) return;
+  const address = addressOf(store);
+  const path = formatAddress(address);
+  if (path !== location.pathname + location.search) {
+    if (push) history.pushState({}, "", path);
+    else history.replaceState({}, "", path);
+  }
+  const { workflow, runId } = address;
+  document.title = `jr2 · ${workflow ?? "Console"}${runId === null ? "" : ` · ${runId.slice(0, 8)}`}`;
 }
 
 // ---- The credential (ADR-0032) ------------------------------------------------------------------
@@ -226,7 +252,7 @@ async function login(issuer: LoginIssuer): Promise<void> {
       state: randomValue(),
       verifier: randomValue(),
       tokenEndpoint: discovery.token_endpoint,
-      returnTo: location.pathname,
+      returnTo: location.pathname + location.search,
     };
     sessionStorage.setItem(LOGIN_KEY, JSON.stringify(pending));
     location.assign(
@@ -487,8 +513,8 @@ function heldUnknown(runs: ObservedRun[]): void {
 }
 
 // ---- The kept conversations (ADR-0023, ADR-0032) ------------------------------------------------
-// The bottom drawer shows the selected run's conversations, one tab for each Agent slot. The list
-// is read on each frame of the run; the entries of the shown slot are read when the drawer is open:
+// The drawer shows one conversation of the selected run at a time. The list is read on each frame of
+// the run; the entries of the conversation that shows are read when the drawer is open:
 // a closed conversation as pages, an open one as a stream that follows the Turn. Fetch bookkeeping,
 // not belief: the entries themselves are in the store.
 
@@ -519,7 +545,7 @@ function stopFollowers(keep: (instanceId: string) => boolean = () => false): voi
 }
 
 /** Bring the reads in line with the selection: another run starts from nothing; the same run reads
- *  what the shown slot needs. Safe to call on every frame — a read starts only once. */
+ *  what the shown conversation needs. Safe to call on every frame — a read starts only once. */
 function syncTalk(): void {
   const runId = store.selectedRunId;
   if (runId !== talkRun) {
@@ -539,15 +565,14 @@ function syncTalk(): void {
     rowBytes.clear();
   }
   if (!runId || !store.bottom.open || store.token !== "live") return stopFollowers();
-  const shown = slotConversations(store, activeSlot(store));
-  const ids = new Set(shown.map((c) => c.row.instanceId));
-  stopFollowers((iid) => ids.has(iid));
-  for (const { row, ended: end } of shown) {
-    const iid = row.instanceId;
-    if (followers.has(iid) || row.swept || end?.cut || end?.swept) continue;
-    if (row.open && !ended.has(iid)) void follow(runId, iid);
-    else if (!loaded.has(iid)) void loadConversation(runId, iid);
-  }
+  const row = activeConversation(store);
+  const iid = row?.instanceId;
+  stopFollowers((other) => other === iid);
+  if (!row || iid === undefined) return;
+  const end = store.talk?.ended.get(iid);
+  if (followers.has(iid) || row.swept || end?.cut || end?.swept) return;
+  if (row.open && !ended.has(iid)) void follow(runId, iid);
+  else if (!loaded.has(iid)) void loadConversation(runId, iid);
 }
 
 /** Read the selected run's conversation list (`read`) and its Agent slots for Steering (`steer`,
@@ -680,6 +705,11 @@ async function startRun(name: string, body: Record<string, unknown>): Promise<st
   // The run ANNOUNCES itself: the feed if this workflow is selected, the next snapshot if not —
   // but a reader who just started a run should not wait 10s to see it in the rail.
   if (name !== store.workflow) void snapshotWorkflow(name);
+  else if (store.selectedRunId === null) {
+    // The page shows the Machine alone: show the run that the person started on it.
+    const { runId } = (await res.json()) as { runId?: string };
+    if (runId) dispatch({ kind: "selectRun", runId }, true);
+  }
   return null;
 }
 
@@ -745,45 +775,50 @@ async function toggleStartForm(name: string): Promise<void> {
 
 // ---- Selection: the address, the feed, the diagram ----------------------------------------------
 
-/** The workflow the address names — `/workflows/:name`, or null at `/`. */
-function workflowFromPath(): string | null {
-  const match = /^\/workflows\/([^/]+)\/?$/.exec(location.pathname);
-  return match ? decodeURIComponent(match[1]!) : null;
-}
-
 let feed: EventSource | null = null; // the ONE EventSource — the selection's, closed only by a new selection
 
+/** Whether the feed of the selection said which runs are live, or could not connect. Until then the
+ *  page does not know which Machine to draw for the run of an address. */
+let feedSpoke = false;
+
 /**
- * Move the selection: address, store, feed, diagram, in that order. `push` is a click (writes
- * history) — but only a click that MOVES: re-clicking the selection would otherwise push a
- * duplicate entry and make the next Back press appear to do nothing. Popstate and boot restore
- * without writing. `runId` rides along when a run row or an inbox card was the click —
- * unvalidated, the feed's first frame confirms or moves on.
+ * Move the selection: store, address, feed, diagram. `push` is a click (a new history entry, when the
+ * address moves). Popstate and the boot restore an address without writing one. `runId`: a string is
+ * the run that a row, a card or an address chose; `null` is the Machine alone; absent, the page
+ * follows the first live run. `conversation`: what an address says of the drawer (`null`: closed).
  */
 async function selectWorkflow(
   name: string | null,
-  { push = false, runId = null }: { push?: boolean; runId?: string | null } = {},
+  opts: { push?: boolean; runId?: string | null; conversation?: string | null } = {},
 ): Promise<void> {
   const moved = name !== store.workflow;
-  if (push && moved) history.pushState({}, "", name ? `/workflows/${encodeURIComponent(name)}` : "/");
-  document.title = name ? `jr2 · ${name}` : "jr2 · Console";
   // Re-selecting the selection (a popstate re-fire) with its diagram in hand keeps the feed.
   const reconnect = moved || !view.doc;
   if (reconnect) {
     feed?.close();
     feed = null;
+    feedSpoke = false;
     // Forget the old diagram NOW, before the `select` frame: the new feed's frames start landing
     // before the new doc is in hand, and they must not re-layout (or highlight) the machine the
     // reader just left — the render reaches the canvas effect, which clears it.
     view = { doc: null, placeholder: name ? null : "select a workflow from the fleet", note: null };
     shownKey = null;
   }
-  dispatch({ kind: "select", workflow: name }); // the dispatch starts the doc's fetch (syncMachine)
-  if (runId) dispatch({ kind: "selectRun", runId });
+  addressRead = true;
+  const { push, ...run } = opts;
+  dispatch({ kind: "select", workflow: name, ...run }, push); // starts the doc's fetch (syncMachine)
   if (moved && name) void refreshHistory(name);
   if (!reconnect || !name) return;
   connectFeed(name);
   await syncMachine();
+}
+
+/** Show what the address selects: the boot and popstate. */
+function readAddress(at: Address, boot = false): Promise<void> {
+  // At the boot, an address with no run follows the first live run. Back to such an address is the
+  // Machine alone, as the person had it.
+  const runId = at.runId ?? (boot ? undefined : null);
+  return selectWorkflow(at.workflow, { runId, conversation: at.conversation });
 }
 
 /** Machine docs, kept across navigations and keyed by `machineDocSource`: a Workflow's doc is one
@@ -796,16 +831,19 @@ const docs = new Map<string, MachineDoc>();
  *  an answer for a key the reader has left is dropped. */
 let shownKey: string | null = null;
 
-async function fetchDoc(source: { key: string; path: string }): Promise<MachineDoc | null> {
+/** The doc of `source`; `"none"` when jr2 says that it has none, and null when the read failed (the
+ *  next selection reads again). */
+async function fetchDoc(source: { key: string; path: string }): Promise<MachineDoc | "none" | null> {
   const cached = docs.get(source.key);
   if (cached) return cached;
   try {
     const res = await fetch(source.path);
+    if (res.status === 404) return "none";
     const doc = res.ok ? ((await res.json()) as MachineDoc) : null;
     if (doc) docs.set(source.key, doc);
     return doc;
   } catch {
-    return null; // network trouble reads as a miss; the next selection retries
+    return null;
   }
 }
 
@@ -826,21 +864,23 @@ async function syncMachine(): Promise<void> {
   }
   const source = selectedDocSource(store);
   if (!source || source.key === shownKey) return;
+  // The run of an address can be live, and then the Workflow's Machine is its own: the feed says so.
+  if (!feedSpoke && source.key.startsWith("run:")) return;
   shownKey = source.key;
   let doc = await fetchDoc(source);
   if (shownKey !== source.key) return; // the reader moved on while the fetch was out
   let note: MachineView["note"] = null;
-  if (!doc && source.key.startsWith("run:")) {
-    // The run's own Machine could not be read (an Orchestrator older than the route, or the run
-    // left the store): draw the Workflow's, and say the run's own states are not in it.
+  if ((!doc || doc === "none") && source.key.startsWith("run:")) {
+    // No Machine of the run's own: draw the Workflow's, and say what it is.
+    const why =
+      doc === "none"
+        ? `jr2 has no run ${store.selectedRunId} of ${name}: this is the current Machine`
+        : "this run's own Machine could not be read: this is the current Machine, and the run's states can differ";
     doc = await fetchDoc(machineDocSource(name, null, false, store.assembly.current));
     if (shownKey !== source.key) return;
-    note = {
-      text: "this run's own Machine could not be read: this is the current Machine, and the run's states can differ",
-      notice: true,
-    };
+    note = { text: why, notice: true };
   }
-  if (!doc) {
+  if (!doc || doc === "none") {
     view = { doc: null, placeholder: null, note: { text: `no workflow "${name}"`, notice: false } };
     rerender();
     return;
@@ -889,6 +929,7 @@ function connectFeed(name: string): void {
   feed = new EventSource(`/workflows/${encodeURIComponent(name)}/events`);
   feed.addEventListener("runs", (e) => {
     const runs = JSON.parse((e as MessageEvent<string>).data) as ObservedRun[];
+    feedSpoke = true;
     dispatch({ kind: "runs", runs });
     heldUnknown(runs);
     refreshInbox();
@@ -920,7 +961,10 @@ function connectFeed(name: string): void {
     dispatch({ kind: "emit", runId, type });
   });
   feed.onopen = () => dispatch({ kind: "connection", state: "live" });
-  feed.onerror = () => dispatch({ kind: "connection", state: "retrying" });
+  feed.onerror = () => {
+    feedSpoke = true;
+    dispatch({ kind: "connection", state: "retrying" });
+  };
 }
 
 // ---- Fleet snapshots ----------------------------------------------------------------------------
@@ -978,7 +1022,7 @@ async function snapshotFleet(): Promise<void> {
 
 /** Every write path the components may take, in one object — handed to the App on every render. */
 const api: AppApi = {
-  dispatch,
+  dispatch: (frame) => dispatch(frame, true),
   selectWorkflow,
   toggleStartForm,
   startRun,
@@ -996,10 +1040,11 @@ const api: AppApi = {
   zoomOut,
   zoomReset,
   zoomFit,
+  reveal,
 };
 
 async function boot(): Promise<void> {
-  addEventListener("popstate", () => void selectWorkflow(workflowFromPath(), { push: false }));
+  addEventListener("popstate", () => void readAddress(parseAddress(location.pathname, location.search)));
   addEventListener("focus", () => void snapshotFleet());
   setInterval(() => void snapshotFleet(), SNAPSHOT_MS);
   // A return from the issuer first: it puts the address back, which the selection below reads.
@@ -1017,7 +1062,7 @@ async function boot(): Promise<void> {
   }
   if (token()) void validateToken();
   void refreshAssembly();
-  await selectWorkflow(workflowFromPath(), { push: false });
+  await readAddress(parseAddress(location.pathname, location.search), true);
   void snapshotFleet();
 }
 

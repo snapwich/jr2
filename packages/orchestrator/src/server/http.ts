@@ -266,6 +266,16 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
   },
   {
     method: "GET",
+    path: "/workflows/:name/runs/:runId",
+    band: "open",
+    summary:
+      "The Console page to a browser, on this run; a 404 to a JSON caller, which reads `GET /runs/:runId`. `?conversation=<the Instance ID without the run id>` opens the page on that conversation.",
+    response: "text/html (the Console shell)",
+    stream: false,
+    adrs: ["0032"],
+  },
+  {
+    method: "GET",
     path: "/workflows/:name/runs/:runId/machine",
     band: "open",
     summary: "The Machine that a run binds, with each bound Chart compiled in, which the Console draws.",
@@ -470,8 +480,9 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     band: "guarded",
     scope: "read",
     summary:
-      "A run's kept conversations, the first first: one row for each conversation of each Agent, Menu-only Agents too, with its Agent slot.",
-    response: 'Array<{ agent, slot?, instanceId, open, bytes, cut, swept?: "no space" }>',
+      "A run's kept conversations, the first first: one row for each conversation of each Agent, Menu-only Agents too. `title` is the first line of its first prompt, `paths` the actor path of each invoke whose Turn used it, and `ended` how its newest Turn ended.",
+    response:
+      'Array<{ agent, slot?, instanceId, title?, startedAt, paths?, open, ended?: { cause: "pick" | "aborted" | "fault", at, pick?, reason? }, bytes, cut, swept?: "no space" }>',
     stream: false,
     adrs: ["0023", "0065"],
   },
@@ -1552,9 +1563,10 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     );
   };
 
-  // The two PAGE addresses (ADR-0032): `/` and `/workflows/:name` negotiate. A browser navigation
-  // (`Accept` prefers text/html) gets the one Console shell — the path carries the selection, the
-  // shell is the same bytes for any of them. Every other caller gets JSON, the default dialect.
+  // The PAGE addresses (ADR-0032): `/`, `/workflows/:name` and `/workflows/:name/runs/:runId`
+  // negotiate. A browser navigation (`Accept` prefers text/html) gets the one Console shell — the
+  // address carries the selection, the shell is the same bytes for any of them. Every other caller
+  // gets JSON, the default dialect.
   //
   // JSON `/` is a 404: nothing lived there before the Console, and inventing an index now would be
   // surface no client asked for. JSON `/workflows/:name` is the workflow DETAIL: identity plus the
@@ -1569,6 +1581,11 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // before it holds a credential, and because both values are public: a public client has no
   // secret, and an issuer's URL is in every JWT it signs. Read per request, so a publish changes it.
   app.get("/console/config", (c) => c.json({ login: opts.consoleLogin?.() ?? [] }));
+  app.get("/workflows/:name/runs/:runId", (c) => {
+    // The shell for ANY run: what the page may say of it depends on the credential the page holds.
+    if (prefersHtml(c)) return consoleAsset("page.html", "text/html; charset=utf-8");
+    return c.json({ error: `the run's status is at /runs/${encodeURIComponent(c.req.param("runId"))}` }, 404);
+  });
   app.get("/workflows/:name", (c) => {
     // The shell for ANY name — an unknown workflow surfaces in-page via its 404'd /machine fetch.
     if (prefersHtml(c)) return consoleAsset("page.html", "text/html; charset=utf-8");
@@ -2087,18 +2104,27 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     if (refused) return refused;
     const kept = opts.conversations?.list(runId) ?? [];
     // Each conversation's Agent slot, from the run's admission ledger: the address `jr2 logs` and
-    // `jr2 steer` take (ADR-0002, ADR-0009). Absent for a row that the ledger does not name.
-    const slots = await Promise.all(kept.map(({ instanceId }) => host.conversationPlace(instanceId)));
+    // `jr2 steer` take (ADR-0002, ADR-0009). The ledger also has the states that used the conversation
+    // and how its newest Turn ended (ADR-0032). Absent for a row that the ledger does not name.
+    const places = await Promise.all(kept.map(({ instanceId }) => host.conversationPlace(instanceId)));
     return c.json(
-      kept.map(({ agent, instanceId, bytes, cut, swept }, i) => ({
-        agent,
-        ...(slots[i]?.slot !== undefined ? { slot: slots[i].slot } : {}),
-        instanceId,
-        open: conversationOpen(runId, instanceId),
-        bytes,
-        cut,
-        ...(swept !== undefined ? { swept } : {}),
-      })),
+      kept.map(({ agent, instanceId, startedAt, title, bytes, cut, swept }, i) => {
+        const place = places[i];
+        const open = conversationOpen(runId, instanceId);
+        return {
+          agent,
+          ...(place?.slot !== undefined ? { slot: place.slot } : {}),
+          instanceId,
+          ...(title !== undefined ? { title } : {}),
+          startedAt,
+          ...(place?.paths !== undefined ? { paths: place.paths } : {}),
+          open,
+          ...(!open && place?.ended !== undefined ? { ended: place.ended } : {}),
+          bytes,
+          cut,
+          ...(swept !== undefined ? { swept } : {}),
+        };
+      }),
     );
   });
 

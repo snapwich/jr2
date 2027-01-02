@@ -23,6 +23,7 @@ import {
   type IncidentRecord,
   type WorkspaceEntry,
 } from "../../src/turns/incidents.ts";
+import { parseRunListQuery } from "../../src/runs/run-list.ts";
 import { SqliteSnapshotStore, type SnapshotStore } from "../../src/runs/snapshot-store.ts";
 import { workspace, type Continuity, type SandboxPort } from "../../src/authoring/workspace.ts";
 import type { HarnessRestarts } from "../../src/turns/actor.ts";
@@ -135,6 +136,26 @@ test("each kind is kept once, saved at the write, and prints one line through th
   held.finish();
   await waitFor(() => host.status(runId) === undefined);
   assert.deepEqual((await host.read(runId))?.incidents, ONE_OF_EACH, "an ended run reads them off its row");
+});
+
+test("GET /runs counts a run's Incidents, live and ended, with the dropped ones (ADR-0009, ADR-0087)", async () => {
+  const store = await mkStore();
+  const host = new RunHost({ store });
+  const held = heldDef();
+  host.register(held.def);
+  const listed = async () => {
+    const query = parseRunListQuery({ status: "all" }, Date.now());
+    assert.ok(!("error" in query));
+    return (await host.history(query, "all")).runs.map((r) => r.incidents);
+  };
+  const { runId } = await host.start("held");
+  await waitFor(() => held.binding() !== undefined);
+  assert.deepEqual(await listed(), [undefined], "a run with none says none");
+  for (let n = 0; n <= MAX_INCIDENTS; n++) held.binding().incident!(`k${n}`, { kind: "orchestrator-restart", at: AT });
+  assert.deepEqual(await listed(), [MAX_INCIDENTS + 1]);
+  held.finish();
+  await waitFor(() => host.status(runId) === undefined);
+  assert.deepEqual(await listed(), [MAX_INCIDENTS + 1]);
 });
 
 test("observe() carries no Incident and no figure: they are behind the token (ADR-0014, ADR-0087)", () => {

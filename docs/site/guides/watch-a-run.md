@@ -335,8 +335,8 @@ Each line of an Effect starts with the name of its writer, then `│`:
 - The Fleet rail on the left lists each Workflow. Click the name of a Workflow, or click `▸` beside it, to see its runs.
   Each run shows the first 8 characters of its id and its status.
 - Click a run. The diagram of its Machine shows the states that the run is in now.
-- The `Activity` tab in the drawer lists the Emits of the runs of the Workflow that you selected. Each Emit shows the
-  first 8 characters of the run id, and only the type of the Emit.
+- The `Activity` tab in the right panel lists the Emits of the runs of the Workflow that you selected. Each Emit shows
+  the first 8 characters of the run id, and only the type of the Emit.
 
 To see more, type a Caller token, such as the Instance token, in the `Caller token` box in the nav. Push Enter. When the
 badge beside the box shows `live`, the nav shows who the Console acts as, such as `as token/instance`. With the `answer`
@@ -350,12 +350,12 @@ and `read` scopes for the Workflow ([Open the Console](open-the-console.md) give
   [Failure](../reference/glossary.md#failure): `failed: <reason>`, as `jr2 status` shows it. With no token, the rail
   shows only the status `failed`, in orange.
 - For the run that you selected, the Console shows who started it, such as `started by token/ci`.
-- For the run that you selected, the Console shows its record, in the words of `jr2 status`: the total of its Usage,
-  with one line for each Agent and model; its Incidents; and the figures of each Workspace. While an ended run's Usage
-  is not complete, or a figure of a Workspace is not final, the Console reads the run again every 10 s, at most 12
-  times.
-- The Fleet rail lists the ended runs of the Workflow under its live runs. The bottom drawer shows the conversation of
-  each Agent slot of the run that you selected ([Open the Console](open-the-console.md#read-a-conversation)).
+- For the run that you selected, the `Run` tab shows its record: its Incidents, the total of its Usage with each Agent
+  and model, and the figures of each Workspace. The `Activity` tab shows its steps. While an ended run's Usage is not
+  complete, or a figure of a Workspace is not final, the Console reads the run again every 10 s, at most 12 times.
+- The Fleet rail lists the ended runs of the Workflow under its live runs, with the number of Incidents of each. The
+  graph and the bottom drawer show the conversations of each Agent of the run that you selected
+  ([Open the Console](open-the-console.md#read-a-conversation)).
 
 ## Watch from a program
 

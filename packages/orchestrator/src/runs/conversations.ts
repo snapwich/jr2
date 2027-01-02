@@ -39,6 +39,10 @@ export type SentEntry = Omit<ConversationEntry, "agent">;
 /** One kept conversation, as `GET /runs/:runId/conversations` lists it (without `open`, which is the
  * host's to say). */
 export type KeptConversation = {
+  /** When the first entry was kept, ISO-8601. */
+  startedAt: string;
+  /** The first line of the first prompt ({@link titleOf}). Absent while no prompt is kept. */
+  title?: string;
   agent: string;
   instanceId: string;
   bytes: number;
@@ -58,6 +62,25 @@ export const CONVERSATION_CAP_BYTES = 8 * 1024 * 1024;
 
 /** The `kind` of the marker entry that a cut leaves (ADR-0023). */
 export const CUT_KIND = "cut";
+
+/** The most characters of a conversation's title. */
+const TITLE_MAX = 160;
+
+/** A line that jr2 frames in a prompt: the tags of the Turn part (ADR-0029), a notice (ADR-0062), and
+ * a Steering message (ADR-0002) with its quoted text. None of them is the task. */
+const FRAMED = /^(<\/?jr2-turn>$|Notice: |Steering message |End of the message from |>)/;
+
+/** What a list of conversations calls one: the first line of its first prompt that is the task's own
+ * words, cut to {@link TITLE_MAX} characters. Undefined for a prompt with none. */
+export function titleOf(prompt: string): string | undefined {
+  for (const raw of prompt.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || FRAMED.test(line)) continue;
+    const chars = [...line];
+    return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join("")}…` : line;
+  }
+  return undefined;
+}
 
 /** An append's outcome: how many entries are new, and whether the conversation is cut. */
 export type AppendResult = { kept: number; cut: boolean };
@@ -110,6 +133,7 @@ export class ConversationStore {
         bytes INTEGER NOT NULL DEFAULT 0,
         cut INTEGER NOT NULL DEFAULT 0,
         swept TEXT,
+        title TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )
@@ -124,6 +148,8 @@ export class ConversationStore {
         PRIMARY KEY (instance_id, seq)
       ) WITHOUT ROWID
     `);
+    const columns = this.db.prepare(`PRAGMA table_info(conversations)`).all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === "title")) this.addTitles();
     // The entry id dedupes (ADR-0023): a batch sent again adds nothing, and an entry of a new
     // record whose seq meets an old one (a pod on a node whose clock is behind) is still kept.
     this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS entries_id ON entries (instance_id, id)`);
@@ -199,6 +225,7 @@ export class ConversationStore {
         kept += 1;
         row.bytes += size;
       }
+      this.title(instanceId, added);
       this.db
         .prepare(`UPDATE conversations SET bytes = ?, cut = ?, updated_at = ? WHERE instance_id = ?`)
         .run(row.bytes, row.cut, now, instanceId);
@@ -214,16 +241,51 @@ export class ConversationStore {
     return { kept, cut: row.cut === 1 };
   }
 
+  /** Add the `title` column to a file from before it, and fill it from each conversation's first
+   * prompt, in one transaction: a process that stops part of the way leaves no column. */
+  private addTitles(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(`ALTER TABLE conversations ADD COLUMN title TEXT`);
+      const ids = this.db.prepare(`SELECT instance_id FROM conversations`).all() as Array<{ instance_id: string }>;
+      for (const { instance_id } of ids) this.title(instance_id, this.entries(instance_id, -1, 5));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Name a conversation that has no title yet, from the first prompt of `entries`. */
+  private title(instanceId: string, entries: readonly ConversationEntry[]): void {
+    const prompt = entries.find((e) => e.kind === "prompt");
+    const title = prompt && titleOf(prompt.text);
+    if (title === undefined) return;
+    this.db
+      .prepare(`UPDATE conversations SET title = ? WHERE instance_id = ? AND title IS NULL`)
+      .run(title, instanceId);
+  }
+
   /** A run's kept conversations, the first kept first. */
   list(runId: string): KeptConversation[] {
     const rows = this.db
       .prepare(
-        `SELECT instance_id, agent, bytes, cut, swept FROM conversations WHERE run_id = ?
+        `SELECT instance_id, agent, bytes, cut, swept, title, created_at FROM conversations WHERE run_id = ?
            ORDER BY created_at, instance_id`,
       )
-      .all(runId) as Array<{ instance_id: string; agent: string; bytes: number; cut: number; swept: string | null }>;
+      .all(runId) as Array<{
+      instance_id: string;
+      agent: string;
+      bytes: number;
+      cut: number;
+      swept: string | null;
+      title: string | null;
+      created_at: string;
+    }>;
     return rows.map((r) => ({
       agent: r.agent,
+      startedAt: r.created_at,
+      ...(r.title !== null ? { title: r.title } : {}),
       instanceId: r.instance_id,
       bytes: r.bytes,
       cut: r.cut === 1,

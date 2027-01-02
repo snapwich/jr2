@@ -1,31 +1,22 @@
-// The Console shell (ADR-0032): nav over a master–detail main — the fleet rail on the left, the
-// selected workflow's Machine in the center, the Attention/Activity drawer on the right, and under
-// those two the bottom drawer with the selected run's conversations (ADR-0023). One pure
+// The Console shell (ADR-0032): nav over a master–detail main — the fleet rail on the left; the
+// selected workflow's Machine in the center, under the line of the run bar; the panel of tabs on the
+// right; and under those the drawer with the selected run's conversations (ADR-0023). One pure
 // render over the store plus the bootstrap's working state; Preact's diff replaces main.js's
 // hand-rolled memo()/paint() machinery (ADR-0034). Which drawer tab the reader chose is view state
 // like the zoom — component state, never the store's.
 
 import { Fragment, h, type JSX } from "preact";
-import { useState } from "preact/hooks";
-import {
-  may,
-  olderAssemblyMark,
-  selectedRun,
-  selectedRunFailure,
-  selectedRunRecord,
-  selectedRunStarter,
-  selectedRunGates,
-  selectedRunHeld,
-  selectedRunWaiting,
-  type Frame,
-  type Store,
-} from "../store.ts";
-import type { MachineDoc } from "../canvas.ts";
+import { useMemo, useState } from "preact/hooks";
+import { may, selectedRun, selectedRunGates, type Frame, type Store } from "../store.ts";
+import { agentPlaces } from "../canvas.ts";
+import type { MachineDoc } from "../machine.ts";
+import { talkOfPlaces } from "../places.ts";
 import type { LoginIssuer } from "../login.ts";
 import { Nav } from "./nav.ts";
 import { Fleet } from "./fleet.ts";
 import { Drawer, type DrawerTab } from "./drawer.ts";
 import { MachinePane } from "./machine-pane.ts";
+import { RunBar } from "./run-bar.ts";
 import { BottomDrawer } from "./bottom-drawer.ts";
 
 /**
@@ -34,9 +25,11 @@ import { BottomDrawer } from "./bottom-drawer.ts";
  * store's one door (ADR-0032 store-first); the rest wrap the guarded surface and the viewport.
  */
 export type AppApi = {
-  /** Fold one frame into the store and re-render — the ONLY way belief changes. */
+  /** Fold one frame into the store and re-render — the ONLY way belief changes. A person's act: an
+   *  address that it moves is a new entry of the history. */
   dispatch(frame: Frame): void;
-  /** Move the selection: address, store, feed, diagram — `push` on a click that moves. */
+  /** Move the selection: store, address, feed, diagram — `push` on a click. `runId` absent follows
+   *  the first live run, and `null` shows the Machine alone. */
   selectWorkflow(name: string | null, opts?: { push?: boolean; runId?: string | null }): Promise<void>;
   toggleStartForm(name: string): Promise<void>;
   /** POST the start body; resolves to an inline error string, or null when the run started. */
@@ -51,12 +44,14 @@ export type AppApi = {
   setToken(value: string): void;
   /** Go to an issuer to log in (OIDC code + PKCE, ADR-0032). */
   login(issuer: LoginIssuer): void;
-  /** The canvas reports its zoom readout through here (nav renders it). */
+  /** The canvas reports its zoom readout through here (the pane renders it). */
   onScale(pct: number): void;
   zoomIn(): void;
   zoomOut(): void;
   zoomReset(): void;
   zoomFit(): void;
+  /** Bring a node of the diagram into view. */
+  reveal(nodeId: string): void;
 };
 
 /** The center pane's working state — the machine doc in hand (or why there is none). Fetch
@@ -82,22 +77,17 @@ export function App(props: {
 }): JSX.Element {
   const { store, view, zoomPct, initialToken, logins, loginNote, schemas, api } = props;
   const run = selectedRun(store);
-  // A settled run takes no cancel and no Steering message; a live one, as its Caller's scopes allow.
-  const live = run !== null && store.runs.has(run.runId);
-  const [chosenTab, setChosenTab] = useState<DrawerTab>("attention");
+  const canRead = store.workflow !== null && may(store, "read", store.workflow);
+  // The tab that the person chose; until then the panel shows what the page's state asks for.
+  const [chosenTab, setChosenTab] = useState<DrawerTab | null>(null);
+  // Where the Agents are on the diagram, and the conversations of each.
+  const places = useMemo(() => agentPlaces(view.doc, run), [view.doc, run]);
+  const rows = canRead ? store.talk?.rows : undefined;
+  const talk = useMemo(() => (rows ? talkOfPlaces(places, rows) : null), [places, rows]);
   return h(
     Fragment,
     null,
-    h(Nav, {
-      store,
-      machineId: view.doc?.id ?? null,
-      zoomPct,
-      initialToken,
-      logins,
-      loginNote,
-      onChooseTab: setChosenTab,
-      api,
-    }),
+    h(Nav, { store, initialToken, logins, loginNote, onChooseTab: setChosenTab, api }),
     h(
       "main",
       null,
@@ -108,25 +98,25 @@ export function App(props: {
         h(
           "div",
           { id: "upper" },
-          h(MachinePane, {
-            view,
-            run,
-            selectedNodeId: store.selectedNodeId,
-            gates: selectedRunGates(store),
-            waiting: selectedRunWaiting(store),
-            held: selectedRunHeld(store),
-            failure: selectedRunFailure(store),
-            record: selectedRunRecord(store),
-            starter: selectedRunStarter(store),
-            older: store.selectedRunId ? olderAssemblyMark(store, store.selectedRunId) : null,
-            canCancel: live && may(store, "cancel", run.workflow),
-            api,
-          }),
-          h(Drawer, { store, chosenTab, onChooseTab: setChosenTab, api }),
+          h(
+            "div",
+            { id: "center" },
+            h(RunBar, { store, onOpenRun: () => setChosenTab("run"), api }),
+            h(MachinePane, {
+              view,
+              run,
+              selectedNodeId: store.selectedNodeId,
+              gates: selectedRunGates(store),
+              talk,
+              zoomPct,
+              api,
+            }),
+          ),
+          h(Drawer, { store, doc: view.doc, places, canRead, chosenTab, onChooseTab: setChosenTab, api }),
         ),
       ),
-      // Full width under the rail, the Machine and the right drawer (ADR-0032).
-      h(BottomDrawer, { store, api }),
+      // Full width under the rail, the Machine and the right panel (ADR-0032).
+      h(BottomDrawer, { store, places, canRead, api }),
     ),
   );
 }

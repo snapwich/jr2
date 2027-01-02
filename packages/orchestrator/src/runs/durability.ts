@@ -20,6 +20,8 @@ export type StoredSnapshot = {
   reason?: string;
   /** When the run started (ADR-0009): the row's `started_at`. */
   startedAt?: string;
+  /** The last write of the row: for an ended run, when it ended (ADR-0009). */
+  updatedAt?: string;
 };
 
 type ChildEntry = { snapshot?: { input?: unknown; [k: string]: unknown }; [k: string]: unknown };

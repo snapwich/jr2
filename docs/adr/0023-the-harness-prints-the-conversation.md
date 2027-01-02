@@ -158,7 +158,9 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   no compression in the kept conversations now. Compression can come later and stays internal: Node's own zstd on the
   entry text, with the queryable columns kept.
 - **`jr2 logs` and the Console read the kept conversation.** `GET /runs/:runId/conversations` lists a run's
-  conversations, `[{ agent, slot, instanceId, open, bytes, cut }]`.
+  conversations, the first first: `[{ agent, slot, instanceId, title?, startedAt?, paths?, ended?, open, bytes, cut }]`.
+  `title` is the first line of its first prompt, cut short. `paths` are the actor paths that invoked it, which place it
+  on the run's Machine. `ended` says how its last Turn ended: the pick, or a fault.
   `GET /runs/:runId/conversations/:instanceId?after=<seq>` gives the entries after a sequence number, and `.../events`
   follows a conversation as SSE while it is open (the iid is URL-encoded in the path, because it holds `/`). A
   conversation is open while a Turn of it is registered on a live run; the feed ends a few seconds after it is not open,

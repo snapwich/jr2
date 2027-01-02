@@ -38,6 +38,9 @@ export type RunSummary = {
    * Submission's Usage is not known, so `cost` is a lower bound or absent. Absent when the Usage is
    * complete. */
   costComplete?: false;
+  /** The count of the run's Incidents (ADR-0087), with the ones that the bound dropped. Absent when
+   * the run has none: a run with Incidents can end `done`, so the list says it. */
+  incidents?: number;
 };
 
 /** A page of the listing: the runs, and the cursor of the next page when there is one. */

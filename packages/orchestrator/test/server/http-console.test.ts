@@ -75,7 +75,7 @@ test("a browser's Accept gets the Console shell on both page addresses", async (
   const app = await mkApp();
   // The shell for ANY name, known or not: the browser reads the workflow from the path, and an
   // unknown one surfaces in-page via its 404'd /machine fetch.
-  for (const path of ["/", "/workflows/coding", "/workflows/not-a-workflow"]) {
+  for (const path of ["/", "/workflows/coding", "/workflows/not-a-workflow", "/workflows/coding/runs/any"]) {
     const res = await app.request(path, BROWSER_ACCEPT);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") ?? "", /text\/html/);
@@ -84,6 +84,12 @@ test("a browser's Accept gets the Console shell on both page addresses", async (
     assert.match(shell, /id="root"/);
     assert.match(shell, /\/assets\/main\.ts/);
   }
+});
+
+test("JSON /workflows/:name/runs/:runId is a 404 that names where the run's status is", async () => {
+  const res = await (await mkApp()).request("/workflows/coding/runs/r1");
+  assert.equal(res.status, 404);
+  assert.deepEqual(await res.json(), { error: "the run's status is at /runs/r1" });
 });
 
 test("JSON `/` is a 404 — no invented index, and no HTML for a caller that did not ask", async () => {

@@ -81,7 +81,8 @@ Feature: The Console in a real browser
       And the orchestrator is serving
       When I open the Console at "/workflows/workspaced"
       Then the diagram shows a child-machine subgraph with states inside
-      When I click the child-machine box body
+      When I fit the diagram to the page
+      And I click the child-machine box body
       Then the child-machine box is selected and still unfolded
       When I click the child-machine fold icon
       Then the child-machine subgraph is folded shut
@@ -95,7 +96,7 @@ Feature: The Console in a real browser
       And the instance also has the "review" workflow
       And the orchestrator is serving
       When I open the Console at "/workflows/review"
-      And I open the seats
+      And I open the Machine tab
       Then the seats show "review.working" as "agent:coder" sending "request_review"
       And the seats show "review.humanReview" as "gate" sending "approve"
 
@@ -168,10 +169,10 @@ Feature: The Console in a real browser
       And the rail shows the run as "done"
 
   Rule: the run page shows the run's record: its Usage, its Incidents and its Workspaces' figures
-    ADR-0087: with `read`, the run page shows the Usage of the selected run (the sum, then one
-    line for each Agent and model), in the words of `jr2 status`. The stub Harness settles the
-    swept Turn with the Usage that the scenario scripts. This tier has no Sandbox, so a
-    Workspace's figures are proved in console-store.test.ts.
+    ADR-0087: with `read`, the Run tab shows the Usage of the selected run: the sum, then each
+    Agent with each model that it used. The stub Harness settles the swept Turn with the Usage
+    that the scenario scripts. This tier has no Sandbox, so a Workspace's figures are proved in
+    console-record.test.ts.
 
     Scenario: a run's Usage shows on the run page, by Agent and model
       Given a fresh instance
@@ -183,8 +184,13 @@ Feature: The Console in a real browser
       When I open the Console at "/workflows/review"
       And I enter the Instance token
       And I select that run in the rail
-      Then the run page shows the Usage "100 in, 10 out, 0 cache read, 0 cache write, $0.0005"
-      And the run page shows the Usage row "coder on stub/model: 100 in, 10 out, 0 cache read, 0 cache write, $0.0005, 1 Submission"
+      And I open the Run tab
+      Then the Run tab shows the Usage:
+        | Tokens     | 100 in, 10 out          |
+        | Cache      | 0 read, 0 written       |
+        | Cost       | $0.0005                 |
+        | stub/model | 100 in, 10 out, $0.0005 |
+      And the run bar shows "100 in, 10 out"
 
   Rule: the bottom drawer shows an Agent's conversation
     ADR-0023, ADR-0032: closed, the bottom drawer is a tab for each Agent slot of the selected run,
@@ -210,3 +216,42 @@ Feature: The Console in a real browser
         | kind | text           |
         | text | A second line. |
       Then the conversation shows "A second line."
+
+  Rule: the address names what the page shows, and the graph opens an Agent's conversations
+    ADR-0032: the address has the Workflow, the run and the conversation, so a person can send a
+    link to it, and Back goes to what the page showed before. On the graph, the state that invokes
+    an Agent shows how many conversations the run has there, and a click on it opens them.
+
+    Background:
+      Given a fresh instance
+      And the instance also has the "review" workflow
+      And the orchestrator signs its tokens with a key that this scenario holds
+      And the orchestrator is serving
+      And I start the "review" workflow against the stub harness in the pod "ws-review-0"
+      And the Harness of pod "ws-review-0" sends the coder's entries:
+        | kind   | text                     |
+        | prompt | Do the work.             |
+        | text   | I will add the greeting. |
+
+    Scenario: a click on the Agent's state opens its conversation, and Back closes it
+      When I open the Console at "/workflows/review"
+      And I enter the Instance token
+      And I select that run in the rail
+      Then the address names that run
+      When I click the "1 conversation" mark of the state "working"
+      Then the conversation shows "I will add the greeting."
+      And the address names that run and the conversation "root/coder"
+      When I go back
+      Then the bottom drawer is closed
+      And the address names that run
+
+    Scenario: a link to a conversation shows it when the reader has given a token
+      When I open the Console at the address of that run and the conversation "root/coder"
+      And I enter the Instance token
+      Then the conversation shows "I will add the greeting."
+      And the address names that run and the conversation "root/coder"
+
+    Scenario: a link to a run that jr2 does not have says so
+      When I open the Console at "/workflows/review/runs/no-such-run"
+      And I enter the Instance token
+      Then the Console says "jr2 has no run no-such-run of review"

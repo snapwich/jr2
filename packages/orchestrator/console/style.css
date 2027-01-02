@@ -7,14 +7,19 @@
   --line: #223048;
   --line-soft: #182338;
   --text: #c8d6e8;
-  --text-dim: #5f7189;
+  --text-dim: #93a5bd;
+  /* The lines of the graph that are not text. */
+  --edge: #5f7189;
   --phosphor: #4ef0a7;
   --phosphor-soft: rgba(78, 240, 167, 0.12);
   --amber: #f0c04e;
-  --red: #f06a5f;
+  --red: #ff8a80;
   /* A Failure (ADR-0073): an end the Machine chose, so not the red of a fault. */
   --orange: #f0954e;
   --blue: #6aa7f0;
+  /* An Agent: its state, its tab, its steps. */
+  --agent: #8fc1ff;
+  --raised: #131d30;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
@@ -71,12 +76,6 @@ header h1 {
   color: var(--text-dim);
 }
 
-.zoom {
-  margin-left: auto;
-  display: flex;
-  gap: 4px;
-}
-
 button {
   font: inherit;
   color: var(--text);
@@ -90,6 +89,59 @@ button:hover {
   border-color: var(--phosphor);
   color: var(--phosphor);
 }
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--phosphor);
+  outline-offset: 1px;
+}
+/* A button that reads as a link: it opens something on this page. */
+button.link {
+  border: none;
+  padding: 0;
+  color: var(--blue);
+  text-align: left;
+}
+button.link:hover {
+  text-decoration: underline;
+}
+button.link:disabled {
+  color: var(--text-dim);
+  cursor: default;
+  text-decoration: none;
+}
+.one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.small {
+  font-size: 12px;
+}
+.agent-icon {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+.agent-icon path,
+path.agent-icon {
+  fill: none;
+  stroke: var(--agent);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+/* How a Turn, a Script or a run ended. */
+.tone--ok,
+.tone--live {
+  color: var(--phosphor);
+}
+.tone--bad {
+  color: var(--red);
+}
+.tone--dim {
+  color: var(--text-dim);
+}
 
 /* The page under the nav: the work row above, the bottom drawer across the full width below. */
 main {
@@ -99,7 +151,7 @@ main {
   min-height: 0;
 }
 
-/* The work row: the rail, then the Machine and the right drawer. */
+/* The work row: the rail, then the Machine and the right panel. */
 #work {
   flex: 1;
   display: flex;
@@ -113,11 +165,60 @@ main {
   min-height: 0;
 }
 
-#canvas {
+#center {
   flex: 1;
-  overflow: hidden; /* the viewport transform moves the diagram; nothing here scrolls */
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The run bar: one line, so the graph keeps its space. */
+#run-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  min-height: 42px;
+  padding: 6px 16px;
+  background: var(--ink-2);
+  border-bottom: 1px solid var(--line);
+}
+#run-incidents {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--ink);
+  font-weight: 700;
+  padding: 2px 9px;
+}
+#run-incidents:hover {
+  filter: brightness(1.1);
+}
+.status--done {
+  color: var(--phosphor);
+}
+.status--error {
+  color: var(--red);
+}
+.status--failed {
+  color: var(--orange);
+}
+#older-assembly {
+  color: var(--amber);
+}
+.run-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The pane of the Machine: the graph has all of it, and its controls lie on its corners. */
+#canvas {
+  flex: 1;
+  position: relative;
+  overflow: hidden; /* the viewport transform moves the diagram; nothing here scrolls */
+  min-height: 0;
   background-image: radial-gradient(var(--line-soft) 1px, transparent 1px);
   background-size: 22px 22px;
   cursor: grab;
@@ -129,34 +230,87 @@ main {
 }
 
 #machine-svg {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
   display: block;
 }
-
-/* The notices sit in flow above the diagram; the old canvas padding lives on them now. */
-#placeholder,
-#error {
-  margin: 28px 28px 0;
+#placeholder {
+  position: absolute;
+  top: 28px;
+  left: 28px;
 }
 
-#root-transitions {
-  margin: 28px 28px 16px;
-}
-
-#error {
-  max-width: 520px;
-  border: 1px solid var(--red);
+.zoom,
+#legend,
+#minimap {
+  position: absolute;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 14px 18px;
+  cursor: default;
+}
+.zoom {
+  top: 12px;
+  right: 12px;
+  display: flex;
+}
+.zoom button {
+  border: none;
+  padding: 6px 12px;
+}
+.zoom #zoom-fit {
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+}
+#legend {
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 14px;
+  padding: 5px 11px;
+  font-size: 12px;
+  pointer-events: none;
+}
+.legend-agent {
+  color: var(--agent);
+}
+.zoom[hidden],
+#legend[hidden] {
+  display: none;
+}
+#minimap {
+  right: 12px;
+  bottom: 12px;
+  background: var(--ink);
+  border-color: #3a4c6b;
+  cursor: crosshair;
+  touch-action: none;
+}
+#minimap.minimap--off {
+  display: none;
+}
+#minimap use {
+  pointer-events: none;
+}
+.minimap-view {
+  fill: rgba(200, 214, 232, 0.1);
+  stroke: var(--text);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+/* What the page could not draw, in one line above the graph. */
+#error {
+  padding: 8px 16px;
   color: var(--red);
   background: var(--ink-2);
+  border-bottom: 1px solid var(--red);
+  overflow-wrap: anywhere;
 }
-#error .dim {
-  display: block;
-  margin-top: 8px;
-  color: var(--text-dim);
+#error[hidden] {
+  display: none;
 }
 /* A caveat about the diagram, not a failure to draw one — see `opaqueStates`. */
 #error.notice {
@@ -164,174 +318,155 @@ main {
   color: var(--amber);
 }
 
-#root-transitions {
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
+/* ---- The right panel's tabs (ADR-0032) ---- */
+
+.drawer-body {
+  padding: 4px 16px 20px;
 }
-#root-transitions span {
-  color: var(--text-dim);
-  border: 1px dashed var(--line);
-  border-radius: 3px;
-  padding: 2px 8px;
-}
-#root-transitions:empty {
+.drawer-body[hidden],
+#attention-panel[hidden] {
   display: none;
 }
+#drawer h3 {
+  margin: 20px 0 8px;
+  font-size: 14px;
+}
+.drawer-body ul,
+.drawer-body ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.drawer-body p {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.facts + .facts {
+  margin-top: 10px;
+}
+.fact {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 2px 0;
+}
+.fact > span {
+  overflow-wrap: anywhere;
+}
+.facts-wide {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 
-/* Who may send what, per state (ADR-0015) — structure, folded by default so the diagram keeps the
-   pane; open, it scrolls inside its own cap rather than push the diagram out. */
-#seats {
-  margin: 0 28px 16px;
-  max-width: 720px;
+/* One kind of Incident (ADR-0087): red, because something went wrong under the run. */
+.incident {
+  border: 1px solid #7d3b3a;
+  border-radius: 4px;
+  background: #1d1521;
+  padding: 12px;
 }
-#root-transitions:empty + #seats {
-  margin-top: 28px;
+.incident + .incident {
+  margin-top: 10px;
 }
-#seats summary {
-  cursor: pointer;
-  color: var(--text-dim);
+.incident-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
 }
-#seats .seats-warned {
+.incident-kind {
+  color: var(--red);
+}
+.incident ul {
+  margin-top: 10px;
+  border-top: 1px solid #3a2a35;
+}
+.incident li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 5px 0 0;
+}
+
+/* A failed run (ADR-0073): the reason of its Failure. Orange like the rail's `failed` status — the
+   Machine chose this end, so it is not the red of an `error`. A wait for capacity (ADR-0064) is
+   amber: the run is not wrong, it is waiting on the cluster. */
+#failure,
+#waiting li,
+#held li {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+#failure {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+#waiting li {
+  border-color: var(--amber);
+}
+#waiting .waiting-head {
   color: var(--amber);
 }
-#seats ul {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  max-height: 30vh;
-  overflow: auto;
+#waiting .waiting-message {
+  margin-top: 4px;
+  color: var(--text-dim);
 }
+
+/* Who may send what, per state (ADR-0015). */
 #seats .seat-list li {
-  padding: 2px 0;
+  padding: 3px 0;
 }
 #seats .seat-names {
   color: var(--blue);
 }
-#seats .seat-warnings li {
+.seat-warnings li {
   border: 1px solid var(--amber);
   border-radius: 4px;
   padding: 6px 10px;
-  margin-bottom: 6px;
+  margin-top: 10px;
   color: var(--amber);
 }
 
-/* A wait for capacity (ADR-0064): the selected run's Workspaces in "placing", and why. Amber like
-   the notice — the run is not wrong, it is waiting on the cluster. */
-#waiting {
-  list-style: none;
-  margin: 0 28px 16px;
-  padding: 0;
-  max-width: 720px;
-}
-
-#waiting:empty {
-  display: none;
-}
-
-#waiting li {
-  border: 1px solid var(--amber);
-  border-radius: 4px;
-  padding: 8px 12px;
-  margin-bottom: 8px;
-}
-
-#waiting .waiting-head {
-  color: var(--amber);
-}
-
-#waiting .waiting-message {
-  margin-top: 4px;
-  font-family: var(--mono);
-  color: var(--text-dim);
-}
-
-/* A failed run (ADR-0073): the reason of its Failure. Orange like the rail's `failed` status — the
-   Machine chose this end, so it is not the red of an `error`. */
-#failure {
-  margin: 0 28px 16px;
-  max-width: 720px;
-  border: 1px solid var(--orange);
-  border-radius: 4px;
-  padding: 8px 12px;
-  color: var(--orange);
-  font-family: var(--mono);
-}
-
-#failure[hidden] {
-  display: none;
-}
-
-/* An outstanding pick (ADR-0024): an Agent's Turn held while the workflow runs its pick. */
-#held {
-  list-style: none;
-  margin: 0 28px 16px;
-  padding: 0;
-  max-width: 720px;
-}
-
-#held:empty {
-  display: none;
-}
-
-#held li {
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 8px 12px;
-  margin-bottom: 8px;
-}
-
-#held .held-head {
-  font-family: var(--mono);
-}
-
-/* The run's record (ADR-0087): its Usage, its Incidents and its Workspaces' figures, in the words of
-   `jr2 status`. An Incident is red like a fault: something went wrong under the run. */
-#run-record {
-  margin: 0 28px 16px;
-  max-width: 720px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 8px 12px;
-  font-family: var(--mono);
-}
-
-#run-record > div + div {
+/* The steps of the run, in time order. */
+#run-steps {
   margin-top: 8px;
 }
-
-#run-record .record-head {
-  color: var(--text-dim);
-}
-
-#run-record ul {
-  list-style: none;
-  margin: 2px 0 0;
-  padding: 0;
-  max-height: 30vh;
-  overflow: auto;
-}
-
-#run-record ul:empty {
-  display: none;
-}
-
-#run-record li,
-#run-record .usage-total {
-  padding: 2px 0;
+.step {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 5px 8px;
   overflow-wrap: anywhere;
 }
-
-#run-record #incidents li {
-  color: var(--red);
+.step--function,
+.step--run {
+  color: var(--text-dim);
+}
+button.step {
+  width: 100%;
+  margin: 3px 0;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--raised);
+  text-align: left;
+}
+button.step:hover {
+  color: var(--text);
+}
+.step-agent {
+  display: block;
+  color: var(--agent);
+}
+button.step.selected,
+#conversation-list button.selected {
+  border-color: var(--phosphor);
+  background: var(--phosphor-soft);
 }
 
-/* A run on an older Assembly (ADR-0069): the graph is the run's own Machine. */
-.notice-line {
-  color: var(--amber);
-  font-family: var(--mono);
-}
 .older-assembly {
   font-size: 11px;
   margin-right: 6px;
@@ -340,6 +475,16 @@ main {
   flex-basis: 100%;
   font-size: 11px;
   white-space: normal;
+}
+.run-when {
+  flex-basis: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.run-incidents {
+  color: var(--red);
 }
 .runs-head {
   font-size: 10px;
@@ -398,6 +543,39 @@ main {
   color: var(--text);
   border-color: var(--line);
 }
+.slot-tab strong {
+  color: var(--text);
+}
+.bottom-step {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+#conversation-list {
+  width: 340px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 8px;
+  border-right: 1px solid var(--line-soft);
+}
+#conversation-list button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  padding: 7px 9px;
+  border-color: transparent;
+  text-align: left;
+}
+#conversation-list button:hover {
+  border-color: var(--line);
+  color: var(--text);
+}
+#conversation-list button.selected:hover {
+  border-color: var(--phosphor);
+}
 .live-dot {
   display: inline-block;
   width: 7px;
@@ -427,14 +605,13 @@ main {
   overflow-y: auto;
   padding: 8px 16px 16px;
 }
-.conversation-block + .conversation-block {
-  margin-top: 16px;
-  border-top: 1px dashed var(--line);
-  padding-top: 8px;
+.conversation-pane > p {
+  margin: 16px;
 }
 .conversation-head {
   font-size: 11px;
   margin-bottom: 6px;
+  overflow-wrap: anywhere;
 }
 .conv-text,
 .conv-body {
@@ -443,6 +620,27 @@ main {
 }
 .conv-text {
   margin: 6px 0;
+}
+.conv-prompt {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 10px;
+}
+.conv-lines {
+  color: var(--blue);
+}
+/* How the conversation ended: its Incidents, then the end of its Turn. */
+.conv-end {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.conv-end.dim:has(> .live-dot) {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0;
 }
 #conversation details {
   margin: 4px 0;
@@ -513,6 +711,12 @@ main {
   .bottom-body {
     flex-direction: column;
   }
+  #conversation-list {
+    width: auto;
+    max-height: 30%;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
   .steering-box {
     width: auto;
     border-left: 0;
@@ -522,7 +726,7 @@ main {
 
 /* ---- Machine (SVG) ---- */
 
-/* Every box is click-to-select (outline only — the click is reserved beyond that). */
+/* Every box is click-to-select; an Agent's also opens its conversations. */
 .state {
   cursor: pointer;
 }
@@ -564,6 +768,37 @@ main {
 .state-row--tags {
   fill: var(--amber);
 }
+.state-row--agent {
+  fill: var(--agent);
+}
+
+/* A state that an Agent works in: brighter than the rest, so the conversations of a run are easy to
+   find. Dashed when the run has none there, red when one ended with a fault. */
+.state--agent > rect {
+  fill: #14243a;
+  stroke: #4a6184;
+  stroke-width: 2;
+}
+.state--agent.state--silent > rect {
+  stroke-dasharray: 5 4;
+}
+.state--agent.state--faulted > rect:first-of-type {
+  stroke: var(--red);
+}
+.agent-badge > rect {
+  fill: var(--phosphor);
+}
+.agent-badge--bad > rect {
+  fill: var(--red);
+}
+.agent-badge > text {
+  fill: var(--ink);
+  font: 700 11px var(--mono);
+}
+.agent-badge--none > text {
+  fill: var(--text-dim);
+  font-weight: 400;
+}
 
 .state.active > rect:first-of-type {
   stroke: var(--phosphor);
@@ -604,7 +839,12 @@ main {
 .child-machine:hover > rect {
   stroke-width: 1.8;
 }
-.child-machine--template {
+/* A template is dim, but not the Agents in it: an ended run has no live instance, and its
+   conversations are there. */
+.child-machine--template > rect,
+.child-machine--template > text,
+.child-machine--template .state:not(.state--agent) > rect,
+.child-machine--template .state:not(.state--agent) > text {
   opacity: 0.55;
 }
 .child-machine--collapsed > rect {
@@ -636,12 +876,12 @@ main {
 }
 
 .initial-dot {
-  fill: var(--text-dim);
+  fill: var(--edge);
 }
 
 .edge path {
   fill: none;
-  stroke: var(--text-dim);
+  stroke: var(--edge);
   stroke-width: 1.2;
 }
 .edge-label {
@@ -652,7 +892,7 @@ main {
   stroke-width: 3px;
 }
 .edge--initial path {
-  stroke: var(--text-dim);
+  stroke: var(--edge);
 }
 .edge--always path {
   stroke-dasharray: 4 3;
@@ -676,7 +916,7 @@ main {
 }
 
 marker path {
-  fill: var(--text-dim);
+  fill: var(--edge);
 }
 marker.arrow--done path {
   fill: var(--phosphor);
@@ -694,6 +934,24 @@ marker.arrow--error path {
 }
 #breadcrumb a {
   text-decoration: none;
+  color: inherit;
+}
+#breadcrumb a:hover {
+  color: var(--phosphor);
+}
+#breadcrumb .mark,
+#breadcrumb a:hover .mark {
+  color: var(--ink);
+}
+#crumb-run {
+  font-size: 15px;
+}
+#attention-badge,
+#connection {
+  margin-left: auto;
+}
+#attention-badge:not([hidden]) + #connection {
+  margin-left: 0;
 }
 
 /* The feed's state. `retrying` is normal and self-healing (EventSource reconnects on its own), so it
@@ -789,6 +1047,7 @@ marker.arrow--error path {
   border-right: 1px solid var(--line);
 }
 #drawer {
+  width: clamp(280px, 27vw, 390px);
   border-left: 1px solid var(--line);
 }
 
@@ -922,30 +1181,32 @@ ul {
   font-size: 11px;
 }
 
-/* ---- The drawer: Attention (gate inbox) + Activity (emit log) ---- */
+/* ---- The right panel: its tabs, the gate inbox and the emit log ---- */
 
 .drawer-tabs {
   display: flex;
-  gap: 4px;
-  padding: 10px 12px 6px;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 8px 10px 0;
+  border-bottom: 1px solid var(--line);
 }
 .drawer-tabs button {
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  padding: 8px 11px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   color: var(--text-dim);
-  border-color: transparent;
 }
 .drawer-tabs button.tab--active {
   color: var(--text);
-  border-color: var(--line);
+  border-bottom-color: var(--phosphor);
 }
 
 .inbox-scope {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 12px 6px;
+  padding: 10px 12px 6px;
   color: var(--text-dim);
   font-size: 11px;
   cursor: pointer;

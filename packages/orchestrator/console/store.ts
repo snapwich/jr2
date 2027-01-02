@@ -16,7 +16,9 @@
 // is a whole read of `GET /gates`, every open Gate the Caller may answer, so an emptied card is a
 // fact the server stated, never bookkeeping this side did after a delivery (ADR-0032).
 
-import { mergeEntries, type AgentLine, type ConversationEntry, type ConversationRow } from "./conversation.ts";
+import { mergeEntries, turnEnd, type AgentLine, type ConversationEntry, type ConversationRow } from "./conversation.ts";
+import type { Address } from "./address.ts";
+import { duration, incidentCount, usageView } from "./run-record.ts";
 
 /** A run as the OPEN observation band reports it (ADR-0014): identity and where it is, nothing of
  *  what it is carrying. Mirrors `RunObservation` in run-host.ts. */
@@ -129,6 +131,8 @@ export type RunSummaryView = {
   openGates?: number;
   dispatchedBy?: DispatchedByView;
   swept?: string;
+  /** How many Incidents the run has (ADR-0087): a run with Incidents can end `done`. */
+  incidents?: number;
 };
 
 /** One row of a Workflow's run list in the rail: a live run, a run that this page watched end, or
@@ -140,6 +144,9 @@ export type RailRun = {
   settled: boolean;
   reason?: string;
   dispatchedBy?: DispatchedByView;
+  /** When the run ended, and how many Incidents it has, off the `GET /runs` listing. */
+  endedAt?: string;
+  incidents?: number;
 };
 
 /** One Workspace or one Effect that waits, as `GET /runs/:id` reports it (ADR-0064, ADR-0090) — mirrors
@@ -207,6 +214,8 @@ export type IncidentView = {
   at?: string;
   workspace?: string;
   agent?: string;
+  /** The Instance ID of the conversation that it happened in. */
+  instanceId?: string;
   peak?: string;
   limit?: string | boolean;
   top?: Array<{ name: string; bytes: number }>;
@@ -233,10 +242,18 @@ export type WorkspaceFiguresView = {
   final?: true;
 };
 
-/** What the run page shows of a run's record (ADR-0087), off `GET /runs/:id`: its Usage, its
- *  Incidents, how many Incidents the bound dropped, and the figures of each Workspace. Each field is
- *  absent when the run has none. */
+/** One Script or Query of a run as `GET /runs/:id` gives it (ADR-0090) — mirrors `RunFunction` in
+ *  run-host.ts. `at`: its start while it runs, else its end. */
+export type FunctionView = { kind: string; slot: string; child: string; outcome: string; at: string };
+
+/** What the run page shows of a run's record (ADR-0087), off `GET /runs/:id`: when it started and
+ *  ended, its Usage, its Incidents, how many Incidents the bound dropped, the figures of each
+ *  Workspace, and its Scripts and Queries. Each field is absent when the run has none. */
 export type RunRecordView = {
+  startedAt?: string;
+  endedAt?: string;
+  functions?: FunctionView[];
+  functionsDropped?: number;
   usage?: UsageView;
   incidents?: IncidentView[];
   incidentsDropped?: Record<string, number>;
@@ -252,7 +269,7 @@ export type Frame =
   | { kind: "emit"; runId: string; type: string }
   | { kind: "connection"; state: Store["connection"] }
   | { kind: "workflows"; workflows: ReadonlyArray<WorkflowListing | string> }
-  | { kind: "select"; workflow: string | null }
+  | { kind: "select"; workflow: string | null; runId?: string | null; conversation?: string | null }
   | { kind: "selectRun"; runId: string | null }
   | { kind: "selectNode"; nodeId: string | null }
   | { kind: "fleet"; workflow: string; runs: ObservedRun[] }
@@ -267,7 +284,7 @@ export type Frame =
   | { kind: "agents"; runId: string; agents: AgentLine[] }
   | { kind: "entries"; runId: string; instanceId: string; entries: ConversationEntry[] }
   | { kind: "conversationEnd"; runId: string; instanceId: string; cut: boolean; swept?: string }
-  | { kind: "bottom"; open?: boolean; slot?: string | null }
+  | { kind: "bottom"; open?: boolean; slot?: string | null; conversation?: string | null }
   | { kind: "waiting"; runId: string; workflow: string; waiting: WaitingLine[]; held?: HeldLine[] }
   | { kind: "failure"; runId: string; reason: string | null }
   | { kind: "starter"; runId: string; startedBy: StarterView | null }
@@ -285,6 +302,11 @@ export type Frame =
  * `emits`    newest-first, across the selected workflow's runs — each tagged with its run.
  * `connection` the socket's state, owned by the page, never by a frame off the wire.
  * `workflow` the selection the ADDRESS carries (`/workflows/:name`); null at `/`.
+ * `selectedRunId` the run the address carries (`/workflows/:name/runs/:runId`); null for the Machine
+ *            alone.
+ * `chosen`   a person or an address chose the run, or chose none: the selection stays, also for a
+ *            run that the page cannot say anything about yet. Not chosen, the page follows the
+ *            first live run.
  * `workflows` every registered name (`GET /workflows`), Machines and named Charts alike — what the
  *            fleet polls and selects. A Chart's name is `<wrapper>/<name>` (ADR-0070).
  * `listing`  the same answer with its structure: each Workflow's origin, a Chart wrapper's Charts
@@ -328,7 +350,8 @@ export type Frame =
  * `talk`     the SELECTED run's kept conversations (ADR-0023): its rows, its Agent slots for
  *            Steering, and the entries read so far by Instance ID. Guarded, and gone with the
  *            credential or when the selection moves to another run.
- * `bottom`   the bottom drawer: open or closed, and the Agent slot it shows (null: the first).
+ * `bottom`   the conversations drawer: open or closed, the Agent slot it shows (null: the first),
+ *            and the conversation it shows (null: the slot's open one, else its newest).
  * `inboxAll` the widen control: false = the inbox follows the selection, true = every workflow.
  * `startFormFor` which workflow's start-run form is open, if any.
  * `selectedNodeId` the diagram node the reader clicked — an elk node id (scope + state id), one at
@@ -343,6 +366,7 @@ export type Store = {
   opened: Map<string, ObservedRun>;
   emits: Array<{ runId: string; type: string }>;
   selectedRunId: string | null;
+  chosen: boolean;
   selectedNodeId: string | null;
   connection: "connecting" | "live" | "retrying";
   workflow: string | null;
@@ -360,7 +384,7 @@ export type Store = {
   history: { workflow: string; runs: RunSummaryView[] } | null;
   assembly: { current: string | null; held: Map<string, string> };
   talk: Talk | null;
-  bottom: { open: boolean; slot: string | null };
+  bottom: { open: boolean; slot: string | null; conversation: string | null };
   inboxAll: boolean;
   startFormFor: string | null;
 };
@@ -390,6 +414,7 @@ export function emptyStore(): Store {
     opened: new Map(),
     emits: [],
     selectedRunId: null,
+    chosen: false,
     selectedNodeId: null,
     connection: "connecting",
     workflow: null,
@@ -407,7 +432,7 @@ export function emptyStore(): Store {
     history: null,
     assembly: { current: null, held: new Map() },
     talk: null,
-    bottom: { open: false, slot: null },
+    bottom: { open: false, slot: null, conversation: null },
     inboxAll: false,
     startFormFor: null,
   };
@@ -416,11 +441,12 @@ export function emptyStore(): Store {
 /** Fold one frame into the store, returning a new one. Unknown frame kinds are ignored, so a server
  *  that learns a new frame type does not break a page still running yesterday's script. The kept
  *  conversations belong to the selected run: when a frame moves the selection to another run, they
- *  go. */
+ *  go, and so does the choice of one of them. */
 export function applyFrame(store: Store, frame: Frame): Store {
-  const next = foldFrame(store, frame);
-  if (next.talk && next.talk.runId !== next.selectedRunId) return { ...next, talk: null };
-  return next;
+  let next = foldFrame(store, frame);
+  if (next.talk && next.talk.runId !== next.selectedRunId) next = { ...next, talk: null };
+  if (next.selectedRunId === store.selectedRunId || next.bottom !== store.bottom) return next;
+  return { ...next, bottom: { ...next.bottom, slot: null, conversation: null } };
 }
 
 function foldFrame(store: Store, frame: Frame): Store {
@@ -432,7 +458,8 @@ function foldFrame(store: Store, frame: Frame): Store {
       // never be re-fetched again, so its waits leave with it. A failure stays while its run is
       // live, settled here or listed as ended.
       const runs = new Map(frame.runs.map((r): [string, ObservedRun] => [r.runId, r]));
-      const orphan = (id: string): boolean => !runs.has(id) && !store.settled.has(id) && !inHistory(store, id);
+      const orphan = (id: string): boolean =>
+        !runs.has(id) && !store.settled.has(id) && !store.opened.has(id) && !inHistory(store, id);
       let failures = store.failures;
       for (const id of [...failures.keys()].filter(orphan)) failures = mapWithout(failures, id);
       let starters = store.starters;
@@ -485,8 +512,19 @@ function foldFrame(store: Store, frame: Frame): Store {
       // The address moved. The feed's state belongs to the OLD selection — the new feed's opening
       // `runs` frame is a whole set, so starting empty is convergent, not lossy. The inbox and the
       // fleet are global and stay; the selection auto-expands in the rail (clicking a name into the
-      // breadcrumb and still having to unfold it would be two gestures for one intent).
-      if (frame.workflow === store.workflow) return store;
+      // breadcrumb and still having to unfold it would be two gestures for one intent). A frame with
+      // a `runId` chose the run (`null`: the Machine alone); one with none leaves the choice open.
+      // `conversation`: what an address says of the drawer (`null`: closed); absent, it stays as it is.
+      const run = { selectedRunId: frame.runId ?? null, chosen: frame.runId !== undefined };
+      const bottom =
+        frame.conversation === undefined
+          ? { ...store.bottom, slot: null, conversation: null }
+          : { open: frame.conversation !== null, slot: null, conversation: frame.conversation };
+      if (frame.workflow === store.workflow) {
+        if (frame.runId === undefined) return store;
+        const stays = frame.runId === store.selectedRunId && frame.conversation === undefined;
+        return { ...store, ...run, ...(stays ? {} : { bottom }) };
+      }
       const expanded = new Set(store.expanded);
       if (frame.workflow) expanded.add(frame.workflow);
       return {
@@ -497,7 +535,7 @@ function foldFrame(store: Store, frame: Frame): Store {
         settled: new Map(),
         opened: new Map(),
         emits: [],
-        selectedRunId: null,
+        ...run,
         selectedNodeId: null,
         connection: "connecting",
         // Each failure, starter and record belongs to a run of the old selection's `runs` or
@@ -506,14 +544,15 @@ function foldFrame(store: Store, frame: Frame): Store {
         starters: new Map(),
         records: new Map(),
         history: null,
-        bottom: { ...store.bottom, slot: null },
+        talk: null,
+        bottom,
       };
     }
 
     case "selectRun":
-      // Unvalidated on purpose: a card click can select a run the new feed has not delivered yet.
-      // The next frame's `select()` sweep keeps it if the run is real and moves on if it is not.
-      return { ...store, selectedRunId: frame.runId };
+      // Unvalidated on purpose: a card click can select a run the new feed has not delivered yet. A
+      // chosen run stays, also when jr2 has no such run: the page says so, and the address is true.
+      return { ...store, selectedRunId: frame.runId, chosen: true };
 
     case "selectNode":
       // A second click on the selected node deselects — with no other click behavior yet, the
@@ -539,8 +578,8 @@ function foldFrame(store: Store, frame: Frame): Store {
       // Guarded data cannot outlive the credential that read it: leaving "live" for "none" or
       // "invalid" (the any-later-401 drop of ADR-0032) empties the inbox. "checking" keeps it — a
       // re-validation of a token that turns out fine should not flash the inbox empty.
-      // The Caller goes with it: a page with no credential acts as nobody. A selected run that only
-      // the guarded listing named goes too.
+      // The Caller goes with it: a page with no credential acts as nobody. A chosen run stays
+      // selected, with none of its guarded facts, so a login comes back to it.
       if (frame.state === "none" || frame.state === "invalid") {
         return select({
           ...store,
@@ -569,8 +608,7 @@ function foldFrame(store: Store, frame: Frame): Store {
       };
       if (sameCaller(store.caller, frame.caller)) return next;
       // Another Caller: what the old one read does not belong to the new one (the page reads it
-      // again for the new one when it goes live). The selection stays only where the page can
-      // still say something about it.
+      // again for the new one when it goes live). A run that a person chose stays selected.
       return select({
         ...next,
         waiting: new Map(),
@@ -623,8 +661,10 @@ function foldFrame(store: Store, frame: Frame): Store {
       if (store.token !== "live" || store.runs.has(status.runId) || status.workflow !== store.workflow) return store;
       // A run this page watched end: its last status joins what the open feed said of it.
       if (store.settled.has(status.runId)) return select(settle(store, status));
-      // A run only the guarded listing names: held apart, so it goes with the credential.
-      if (!inHistory(store, status.runId) || !may(store, "read", status.workflow)) return store;
+      // A run that the guarded listing names, or that the address chose: held apart, so it goes with
+      // the credential.
+      const wanted = status.runId === store.selectedRunId || inHistory(store, status.runId);
+      if (!wanted || !may(store, "read", status.workflow)) return store;
       const opened = new Map(store.opened);
       opened.delete(status.runId);
       opened.set(status.runId, status);
@@ -683,7 +723,14 @@ function foldFrame(store: Store, frame: Frame): Store {
         ...store,
         bottom: {
           open: frame.open ?? store.bottom.open,
-          slot: frame.slot === undefined ? store.bottom.slot : frame.slot,
+          // A slot chosen with no conversation shows that slot's own; a conversation names its slot.
+          slot: frame.slot === undefined ? (frame.conversation ? null : store.bottom.slot) : frame.slot,
+          conversation:
+            frame.conversation === undefined
+              ? frame.slot === undefined
+                ? store.bottom.conversation
+                : null
+              : frame.conversation,
         },
       };
 
@@ -842,13 +889,15 @@ function dropAbsent<V extends { workflow: string }>(
 }
 
 /**
- * Keep a selection pointed at a run the page can still say something about.
+ * Keep a selection that nobody chose pointed at a run the page can still say something about.
  *
  * This is the actual fix for the page that was opened before any run existed: with no push channel
  * there was nothing to select and nothing to re-check, so the diagram stayed blank until a reload.
  * A settled run still counts as selectable — a reader watching a run to its end keeps watching it.
+ * A choice stays as it is: the address has it, and a link must open the run that it names.
  */
 function select(store: Store): Store {
+  if (store.chosen) return store;
   const id = store.selectedRunId;
   if (id && (store.runs.has(id) || store.settled.has(id) || store.opened.has(id) || inHistory(store, id))) return store;
   const next = store.runs.keys().next();
@@ -859,9 +908,7 @@ function select(store: Store): Store {
 export function selectedRun(store: Store): ObservedRun | null {
   if (store.selectedRunId === null) return null;
   const id = store.selectedRunId;
-  return (
-    store.runs.get(id) ?? store.settled.get(id) ?? (inHistory(store, id) ? store.opened.get(id) : undefined) ?? null
-  );
+  return store.runs.get(id) ?? store.settled.get(id) ?? store.opened.get(id) ?? null;
 }
 
 /** A run row of the rail, from a run the page holds. */
@@ -876,8 +923,8 @@ function railRun(run: ObservedRun, settled: boolean): RailRun {
 
 /** The selected workflow's run list as the rail draws it: live runs first, then the ended runs —
  *  those this page watched end (newest first), then those `GET /runs` lists that the page did not
- *  watch (ADR-0032). One ordered list keeps the renderer from having to know there are three
- *  sources behind it. An ended row has the listing's status and reason when the listing has it. */
+ *  watch (ADR-0032), then those an address opened. One ordered list keeps the renderer from having
+ *  to know the sources behind it. An ended row has the listing's status and reason when the listing has it. */
 export function runList(store: Store): RailRun[] {
   const listed = new Map(listedEnded(store).map((r) => [r.runId, r]));
   const ended = (run: ObservedRun): RailRun => {
@@ -886,10 +933,13 @@ export function runList(store: Store): RailRun[] {
   };
   const watched = [...store.settled.values()].reverse();
   const seen = new Set(watched.map((r) => r.runId));
+  // A run that an address opened and that is not on the listing's page: older, so it is last.
+  const opened = [...store.opened.values()].filter((r) => !listed.has(r.runId) && !seen.has(r.runId));
   return [
     ...[...store.runs.values()].map((run) => railRun(run, false)),
     ...watched.filter((run) => !store.runs.has(run.runId)).map(ended),
     ...[...listed.values()].filter((r) => !seen.has(r.runId) && !store.runs.has(r.runId)).map((r) => summaryRow(r)),
+    ...opened.filter((run) => !store.runs.has(run.runId)).map((run) => railRun(run, true)),
   ];
 }
 
@@ -901,6 +951,8 @@ function summaryRow(summary: RunSummaryView, dispatchedBy = summary.dispatchedBy
     settled: true,
     ...(summary.reason !== undefined ? { reason: summary.reason } : {}),
     ...(dispatchedBy ? { dispatchedBy } : {}),
+    ...(summary.endedAt !== undefined ? { endedAt: summary.endedAt } : {}),
+    ...(summary.incidents ? { incidents: summary.incidents } : {}),
   };
 }
 
@@ -1228,321 +1280,136 @@ export function selectedRunStarter(store: Store): string | null {
   return `started by ${by.via}/${by.name}${shown}${behalf}`;
 }
 
-// ---- The run's record: Usage, Incidents, Workspaces (ADR-0087) ----------------------------------
-// The lines say what `jr2 status` says, in its words. Each name and text of the record is data of
-// the run, a Sandbox, a provider or the cluster: it goes through `shownText` and is shown as a text
-// node. No function here throws on data that is out of its shape.
-
-/** The most characters of one name or text that a line of the record shows. */
-const SHOWN_TEXT = 300;
-
-/** A name or text of the run's record, safe to show: a string cut to `max` characters, with each
- *  control character, line separator and direction override as U+FFFD, so it cannot reorder what
- *  the page shows. The same replacement as `shownText` of `jr2 status`. A value that is not a string
- *  is `?`. */
-export function shownText(v: unknown, max = SHOWN_TEXT): string {
-  if (typeof v !== "string") return "?";
-  const cut = [...v].slice(0, max).join("");
-  return (
-    cut.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\ufffd") +
-    (cut.length < v.length ? "…" : "")
-  );
-}
-
-/** A byte count as a Size is written: `1.9Gi`, `512Mi`. A value that is not a finite number of 0
- *  or more is `?`. */
-export function memorySize(bytes: unknown): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "?";
-  const gi = bytes / 2 ** 30;
-  if (gi >= 1) return `${Math.round(gi * 10) / 10}Gi`;
-  return `${Math.round(bytes / 2 ** 20)}Mi`;
-}
-
-/** A count of the record, as a whole number with all its digits (no exponent), or `?`. */
-const count = (n: unknown): string =>
-  typeof n === "number" && Number.isFinite(n) ? BigInt(Math.trunc(n)).toString() : "?";
-
-/** A count of the record with its noun: the singular for 1, else the plural. */
-const counted = (n: unknown, one: string, many: string): string => {
-  const shown = count(n);
-  return `${shown} ${shown === "1" ? one : many}`;
-};
-
-/** A cost in US dollars as `jr2 status` prints it: `$` and 4 decimals (`$0.0005`), a half rounded
- *  up. A cost above 0 that rounds to 0 is `<$0.0001`. A value that is not a finite number of 0 or
- *  more is `$?`. */
-export function money(cost: unknown): string {
-  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return "$?";
-  // A cost is a sum of floats: 0.00045 is a little below 4.5 ten-thousandths. The step to 15
-  // significant digits removes that error before the round, so a half rounds up.
-  const tenThousandths = Math.round(Number((cost * 1e4).toPrecision(15)));
-  if (cost > 0 && tenThousandths === 0) return "<$0.0001";
-  // The text comes from the whole number of ten-thousandths, with no division: a division adds
-  // float noise, and `toFixed` writes an exponent from 1e21.
-  const digits = BigInt(tenThousandths).toString().padStart(5, "0");
-  return `$${digits.slice(0, -4)}.${digits.slice(-4)}`;
-}
-
-/** The tokens and the cost of one part of a run's Usage. When the Usage is not complete the cost is
- *  a lower bound: `at least $<cost>`, or `more than $0` for a cost above 0 that rounds to 0. */
-function usageParts(u: Partial<ModelUsageView>, complete = true): string {
-  const shown = money(u.cost);
-  const cost = complete ? shown : shown === "<$0.0001" ? "more than $0" : `at least ${shown}`;
-  return (
-    `${count(u.input)} in, ${count(u.output)} out, ` +
-    `${count(u.cacheRead)} cache read, ${count(u.cacheWrite)} cache write, ${cost}`
-  );
-}
-
-/** A value of the record that is an object, or undefined. */
-function objectOf<T>(v: unknown): T | undefined {
-  return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as T) : undefined;
-}
-
-/** The objects of a list of the record; none when it is not a list. */
-function objectsOf<T>(v: unknown): T[] {
-  return Array.isArray(v) ? v.filter((x): x is T => objectOf<T>(x) !== undefined) : [];
-}
-
-/** The run page's lines of a run's Usage (ADR-0087). `total`: the sum of the run, its tokens in,
- *  out, read from the provider's cache and written to it, and its cost; while the Usage is not
- *  complete the cost is a lower bound and the line says why: `(<n> Submissions not known)`, or,
- *  when no Submission is not known, `(a Settlement is not read yet)`. `rows`: one line for each
- *  Agent and model, `<Agent> on <model>: …`, in the order of the record, with its count of
- *  Submissions; then `other Agents: …` for the Usage past the bound of the rows. */
-export function usageLines(raw: unknown): { total: string; rows: string[] } | null {
-  const u = objectOf<Partial<UsageView>>(raw);
-  if (!u) return null;
-  const complete = u.complete === true;
-  const unknown = typeof u.unknown === "number" && Number.isFinite(u.unknown) && u.unknown > 0 ? u.unknown : 0;
-  const why = complete
-    ? ""
-    : unknown > 0
-      ? ` (${counted(unknown, "Submission", "Submissions")} not known)`
-      : " (a Settlement is not read yet)";
-  const rows = objectsOf<Partial<UsageView["by"][number]>>(u.by).map(
-    (r) =>
-      `${shownText(r.agent)} on ${shownText(r.model)}: ${usageParts(r)}, ` +
-      counted(r.submissions, "Submission", "Submissions"),
-  );
-  const rest = objectOf<Partial<NonNullable<UsageView["rest"]>>>(u.rest);
-  if (rest) rows.push(`other Agents: ${usageParts(rest)}, ${counted(rest.submissions, "Submission", "Submissions")}`);
-  return { total: `${usageParts(u, complete)}${why}`, rows };
-}
-
-/** The facts of one Incident's kind, as the parts of its line. A kind that this page does not know
- *  (a newer Orchestrator's) has none. */
-function incidentFacts(i: IncidentView): string[] {
-  const facts: string[] = [];
-  const message = (m: unknown) => (m !== undefined ? [shownText(m)] : []);
-  switch (i.kind) {
-    case "memory-kill": {
-      if (i.peak !== undefined) {
-        facts.push(`peak ${shownText(i.peak, 32)}${i.limit !== undefined ? ` of ${shownText(i.limit, 32)}` : ""}`);
-      } else if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
-      const top = objectsOf<{ name?: unknown; bytes?: unknown }>(i.top).slice(0, 5);
-      if (top.length) facts.push(`top ${top.map((p) => `${shownText(p.name, 64)} ${memorySize(p.bytes)}`).join(", ")}`);
-      break;
-    }
-    case "kernel-kill":
-      if (i.processes !== undefined) facts.push(counted(i.processes, "process", "processes"));
-      if (i.cause !== undefined) facts.push(`cause ${shownText(i.cause, 32)}`);
-      if (i.limit !== undefined) facts.push(`limit ${shownText(i.limit, 32)}`);
-      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
-      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
-      break;
-    case "sandbox-lost":
-      facts.push(`reason ${shownText(i.reason)}`, ...message(i.message));
-      break;
-    case "sandbox-replaced":
-      facts.push(...message(i.message));
-      break;
-    case "harness-restart":
-      if (i.harness === "instance") facts.push("the Instance Harness");
-      if (i.reason !== undefined) facts.push(`reason ${shownText(i.reason)}`);
-      if (i.exitCode !== undefined) facts.push(`exit ${count(i.exitCode)}`);
-      break;
-    case "runaway":
-      facts.push(i.reroll === true ? "the Agent may try again" : "the Agent may not try again", ...message(i.message));
-      break;
-    case "provider-error":
-      facts.push(i.limit === true ? "provider limit" : "not a provider limit", ...message(i.message));
-      break;
-  }
-  return facts;
-}
-
-/** The run page's line of each Incident (ADR-0087), in the order of the record: its kind, its
- *  Workspace, its Agent and the facts of its kind — for a memory kill, the peak against the limit
- *  and the processes that held the most memory. */
-export function incidentLines(raw: unknown): string[] {
-  return objectsOf<IncidentView>(raw).map((i) => {
-    const where =
-      (i.workspace !== undefined ? ` in ${shownText(i.workspace)}` : "") +
-      (i.agent !== undefined ? ` (${shownText(i.agent)})` : "");
-    const facts = incidentFacts(i);
-    return `${shownText(i.kind, 64)}${where}${facts.length ? `: ${facts.join("; ")}` : ""}`;
-  });
-}
-
-/** Each kind of Incident, in the order that `jr2 status` names them — mirrors `INCIDENT_KINDS` in
- *  incidents.ts. */
-const INCIDENT_KINDS = [
-  "memory-kill",
-  "kernel-kill",
-  "sandbox-lost",
-  "sandbox-replaced",
-  "harness-restart",
-  "runaway",
-  "provider-error",
-  "orchestrator-restart",
-];
-
-/** How many Incidents of each kind the bound dropped (ADR-0087), in the order of the kinds, as one
- *  line. Null when it dropped none. */
-export function droppedLine(raw: unknown): string | null {
-  const dropped = objectOf<Record<string, unknown>>(raw);
-  if (!dropped) return null;
-  const rank = (k: string) => (INCIDENT_KINDS.includes(k) ? INCIDENT_KINDS.indexOf(k) : INCIDENT_KINDS.length);
-  const parts = Object.entries(dropped)
-    .filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]) && e[1] > 0)
-    .sort((a, b) => rank(a[0]) - rank(b[0]))
-    .map(([kind, n]) => `${count(n)} ${shownText(kind, 64)}`);
-  return parts.length ? `incidents dropped: ${parts.join(", ")}; the run keeps the newest 50` : null;
-}
-
-/** The run page's line of each Workspace's figures (ADR-0087): the peak of the Sandbox container
- *  against its limit, and the refusals of its `proxy`. `not final` while the read before the
- *  Sandbox's delete has not come. */
-export function workspaceLines(raw: unknown): string[] {
-  return objectsOf<WorkspaceFiguresView>(raw).map((w) => {
-    const limit = w.containerLimitBytes !== undefined ? ` of ${memorySize(w.containerLimitBytes)}` : "";
-    const memory =
-      w.peakBytes !== undefined ? `peak ${memorySize(w.peakBytes)}${limit} (sandbox container)` : "no peak reported";
-    const refusals =
-      w.egressRefusals !== undefined || w.dnsRefusals !== undefined || w.dialGuardRefusals !== undefined
-        ? `${counted(w.egressRefusals ?? 0, "Egress list refusal", "Egress list refusals")}, ` +
-          `${counted(w.dnsRefusals ?? 0, "DNS refusal", "DNS refusals")}, ` +
-          `${counted(w.dialGuardRefusals ?? 0, "dial guard refusal", "dial guard refusals")} of proxy`
-        : "no refusals reported";
-    return `${shownText(w.workspace)}: ${memory}, ${refusals}${w.final === true ? "" : ", not final"}`;
-  });
-}
-
-/** The part of a `GET /runs/:id` answer that the run page shows of the run's record (ADR-0087), or
- *  null when the answer has none of it. Each field is kept only when it has its kind of value. */
-export function recordOf(body: unknown): RunRecordView | null {
-  const b = objectOf<Record<string, unknown>>(body);
-  if (!b) return null;
-  const record: RunRecordView = {};
-  const usage = objectOf<UsageView>(b.usage);
-  if (usage) record.usage = usage;
-  if (Array.isArray(b.incidents) && b.incidents.length) record.incidents = b.incidents as IncidentView[];
-  const dropped = objectOf<Record<string, number>>(b.incidentsDropped);
-  if (dropped) record.incidentsDropped = dropped;
-  if (Array.isArray(b.workspaces) && b.workspaces.length) record.workspaces = b.workspaces as WorkspaceFiguresView[];
-  return Object.keys(record).length ? record : null;
-}
-
-/** What the run page shows of the SELECTED run's record (ADR-0087): the lines of its Usage, its
- *  Incidents (with the line of the dropped ones last) and its Workspaces' figures. Null when the
- *  page does not know any of it: no live credential with `read`, or a record that holds none. */
-export function selectedRunRecord(
-  store: Store,
-): { usage: { total: string; rows: string[] } | null; incidents: string[]; workspaces: string[] } | null {
-  if (store.selectedRunId === null) return null;
-  const record = store.records.get(store.selectedRunId);
-  if (!record) return null;
-  const dropped = droppedLine(record.incidentsDropped);
-  return {
-    usage: usageLines(record.usage),
-    incidents: [...incidentLines(record.incidents), ...(dropped ? [dropped] : [])],
-    workspaces: workspaceLines(record.workspaces),
-  };
-}
-
-/** The most times that the page reads an ended run again for the facts that come after its end
- *  (ADR-0087). At one read for each snapshot of the fleet (10 s), that is two minutes: more than the
- *  bound of a read of a swept Submission's Settlement (25 s) and of the read before a Sandbox's
- *  delete. */
-export const REREAD_LIMIT = 12;
-
-/** Whether the page reads the SELECTED run again at a snapshot of the fleet, after `reads` such
- *  reads of it: only while the run is not live (a live run is read again at each of its frames),
- *  its Usage is not complete or a Workspace's figures are not final, and `reads` is below
- *  {@link REREAD_LIMIT}. A Submission whose Usage is not known stays so, and a lost Sandbox gets
- *  no final read: the limit is what stops the reads of such a run. */
-export function rereadSelected(store: Store, reads: number): boolean {
-  const id = store.selectedRunId;
-  if (id === null || store.runs.has(id) || reads >= REREAD_LIMIT) return false;
-  const record = store.records.get(id);
-  if (!record) return false;
-  const usage = objectOf<Partial<UsageView>>(record.usage);
-  return (
-    (usage !== undefined && usage.complete !== true) ||
-    objectsOf<WorkspaceFiguresView>(record.workspaces).some((w) => w.final !== true)
-  );
-}
-
 // ---- The kept conversations (ADR-0023, ADR-0032) ------------------------------------------------
 
-/** One tab of the bottom drawer: an Agent slot of the selected run, a dot when its Turn is open,
- *  and whether a Steering message can go to it. */
-export type SlotTab = { slot: string; open: boolean; steerable: boolean };
+/** One tab of the conversations drawer: an Agent slot of the selected run, how many conversations it
+ *  has, a dot when its Turn is open, and whether a Steering message can go to it. `label`: the
+ *  Agent's name, or the whole slot when two slots have one Agent's name. */
+export type SlotTab = { slot: string; label: string; count: number; open: boolean; steerable: boolean };
 
 /** A conversation's slot: the ledger's slot, else the Agent's name. */
-function slotOf(row: ConversationRow): string {
+export function slotOf(row: ConversationRow): string {
   return row.slot ?? row.agent;
 }
 
-/** The bottom drawer's tabs: each Agent slot of the selected run, in the order its first
- *  conversation began, then the slots that `GET /runs/:id/agents` names and no conversation has
- *  yet. */
-export function slotTabs(store: Store): SlotTab[] {
-  const talk = store.talk;
-  if (!talk) return [];
-  const tabs = new Map<string, SlotTab>();
-  for (const row of talk.rows) {
-    const slot = slotOf(row);
-    const tab = tabs.get(slot) ?? { slot, open: false, steerable: false };
-    tab.open ||= row.open;
-    tabs.set(slot, tab);
-  }
-  for (const line of talk.agents) {
-    const tab = tabs.get(line.agent) ?? { slot: line.agent, open: false, steerable: false };
-    tab.open ||= line.open;
-    tab.steerable = line.steerable;
-    tabs.set(line.agent, tab);
-  }
-  return [...tabs.values()];
+/** The Agent's name of a slot: its last segment. */
+export function agentOf(slot: string): string {
+  return slot.slice(slot.lastIndexOf("/") + 1);
 }
 
-/** The slot that the bottom drawer shows: the one the person chose while the run has it, else the
+/** The conversations drawer's tabs: each Agent slot of the selected run, in the order its first
+ *  conversation began; then the slots that `GET /runs/:id/agents` names and no conversation has yet;
+ *  then `declared`, the Agents of the Machine that the run has no conversation of. */
+export function slotTabs(store: Store, declared: ReadonlyArray<{ slot: string; agent: string }> = []): SlotTab[] {
+  const talk = store.talk;
+  if (!talk) return [];
+  const tabs = new Map<string, Omit<SlotTab, "label">>();
+  const tabOf = (slot: string) => {
+    const tab = tabs.get(slot) ?? { slot, count: 0, open: false, steerable: false };
+    tabs.set(slot, tab);
+    return tab;
+  };
+  for (const row of talk.rows) {
+    const tab = tabOf(slotOf(row));
+    tab.count++;
+    tab.open ||= row.open;
+  }
+  for (const line of talk.agents) {
+    const tab = tabOf(line.agent);
+    tab.open ||= line.open;
+    tab.steerable = line.steerable;
+  }
+  // `*` is a slot of no run: the Agent of a spawned child Machine, which a run names by its own id.
+  const named = new Set([...tabs.keys()].map(agentOf));
+  for (const { slot, agent } of declared) if (!slot.includes("*") || !named.has(agent)) tabOf(slot);
+  const uses = new Map<string, number>();
+  for (const slot of tabs.keys()) uses.set(agentOf(slot), (uses.get(agentOf(slot)) ?? 0) + 1);
+  return [...tabs.values()].map((t) => ({ ...t, label: uses.get(agentOf(t.slot)) === 1 ? agentOf(t.slot) : t.slot }));
+}
+
+/** The slot that the drawer shows: the chosen conversation's, else the one the person chose, else the
  *  first slot with an open Turn, else the first slot. Null when the run has none. */
 export function activeSlot(store: Store): string | null {
+  const { slot, conversation } = store.bottom;
+  const row = store.talk?.rows.find((r) => r.instanceId === conversation);
+  if (row) return slotOf(row);
+  if (slot !== null) return slot;
   const tabs = slotTabs(store);
-  const chosen = store.bottom.slot;
-  if (chosen !== null && tabs.some((t) => t.slot === chosen)) return chosen;
   return (tabs.find((t) => t.open) ?? tabs[0])?.slot ?? null;
 }
 
-/** One conversation of a slot as the drawer shows it: its row, the entries read so far, and how
- *  its stream ended, if it did. */
-export type SlotConversation = {
-  row: ConversationRow;
-  entries: ConversationEntry[];
-  ended?: { cut: boolean; swept?: string };
+/** The conversations of `slot`, the first first. */
+export function slotRows(store: Store, slot: string | null): ConversationRow[] {
+  return slot === null ? [] : (store.talk?.rows.filter((row) => slotOf(row) === slot) ?? []);
+}
+
+/** The conversation that a list shows when nobody chose one: the newest with an open Turn, else the
+ *  newest. */
+export function newestOf(rows: readonly ConversationRow[]): ConversationRow | null {
+  return rows.filter((row) => row.open).at(-1) ?? rows.at(-1) ?? null;
+}
+
+/** The conversation that the drawer shows: the chosen one while the run has it, else the newest of
+ *  the slot. Null when the slot has none. */
+export function activeConversation(store: Store): ConversationRow | null {
+  const rows = slotRows(store, activeSlot(store));
+  return rows.find((row) => row.instanceId === store.bottom.conversation) ?? newestOf(rows);
+}
+
+/** How many of `rows` ended with a fault. */
+export function faultsOf(rows: readonly ConversationRow[]): number {
+  return rows.filter((row) => turnEnd(row)?.tone === "bad").length;
+}
+
+// ---- The address (ADR-0032) ---------------------------------------------------------------------
+
+/** The address of what the page shows: the Workflow, the run, and the conversation while the drawer
+ *  is open. Until the run's conversations are read, the chosen one stays in the address. */
+export function addressOf(store: Store): Address {
+  const shown = store.talk?.rows.length ? (activeConversation(store)?.instanceId ?? null) : store.bottom.conversation;
+  return {
+    workflow: store.workflow,
+    runId: store.selectedRunId,
+    conversation: store.bottom.open ? shown : null,
+  };
+}
+
+// ---- The run bar --------------------------------------------------------------------------------
+
+/** What the run bar says of the selected run, above the graph. Each guarded fact is null for a
+ *  Caller with no `read`. */
+export type RunFacts = {
+  runId: string;
+  live: boolean;
+  /** Null when the page does not know it: an ended run, and a Caller with no `read`. */
+  status: string | null;
+  incidents: number;
+  conversations: number | null;
+  took: string | null;
+  tokens: string | null;
 };
 
-/** The conversations of `slot`, the first first: a slot whose conversation began again (a new
- *  conversation after a fault, ADR-0057) has more than one. */
-export function slotConversations(store: Store, slot: string | null): SlotConversation[] {
-  const talk = store.talk;
-  if (!talk || slot === null) return [];
-  return talk.rows
-    .filter((row) => slotOf(row) === slot)
-    .map((row) => {
-      const ended = talk.ended.get(row.instanceId);
-      return { row, entries: talk.entries.get(row.instanceId) ?? [], ...(ended ? { ended } : {}) };
-    });
+/** The selected run's `GET /runs` summary, when the listing has it. */
+function selectedSummary(store: Store): RunSummaryView | undefined {
+  return listedEnded(store).find((r) => r.runId === store.selectedRunId);
+}
+
+export function runFacts(store: Store, now: number): RunFacts | null {
+  const runId = store.selectedRunId;
+  if (runId === null) return null;
+  const live = store.runs.has(runId);
+  const summary = selectedSummary(store);
+  const record = store.records.get(runId);
+  const started = record?.startedAt ?? summary?.startedAt;
+  const ended = live ? now : Date.parse(record?.endedAt ?? summary?.endedAt ?? "");
+  return {
+    runId,
+    live,
+    status: selectedRun(store)?.status ?? summary?.status ?? null,
+    incidents: record ? incidentCount(record) : (summary?.incidents ?? 0),
+    conversations:
+      store.talk && grantOpens(store.caller?.may.read, store.workflow ?? "") ? store.talk.rows.length : null,
+    took: started === undefined ? null : duration(ended - Date.parse(started)),
+    tokens: usageView(record?.usage)?.tokens ?? null,
+  };
 }

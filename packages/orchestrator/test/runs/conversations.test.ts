@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -17,6 +18,7 @@ import {
   deleteOrphanConversations,
   guardSpace,
   quantityBytes,
+  titleOf,
   type SentEntry,
 } from "../../src/runs/conversations.ts";
 import { createApp } from "../../src/server/http.ts";
@@ -254,9 +256,9 @@ test("the space guard deletes the conversations of ended runs, the oldest first,
   assert.deepEqual(result, ["b", "c"], "a is live and is passed; b and c are the oldest ended runs");
   assert.deepEqual(swept, ["b", "c"]);
   assert.equal(store.full, false);
-  assert.deepEqual(store.list("b"), [
-    { agent: "coder", instanceId: "b/root/coder", bytes: 0, cut: false, swept: "no space" },
-  ]);
+  const { startedAt, ...left } = store.list("b")[0]!;
+  assert.ok(Number.isFinite(Date.parse(startedAt)), "a swept conversation still says when it started");
+  assert.deepEqual(left, { agent: "coder", instanceId: "b/root/coder", bytes: 0, cut: false, swept: "no space" });
   assert.equal(store.entries("b/root/coder", -1, 10).length, 0);
   assert.deepEqual(store.sweptRuns(["a", "b", "c", "d"]), new Set(["b", "c"]));
   // A swept conversation keeps nothing more.
@@ -369,7 +371,14 @@ test("only the control token of the ledger's pod, for the ledger's slot, writes 
     await new Promise((r) => setTimeout(r, 5));
   }
   const place = await host.conversationPlace(iid);
-  assert.deepEqual(place, { runId, live: true, agent: "coder", sandbox: "ws-1", slot: "root/coder" });
+  assert.deepEqual(place, {
+    runId,
+    live: true,
+    agent: "coder",
+    sandbox: "ws-1",
+    slot: "root/coder",
+    paths: [["0.wf.work"]],
+  });
 
   const ok = await app.request(path, batch([entry(0), entry(1)], controlToken(KEY, "ws-1")));
   assert.equal(ok.status, 200);
@@ -413,7 +422,7 @@ test("`read` lists and reads a run's conversations; another Workflow's reader is
   const list = await app.request(`/runs/${runId}/conversations`, bearer(READER));
   assert.equal(list.status, 200);
   const [row] = (await list.json()) as Array<Record<string, unknown>>;
-  assert.deepEqual(Object.keys(row!), ["agent", "slot", "instanceId", "open", "bytes", "cut"]);
+  assert.deepEqual(Object.keys(row!), ["agent", "slot", "instanceId", "startedAt", "paths", "open", "bytes", "cut"]);
   assert.equal(row!.agent, "coder");
   assert.equal(row!.instanceId, iid);
   assert.equal(row!.open, true, "its Turn is registered");
@@ -491,13 +500,16 @@ test("a batch that comes after the run ended is placed by the stored run and kep
   await placed(host, iid);
   await host.cancel(runId, { keep: false });
   await waitFor(() => host.status(runId) === undefined);
-  assert.deepEqual(await host.conversationPlace(iid), {
+  const { ended, ...place } = (await host.conversationPlace(iid))!;
+  assert.deepEqual(place, {
     runId,
     live: false,
     agent: "coder",
     sandbox: "ws-1",
     slot: "root/coder",
+    paths: [["0.wf.work"]],
   });
+  assert.equal(ended?.cause, "aborted", "the cancel ended the Turn");
   const path = `/agents/${encodeURIComponent(iid)}/conversation`;
   const late = await app.request(path, batch([entry(0), entry(1)], controlToken(KEY, "ws-1")));
   assert.equal(late.status, 200);
@@ -535,6 +547,71 @@ test("a reader of one Workflow cannot follow another Workflow's conversation thr
       .status,
     403,
   );
+});
+
+test("a conversation's title is the first line of its first prompt that is the task's own words", () => {
+  assert.equal(
+    titleOf("\n<jr2-turn>\nNotice: the Sandbox is new\nReview package `core`.\nMore"),
+    "Review package `core`.",
+  );
+  assert.equal(titleOf("Steering message from a Caller\n> stop\n\nDo it"), "Do it");
+  assert.equal(titleOf("<jr2-turn>\n</jr2-turn>"), undefined);
+  assert.equal(titleOf("x".repeat(200)), `${"x".repeat(160)}…`);
+  const store = memoryStore();
+  const prompt = (seq: number, text: string): SentEntry => ({ ...entry(seq, text), kind: "prompt" });
+  store.append("r1", "r1/root/coder", "coder", [entry(0)]);
+  assert.equal(store.list("r1")[0]!.title, undefined, "no prompt is kept yet");
+  store.append("r1", "r1/root/coder", "coder", [prompt(1, "the task"), prompt(2, "a nudge")]);
+  store.append("r1", "r1/root/coder", "coder", [prompt(3, "a later Turn")]);
+  assert.equal(store.list("r1")[0]!.title, "the task");
+  store.close();
+});
+
+test("a file from before the `title` column gets its titles at the next boot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-titles-"));
+  try {
+    const path = join(dir, "conversations.db");
+    const old = new ConversationStore(path);
+    old.init();
+    old.append("r1", "r1/root/coder", "coder", [{ ...entry(0, "the task"), kind: "prompt" }]);
+    old.append("r1", "r1/root/other", "other", [entry(0)]);
+    old.close();
+    const raw = new DatabaseSync(path);
+    raw.exec("ALTER TABLE conversations DROP COLUMN title");
+    raw.close();
+    const store = new ConversationStore(path);
+    store.init();
+    assert.deepEqual(
+      store.list("r1").map((c) => [c.agent, c.title]),
+      [
+        ["coder", "the task"],
+        ["other", undefined],
+      ],
+    );
+    store.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a row says how its newest Turn ended: the pick by name, after the run ended too (ADR-0032)", async () => {
+  const { app, iid, runId, host } = await rig();
+  await placed(host, iid);
+  await app.request(`/agents/${encodeURIComponent(iid)}/conversation`, batch([entry(0)], controlToken(KEY, "ws-1")));
+  const rows = async () =>
+    (await (await app.request(`/runs/${runId}/conversations`, bearer(READER))).json()) as Array<
+      Record<string, unknown> & { ended?: { cause: string; at: string; pick?: string } }
+    >;
+  assert.equal((await rows())[0]!.ended, undefined, "the Turn is open");
+  host.sendToAgent(iid, { type: "finish" });
+  await waitFor(() => host.status(runId) === undefined);
+  const [row] = await rows();
+  assert.equal(row!.open, false);
+  assert.equal(row!.ended?.cause, "pick");
+  assert.equal(row!.ended?.pick, "finish");
+  const status = (await (await app.request(`/runs/${runId}`, bearer(READER))).json()) as Record<string, string>;
+  assert.equal(status.status, "done");
+  assert.ok(Date.parse(status.endedAt!) >= Date.parse(status.startedAt!), "an ended run says when it ended");
 });
 
 test("a follow of an open conversation ends when the host closes, so the server can close", async () => {

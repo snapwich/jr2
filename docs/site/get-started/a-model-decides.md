@@ -295,7 +295,7 @@ Type the token in the `Caller token` box. Push Enter. The badge after the box sh
 Click `triage` in the Fleet rail on the left. The center shows the Machine of `triage`, with its states and transitions.
 Click the run in the rail. The Console lights the state of the run, `clarify`.
 
-Click the `Attention` tab in the drawer on the right. It has one card for the Gate:
+Click the `Attention` tab in the panel on the right. It has one card for the Gate:
 
 - The card starts with `⚑ clarify`, then `triage` and the first 8 characters of the run id.
 - Under `question`, it shows the question of the Agent.

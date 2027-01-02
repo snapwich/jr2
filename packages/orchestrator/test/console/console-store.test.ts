@@ -19,19 +19,8 @@ import {
   dispatchStrip,
   dispatchedStrip,
   docSeats,
-  droppedLine,
-  incidentLines,
-  memorySize,
-  money,
-  recordOf,
-  rereadSelected,
-  selectedRunRecord,
-  shownText,
-  usageLines,
-  workspaceLines,
-  REREAD_LIMIT,
-  type RunRecordView,
-  type UsageView,
+  activeConversation,
+  addressOf,
   fleetEntries,
   fleetRuns,
   callerLabel,
@@ -53,7 +42,8 @@ import {
   olderAssemblyMark,
   selectedDocSource,
   selectedRunDrift,
-  slotConversations,
+  runFacts,
+  slotRows,
   slotTabs,
   type CallerView,
   type RunSummaryView,
@@ -246,7 +236,7 @@ test("selecting the already-selected workflow changes nothing — popstate re-fi
   assert.equal(applyFrame(store, { kind: "select", workflow: "wf" }), store);
 });
 
-test("`selectRun` is unvalidated — a card click can point at a run the new feed has not delivered yet", () => {
+test("a chosen run stays selected — a card click or a link can name a run that the page does not know", () => {
   let store = fold({ kind: "select", workflow: "wf" }, { kind: "selectRun", runId: "coming" });
   assert.equal(store.selectedRunId, "coming");
 
@@ -254,10 +244,70 @@ test("`selectRun` is unvalidated — a card click can point at a run the new fee
   store = applyFrame(store, { kind: "runs", runs: [run("coming"), run("other")] });
   assert.equal(store.selectedRunId, "coming");
 
-  // Or denies it: the run is gone (or never was), and the selection moves on rather than pinning
-  // the diagram to a run no frame will ever mention again.
+  // Or does not mention it: it ended, or jr2 has no such run. The address names it, so the page says
+  // what it knows of it, and does not show another run under that address.
   store = applyFrame(store, { kind: "runs", runs: [run("other")] });
-  assert.equal(store.selectedRunId, "other");
+  assert.equal(store.selectedRunId, "coming");
+  assert.equal(selectedRun(store), null);
+
+  // The choice of no run is the Machine alone: a run that starts does not take the page.
+  store = fold({ kind: "select", workflow: "wf", runId: null }, { kind: "runs", runs: [run("a")] });
+  assert.equal(store.selectedRunId, null);
+  store = applyFrame(store, { kind: "select", workflow: "wf", runId: "a" });
+  assert.equal(store.selectedRunId, "a", "an address moves the run of the same Workflow");
+  assert.equal(applyFrame(store, { kind: "select", workflow: "wf" }), store, "no run named: nothing moves");
+});
+
+test("the address says what the page shows, and the page shows what an address says", () => {
+  const rows = [
+    row("a/root/coder/1", "root/coder"),
+    row("a/root/coder/2", "root/coder"),
+    row("a/root/qa/3", "root/qa"),
+  ];
+  const at = { workflow: "wf", runId: "a", conversation: "a/root/coder/1" };
+  // A link, before the credential and the feed: nothing that it names is lost.
+  let store = fold({ kind: "select", ...at });
+  assert.deepEqual(addressOf(store), at);
+  store = [...unlocked, { kind: "runs", runs: [] } as Frame].reduce(applyFrame, store);
+  store = applyFrame(store, { kind: "conversations", runId: "a", rows });
+  assert.deepEqual(addressOf(store), at);
+  assert.equal(activeConversation(store)?.instanceId, "a/root/coder/1");
+  assert.equal(activeSlot(store), "root/coder");
+
+  store = applyFrame(store, { kind: "bottom", slot: "root/qa" });
+  assert.equal(addressOf(store).conversation, "a/root/qa/3", "an Agent's tab is its newest conversation");
+  store = applyFrame(store, { kind: "bottom", conversation: "a/root/coder/2" });
+  assert.equal(activeSlot(store), "root/coder", "a conversation names its Agent");
+  assert.equal(addressOf(applyFrame(store, { kind: "bottom", open: false })).conversation, null);
+  assert.equal(
+    addressOf(applyFrame(store, { kind: "bottom", conversation: "a/root/coder/9" })).conversation,
+    "a/root/coder/2",
+    "a conversation that the run does not have: the newest",
+  );
+
+  // Another run of the Workflow: the drawer stays open, on that run's own conversations.
+  const other = applyFrame(store, { kind: "selectRun", runId: "b" });
+  assert.deepEqual(addressOf(other), { workflow: "wf", runId: "b", conversation: null });
+  assert.equal(other.bottom.open, true);
+  // Back to an address with no conversation closes it.
+  assert.equal(
+    applyFrame(store, { kind: "select", workflow: "wf", runId: "a", conversation: null }).bottom.open,
+    false,
+  );
+});
+
+test("the run of an address is read although the rail's page does not list it", () => {
+  let store = fold({ kind: "select", workflow: "wf", runId: "old" }, ...unlocked, { kind: "runs", runs: [run("b")] });
+  store = applyFrame(store, { kind: "history", workflow: "wf", runs: [ended("e")] });
+  store = applyFrame(store, { kind: "endedStatus", status: run("old", "done") });
+  assert.equal(selectedRun(store)?.status, "done");
+  assert.deepEqual(
+    runList(store).map((r) => r.runId),
+    ["b", "e", "old"],
+  );
+  store = applyFrame(store, { kind: "record", runId: "old", record: { incidents: [{ kind: "runaway" }] } });
+  store = applyFrame(store, { kind: "runs", runs: [] });
+  assert.equal(store.records.size, 1, "a feed that attaches again does not drop its record");
 });
 
 // ---- The fleet (rail snapshots + folding) -------------------------------------------------------
@@ -1112,11 +1162,11 @@ test("an ended run opened from the rail stays selected, and its last status ligh
   const live = applyFrame(store, { kind: "endedStatus", status: run("a", "done") });
   assert.equal(live.settled.has("a"), false, "the feed speaks for a live run, not this read");
   const stranger = applyFrame(store, { kind: "endedStatus", status: run("zz", "done") });
-  assert.equal(stranger.settled.has("zz"), false, "a run the rail does not list is not held");
+  assert.equal(stranger.settled.has("zz"), false, "a run that is not listed and not chosen is not held");
   assert.equal(stranger.opened.has("zz"), false);
 });
 
-test("an ended run read with `read` goes with the credential: no row, no selection, no lit state", () => {
+test("an ended run read with `read` goes with the credential: no row, no lit state, and a login comes back to it", () => {
   let store = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
@@ -1128,8 +1178,9 @@ test("an ended run read with `read` goes with the credential: no row, no selecti
   assert.equal(store.settled.has("old1"), false, "held apart from the runs the page watched end");
   store = applyFrame(store, { kind: "token", state: "invalid" });
   assert.deepEqual(runList(store), []);
-  assert.equal(store.selectedRunId, null, "the selection does not stay on a run the page may not show");
   assert.equal(selectedRun(store), null);
+  assert.equal(store.opened.size, 0);
+  assert.equal(store.selectedRunId, "old1", "the address still names it");
 });
 
 test("a change of Caller drops what the old one read: a Caller without `read` sees live runs only", () => {
@@ -1163,7 +1214,8 @@ test("a change of Caller drops what the old one read: a Caller without `read` se
   assert.equal(store.history, null);
   assert.equal(store.opened.size, 0);
   assert.equal(store.waiting.size, 0);
-  assert.equal(store.selectedRunId, "live1", "the selection moves to a run the page can show");
+  assert.equal(store.selectedRunId, "old1", "a chosen run stays, with nothing that the old Caller read");
+  assert.equal(selectedRun(store), null);
 
   const same = fold(
     { kind: "select", workflow: "wf" },
@@ -1330,25 +1382,42 @@ test("one tab for each Agent slot, a dot where a Turn is open, steerable as `GET
       ],
     },
   );
-  assert.deepEqual(slotTabs(store), [
-    { slot: "plan/planner", open: false, steerable: false },
-    { slot: "code/coder", open: true, steerable: true },
-    { slot: "review/reviewer", open: false, steerable: true },
-  ]);
+  const tabs = [
+    { slot: "plan/planner", label: "planner", count: 2, open: false, steerable: false },
+    { slot: "code/coder", label: "coder", count: 1, open: true, steerable: true },
+    { slot: "review/reviewer", label: "reviewer", count: 0, open: false, steerable: true },
+  ];
+  assert.deepEqual(slotTabs(store), tabs);
+  // The Agents of the Machine that the run has no conversation of are tabs too.
+  const declared = [
+    { slot: "code/coder", agent: "coder" },
+    { slot: "other/coder", agent: "coder" },
+    { slot: "*/planner", agent: "planner" },
+    { slot: "*/writer", agent: "writer" },
+  ];
+  assert.deepEqual(
+    slotTabs(store, declared).map((t) => [t.label, t.count]),
+    [
+      ["planner", 2],
+      ["code/coder", 1],
+      ["reviewer", 0],
+      ["other/coder", 0],
+      ["writer", 0],
+    ],
+    "two slots with one Agent's name show the whole slot",
+  );
   assert.equal(activeSlot(store), "code/coder", "with no choice, the slot whose Turn is open");
   const chosen = applyFrame(store, { kind: "bottom", open: true, slot: "plan/planner" });
   assert.equal(activeSlot(chosen), "plan/planner");
   assert.equal(chosen.bottom.open, true);
   assert.deepEqual(
-    slotConversations(chosen, "plan/planner").map((c) => c.row.instanceId),
+    slotRows(chosen, "plan/planner").map((row) => row.instanceId),
     ["a/plan/planner", "a/plan/planner#2"],
-    "a slot whose conversation began again shows each, the first first",
+    "a slot with more than one conversation has each, the first first",
   );
-  assert.equal(
-    activeSlot(applyFrame(chosen, { kind: "bottom", slot: "gone/agent" })),
-    "code/coder",
-    "a slot the run lacks falls back",
-  );
+  const none = applyFrame(chosen, { kind: "bottom", slot: "other/writer" });
+  assert.equal(activeSlot(none), "other/writer", "an Agent with no conversation can be chosen");
+  assert.equal(activeConversation(none), null, "and the drawer says that it has none");
 });
 
 test("entries merge in sequence order, each once, and a list or entries for another run are dropped", () => {
@@ -1367,12 +1436,12 @@ test("entries merge in sequence order, each once, and a list or entries for anot
     entries: [entry(2, "text", "ok"), entry(3, "text", "done")],
   });
   assert.deepEqual(
-    slotConversations(store, "x/coder")[0]?.entries.map((e) => e.seq),
+    store.talk?.entries.get("a/x/coder")?.map((e) => e.seq),
     [1, 2, 3],
   );
   assert.equal(applyFrame(store, { kind: "conversations", runId: "b", rows: [] }), store, "not the selected run");
   store = applyFrame(store, { kind: "conversationEnd", runId: "a", instanceId: "a/x/coder", cut: true });
-  assert.deepEqual(slotConversations(store, "x/coder")[0]?.ended, { cut: true });
+  assert.deepEqual(store.talk?.ended.get("a/x/coder"), { cut: true });
 
   const moved = applyFrame(store, { kind: "selectRun", runId: "b" });
   assert.equal(moved.talk, null, "another run starts from nothing");
@@ -1468,264 +1537,59 @@ test("readSse reads whole events and keeps the part a later chunk completes", ()
   assert.deepEqual(readSse("data: a\ndata: b\n\n").events, [{ event: "message", data: "a\nb" }]);
 });
 
-// ---- The run's record: Usage, Incidents, Workspaces (ADR-0087) ---------------------------------
+// ---- The run bar (ADR-0032, ADR-0087) -----------------------------------------------------------
 
-/** One part of a Usage. */
-const part = (input: number, output: number, cost: number) => ({ input, output, cacheRead: 0, cacheWrite: 0, cost });
-
-/** A Usage as `GET /runs/:id` gives it. */
-const usage = (extra: Partial<UsageView> = {}): UsageView => ({
-  ...part(100, 10, 0.00045),
-  complete: true,
-  by: [{ agent: "coder", model: "stub/model", ...part(100, 10, 0.00045), submissions: 1 }],
-  ...extra,
-});
-
-/** A selected live run of "wf", read with the Instance token, with `record` on its record. */
-const withRecord = (record: RunRecordView | null, status = "active"): ReturnType<typeof fold> =>
-  fold(
+test("the run bar says that a `done` run has Incidents, off the listing and then off its record", () => {
+  const AT = "2026-11-06T10:00:00.000Z";
+  const now = Date.parse(AT) + 90_000;
+  let store = fold({ kind: "select", workflow: "wf", runId: "e" }, ...unlocked, {
+    kind: "history",
+    workflow: "wf",
+    runs: [ended("e", "done", { startedAt: AT, endedAt: "2026-11-06T10:01:18.000Z", incidents: 5 })],
+  });
+  const facts = { runId: "e", live: false, status: "done", incidents: 5, conversations: null, took: "1 m 18 s" };
+  assert.deepEqual(runFacts(store, now), { ...facts, tokens: null });
+  assert.deepEqual(
+    runList(store).map((r) => [r.incidents, r.endedAt]),
+    [[5, "2026-11-06T10:01:18.000Z"]],
+  );
+  store = applyFrame(store, { kind: "endedStatus", status: run("e", "done") });
+  store = applyFrame(store, {
+    kind: "record",
+    runId: "e",
+    record: {
+      startedAt: AT,
+      endedAt: "2026-11-06T10:01:18.000Z",
+      incidents: [{ kind: "runaway" }],
+      incidentsDropped: { runaway: 2 },
+      usage: { input: 54389, output: 3732, cacheRead: 0, cacheWrite: 0, cost: 0, complete: true, by: [] },
+    },
+  });
+  store = applyFrame(store, { kind: "conversations", runId: "e", rows: [row("e/root/coder", "root/coder")] });
+  assert.deepEqual(runFacts(store, now), {
+    ...facts,
+    incidents: 3,
+    conversations: 1,
+    tokens: "54,389 in, 3,732 out",
+  });
+  const observer = applyFrame(store, { kind: "token", state: "none" });
+  assert.deepEqual(runFacts(observer, now), {
+    runId: "e",
+    live: false,
+    status: null,
+    incidents: 0,
+    conversations: null,
+    took: null,
+    tokens: null,
+  });
+  const live = fold(
     { kind: "select", workflow: "wf" },
     ...unlocked,
-    { kind: "status", status: run("a", status) },
-    { kind: "selectRun", runId: "a" },
-    { kind: "record", runId: "a", record },
+    { kind: "runs", runs: [run("a")] },
+    { kind: "record", runId: "a", record: { startedAt: AT } },
   );
-
-const RLO = String.fromCodePoint(0x202e);
-const LRI = String.fromCodePoint(0x2066);
-const PDI = String.fromCodePoint(0x2069);
-const FFFD = String.fromCodePoint(0xfffd);
-
-test("shownText removes each direction override and control character, as `jr2 status` does", () => {
-  assert.equal(shownText(`evil${RLO}txt.exe`), `evil${FFFD}txt.exe`);
-  assert.equal(shownText(`a${LRI}b${PDI}c`), `a${FFFD}b${FFFD}c`);
-  assert.equal(shownText("line\nbreak\u001b[2J"), `line${FFFD}break${FFFD}[2J`);
-  assert.equal(shownText(String.fromCodePoint(0x2028) + String.fromCodePoint(0x85)), FFFD + FFFD);
-  assert.equal(shownText("x".repeat(301)), `${"x".repeat(300)}…`, "cut, and the cut is marked");
-  assert.equal(shownText(3), "?", "a value that is not a string");
-  assert.equal(shownText("plain"), "plain");
-});
-
-test("money gives 4 decimals with a half rounded up, and a cost that rounds to 0 is not $0", () => {
-  assert.equal(money(0.00045), "$0.0005", "a sum of floats a little below the half");
-  assert.equal(money(0), "$0.0000");
-  assert.equal(money(0.00001), "<$0.0001");
-  assert.equal(money(1.23456), "$1.2346");
-  assert.equal(money(-1), "$?");
-  assert.equal(money(Number.NaN), "$?");
-  assert.equal(money("1"), "$?");
-  // A cost is compared as a number with a tolerance, never as a float's text.
-  const sum = (100 * 3 + 10 * 15) / 1e6;
-  assert.ok(Math.abs(sum - 0.00045) < 1e-12);
-  assert.equal(money(sum), "$0.0005");
-  assert.equal(memorySize(2 * 2 ** 30), "2Gi");
-  assert.equal(memorySize(512 * 2 ** 20), "512Mi");
-  assert.equal(memorySize(-1), "?");
-});
-
-test("a large cost and a large count show all their digits, with no exponent", () => {
-  assert.equal(money(12.3456), "$12.3456");
-  // A float this large holds no exact ten-thousandths: the digits are the float's, never an exponent.
-  assert.match(money(1e21), /^\$1000000000000000\d{6}\.\d{4}$/);
-  assert.equal(money(1e17), "$100000000000000000.0000");
-  assert.equal(
-    usageLines(usage({ input: 1e21 }))?.total,
-    "1000000000000000000000 in, 10 out, 0 cache read, 0 cache write, $0.0005",
-  );
-});
-
-test("a complete Usage shows its sum and each row; a row names its Agent and its model", () => {
-  const lines = usageLines(usage());
-  assert.deepEqual(lines, {
-    total: "100 in, 10 out, 0 cache read, 0 cache write, $0.0005",
-    rows: ["coder on stub/model: 100 in, 10 out, 0 cache read, 0 cache write, $0.0005, 1 Submission"],
-  });
-});
-
-test("a Usage that is not complete is a lower bound, and says why", () => {
-  const unknown = usageLines(usage({ complete: false, unknown: 2 }));
-  assert.equal(
-    unknown?.total,
-    "100 in, 10 out, 0 cache read, 0 cache write, at least $0.0005 (2 Submissions not known)",
-  );
-  const one = usageLines(usage({ complete: false, unknown: 1 }));
-  assert.match(one!.total, /\(1 Submission not known\)$/);
-  const open = usageLines(usage({ complete: false }));
-  assert.equal(
-    open?.total,
-    "100 in, 10 out, 0 cache read, 0 cache write, at least $0.0005 (a Settlement is not read yet)",
-  );
-  const tiny = usageLines({ ...part(1, 0, 0.000001), complete: false, by: [] });
-  assert.match(tiny!.total, /, more than \$0 \(a Settlement/);
-  const none = usageLines({ ...part(0, 0, 0), complete: false, unknown: 1, by: [] });
-  assert.equal(none?.total, "0 in, 0 out, 0 cache read, 0 cache write, at least $0.0000 (1 Submission not known)");
-  assert.deepEqual(none?.rows, []);
-  // Each row holds what was counted, so a row has no lower bound.
-  assert.doesNotMatch(unknown!.rows[0]!, /at least/);
-});
-
-test("the rows keep the order of the record, and the Usage past the bound is the rest", () => {
-  const lines = usageLines(
-    usage({
-      by: [
-        { agent: "planner", model: "anthropic/claude-sonnet-5-5", ...part(5, 1, 0.5), submissions: 2 },
-        { agent: "coder", model: "other", ...part(7, 2, 0), submissions: 1 },
-      ],
-      rest: { ...part(3, 3, 0.25), submissions: 4 },
-    }),
-  );
-  assert.deepEqual(lines?.rows, [
-    "planner on anthropic/claude-sonnet-5-5: 5 in, 1 out, 0 cache read, 0 cache write, $0.5000, 2 Submissions",
-    "coder on other: 7 in, 2 out, 0 cache read, 0 cache write, $0.0000, 1 Submission",
-    "other Agents: 3 in, 3 out, 0 cache read, 0 cache write, $0.2500, 4 Submissions",
-  ]);
-});
-
-test("a name on a row is data: its direction overrides go, and nothing of a bad shape throws", () => {
-  const lines = usageLines(
-    usage({ by: [{ agent: `co${RLO}der`, model: `stub/${LRI}m`, ...part(1, 1, 0), submissions: 1 }] }),
-  );
-  assert.equal(lines?.rows[0]?.startsWith(`co${FFFD}der on stub/${FFFD}m: `), true);
-  assert.ok(!lines!.rows[0]!.includes(RLO) && !lines!.rows[0]!.includes(LRI));
-  assert.equal(usageLines(null), null);
-  assert.equal(usageLines("usage"), null);
-  const odd = usageLines({ complete: true, input: "x", by: [null, 3, { agent: 5 }], rest: [] });
-  assert.equal(odd?.total, "? in, ? out, ? cache read, ? cache write, $?");
-  assert.deepEqual(odd?.rows, ["? on ?: ? in, ? out, ? cache read, ? cache write, $?, ? Submissions"]);
-});
-
-test("the Incidents: a memory kill names its peak, its limit and its top processes", () => {
-  const lines = incidentLines([
-    {
-      kind: "memory-kill",
-      at: "2026-12-15T10:00:00Z",
-      workspace: "ws",
-      agent: "coder",
-      peak: "1.9Gi",
-      limit: "2Gi",
-      top: [
-        { name: `node${RLO}`, bytes: 2 ** 30 },
-        { name: "sh", bytes: 3 * 2 ** 20 },
-      ],
-    },
-    { kind: "sandbox-lost", at: "t", reason: "deleted", message: "the pod is gone" },
-    { kind: "sandbox-replaced", at: "t", message: "its first pod did not start" },
-    { kind: "provider-error", at: "t", limit: true },
-    { kind: "orchestrator-restart", at: "t" },
-    { kind: "a-newer-kind", at: "t" },
-  ]);
-  assert.deepEqual(lines, [
-    `memory-kill in ws (coder): peak 1.9Gi of 2Gi; top node${FFFD} 1Gi, sh 3Mi`,
-    "sandbox-lost: reason deleted; the pod is gone",
-    "sandbox-replaced: its first pod did not start",
-    "provider-error: provider limit",
-    "orchestrator-restart",
-    "a-newer-kind",
-  ]);
-  assert.deepEqual(incidentLines(undefined), []);
-  assert.equal(
-    droppedLine({ runaway: 2, "memory-kill": 1, "kernel-kill": 0 }),
-    "incidents dropped: 1 memory-kill, 2 runaway; the run keeps the newest 50",
-  );
-  assert.equal(droppedLine({}), null);
-});
-
-test("a Workspace's figures: its peak against its limit, and `not final` until the last read", () => {
-  assert.deepEqual(
-    workspaceLines([
-      { workspace: "ws", at: "t", peakBytes: 512 * 2 ** 20, containerLimitBytes: 2 * 2 ** 30, egressRefusals: 1 },
-      { workspace: `w${RLO}s`, at: "t", final: true },
-    ]),
-    [
-      "ws: peak 512Mi of 2Gi (sandbox container), 1 Egress list refusal, 0 DNS refusals, 0 dial guard refusals of proxy, not final",
-      `w${FFFD}s: no peak reported, no refusals reported`,
-    ],
-  );
-});
-
-test("recordOf keeps the record's parts of a `GET /runs/:id` answer, and null when it has none", () => {
-  assert.equal(recordOf({ runId: "a", status: "done" }), null);
-  assert.equal(recordOf({ incidents: [], workspaces: [] }), null, "empty lists show nothing");
-  assert.equal(recordOf(null), null);
-  const record = recordOf({
-    usage: usage(),
-    incidents: [{ kind: "orchestrator-restart", at: "t" }],
-    incidentsDropped: { runaway: 1 },
-    workspaces: [{ workspace: "ws", at: "t" }],
-    context: { secret: true },
-  });
-  assert.deepEqual(Object.keys(record ?? {}), ["usage", "incidents", "incidentsDropped", "workspaces"]);
-});
-
-test("the selected run's record: its Usage, its Incidents with the dropped line last, its Workspaces", () => {
-  const store = withRecord({
-    usage: usage(),
-    incidents: [{ kind: "runaway", at: "t", reroll: false }],
-    incidentsDropped: { runaway: 3 },
-    workspaces: [{ workspace: "ws", at: "t", final: true }],
-  });
-  assert.deepEqual(selectedRunRecord(store), {
-    usage: usageLines(usage()),
-    incidents: ["runaway: the Agent may not try again", "incidents dropped: 3 runaway; the run keeps the newest 50"],
-    workspaces: ["ws: no peak reported, no refusals reported"],
-  });
-  assert.equal(selectedRunRecord(withRecord(null)), null, "a record with none of it");
-  assert.equal(selectedRunRecord(applyFrame(store, { kind: "selectRun", runId: null })), null);
-});
-
-test("the record is guarded state: it goes with the credential, the selection and the run", () => {
-  const live = withRecord({ usage: usage() });
-  assert.equal(live.records.size, 1);
-  const observer = fold(
-    { kind: "select", workflow: "wf" },
-    { kind: "status", status: run("a") },
-    { kind: "record", runId: "a", record: { usage: usage() } },
-  );
-  assert.equal(observer.records.size, 0, "no credential folds nothing");
-  const stray = applyFrame(live, { kind: "record", runId: "z", record: { usage: usage() } });
-  assert.equal(stray.records.has("z"), false, "a run the page does not hold");
-  assert.equal(applyFrame(live, { kind: "token", state: "invalid" }).records.size, 0, "a 401 drops it");
-  assert.equal(applyFrame(live, { kind: "token", state: "checking" }).records.size, 1, "re-validation keeps it");
-  assert.equal(applyFrame(live, { kind: "select", workflow: "other" }).records.size, 0, "a navigation drops it");
-  assert.equal(applyFrame(live, { kind: "runs", runs: [] }).records.size, 0, "the run left unseen");
-  assert.equal(applyFrame(live, { kind: "gone", runId: "a" }).records.size, 1, "a settled run keeps it");
-  assert.equal(applyFrame(live, { kind: "record", runId: "a", record: null }).records.size, 0);
-  const other = applyFrame(live, {
-    kind: "caller",
-    caller: { via: "token", name: "other", may: { read: "all" } },
-  });
-  assert.equal(other.records.size, 0, "another Caller");
-  // A settled run evicted past the cap takes its record with it.
-  let s = applyFrame(live, { kind: "gone", runId: "a" });
-  for (let i = 0; i < SETTLED_CAP; i++) {
-    s = applyFrame(s, { kind: "status", status: run(`r${i}`) });
-    s = applyFrame(s, { kind: "gone", runId: `r${i}` });
-  }
-  assert.equal(s.records.has("a"), false, "evicted with its run");
-});
-
-test("the page reads an ended run again only while its record waits for a late fact, and at most REREAD_LIMIT times", () => {
-  const ended = (record: RunRecordView) => applyFrame(withRecord(record), { kind: "gone", runId: "a" });
-  // Not whole: a Usage that is not complete, or a Workspace's figures that are not final.
-  assert.equal(rereadSelected(ended({ usage: usage({ complete: false }) }), 0), true);
-  assert.equal(rereadSelected(ended({ usage: usage({ complete: false, unknown: 1 }) }), 0), true);
-  assert.equal(rereadSelected(ended({ workspaces: [{ workspace: "ws", at: "t" }] }), 0), true);
-  // Whole: nothing more comes.
-  assert.equal(rereadSelected(ended({ usage: usage() }), 0), false);
-  assert.equal(
-    rereadSelected(ended({ usage: usage(), workspaces: [{ workspace: "ws", at: "t", final: true }] }), 0),
-    false,
-  );
-  assert.equal(rereadSelected(ended({ incidents: [{ kind: "orchestrator-restart", at: "t" }] }), 0), false);
-  // The bound: a Usage that is not known stays so, and a lost Sandbox has no final read.
-  const waits = ended({ usage: usage({ complete: false, unknown: 1 }) });
-  assert.equal(rereadSelected(waits, REREAD_LIMIT - 1), true);
-  assert.equal(rereadSelected(waits, REREAD_LIMIT), false);
-  // A live run is read again at each of its frames, not at a snapshot.
-  assert.equal(rereadSelected(withRecord({ usage: usage({ complete: false }) }), 0), false);
-  // No selection, or no record known (no credential, or a record with none of it).
-  assert.equal(rereadSelected(applyFrame(waits, { kind: "selectRun", runId: null }), 0), false);
-  assert.equal(rereadSelected(applyFrame(waits, { kind: "token", state: "invalid" }), 0), false);
+  assert.equal(runFacts(live, now)?.took, "1 m 30 s", "a live run: until now");
+  assert.equal(runFacts(applyFrame(live, { kind: "selectRun", runId: null }), now), null);
 });
 
 test("a card says the last read of its Gate's look: when it failed, why, and how many in a row, and why a read waits (ADR-0011, ADR-0090)", () => {
