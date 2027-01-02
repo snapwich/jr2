@@ -104,15 +104,52 @@ The layers of `up`:
   the operator write none (ADR-0001). Referenced-but-unmanaged Secrets and ConfigMaps (the `envFrom` refs of `harness`
   and of `sandbox`, a `valueFrom` of a secret, git credentials) are **preflighted**: `up` fails naming the missing
   Secret or ConfigMap with the exact creation hint, which turns the `CreateContainerConfigError` hang into an immediate
-  error. Sealed Secrets/External Secrets ride this seam untouched: jr2's contract is "a Secret named X exists", however
-  it got there. `up` also refuses a held secret's name that is a key of an `envFrom` source, and names the source, the
-  key and the held secret (ADR-0059, R14). A credential that an Agent's work uses is a held secret: `up` writes a
-  literal value into `jr2-held-secrets-<key>` for each placement that names it, which only that placement's `proxy`
-  mounts, and each Effect secret into its placement's own Secret
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key and the key
-  pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across
-  converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the
-  `proxy` of each Sandbox's Custodian makes its own (ADR-0059).
+  error. jr2's contract is "a Secret named X exists", however it got there. So Sealed Secrets and External Secrets need
+  nothing of jr2, and the object that makes such a Secret can be an Instance manifest (below). `up` also refuses a held
+  secret's name that is a key of an `envFrom` source, and names the source, the key and the held secret (ADR-0059, R14).
+  A credential that an Agent's work uses is a held secret: `up` writes a literal value into `jr2-held-secrets-<key>` for
+  each placement that names it, which only that placement's `proxy` mounts, and each Effect secret into its placement's
+  own Secret ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key
+  and the key pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept
+  across converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA:
+  the `proxy` of each Sandbox's Custodian makes its own (ADR-0059).
+- **Instance manifests**: `up` applies each object of the Instance's folder `manifests/` to the Instance's namespace.
+  They are the objects that the Instance needs there and that jr2 does not make: an `ExternalSecret` with its
+  ServiceAccount, a `SealedSecret`, an `HTTPRoute` to `jr2-orchestrator`. Their life is the life of the namespace: each
+  `up` makes them, and `jr2 down` removes them with it. jr2 applies them as they are written. It fills in no value and
+  knows no tool that reads them.
+  - **The folder.** `up` reads each `*.yaml`, `*.yml` and `*.json` file directly in it, and no subfolder. The config
+    field `manifests` names a different folder, or is `false` for none. Clusters differ, and a kind cluster often has no
+    External Secrets, so the field can read `process.env`, as each value that varies by deployment does. A folder that
+    the field names and that does not exist is a refusal, because an empty folder removes each object (below).
+  - **What is refused.** A `Secret`, because its value would be in git. An object that states a namespace other than the
+    Instance's: jr2 sets the namespace, and a file can omit it. An object of jr2's own: a kind of `jr2.dev`, a label or
+    an annotation of `jr2.dev/`, or a name that starts with `jr2-` on a kind that jr2 writes in the namespace. A
+    `SealedSecret` with the name `jr2-git-ssh` is thus permitted. `jr2 check` gives these refusals with no cluster
+    ([ADR-0050](0050-what-code-names-config-declares-what-the-cli-names-discovery-finds.md)). `up` also refuses a kind
+    that the cluster does not have, and a cluster-scoped object, because `jr2 down` would leave it. Each refusal names
+    the file and the object, and comes before the first write.
+  - **Each other namespaced kind is permitted.** The apply has the rights of the user's kubectl and no more, so RBAC
+    needs no rule of its own. A NetworkPolicy can open the Fence, so the objects are applied before the Trial in the
+    Instance's namespace, which then refuses the converge (ADR-0084).
+  - **The apply is server-side, with a field manager of its own and no force.** An object can have a second manager,
+    such as Argo CD. Where the two state different values, the converge stops, and the error names the other manager.
+    Equal values are no conflict, so `up` adopts an object that a person applied by hand.
+  - **An object whose file is gone is deleted.** `up` records what it applied in a ConfigMap of the namespace, before
+    the apply, and deletes only what that record has. It deletes last, after the publish of the Assembly, with a line
+    for each object. A Secret that a tool made goes with the object that made it, and Kubernetes records that owner on
+    the Secret. So `up` keeps an object while the config or a held Assembly names a Secret or a ConfigMap that the
+    object owns. It prints why, and a later `up` deletes it.
+  - **The wait.** A tool makes a Secret some time after the apply. So when the Instance has manifests, and a Secret or a
+    ConfigMap that the config names is absent, or has no such key, `up` waits up to 60 s for it. It does so before the
+    checks that read it, and before the question of ADR-0047. On a timeout, the refusal names what is absent, and prints
+    each condition in the `status.conditions` of the applied objects that is not `True`, in the words of the tool: a
+    sealed Vault and a wrong path show there. An ssh key that is still absent goes to the question of ADR-0047 only when
+    no applied object reports such a condition: a key that `up` generates must not take the name that a tool writes.
+  - **What `converged` says of them.** They are applied, and each Secret that the config names exists. `up` waits for
+    nothing else of them. At the end it warns for each applied object whose condition `Ready` or `Synced` is `False`,
+    also when its Secret exists: the last value can still be good. jr2 cannot see that a Secret holds an old value. When
+    only the source of a key changed, a pod that reads the value at its start gets the new one at the next `up`.
 - **Repos**: `up`'s walk of the registered Machines collects every bound Repo Slot (ADR-0049,
   [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), to refuse an open slot nobody
   bound, and to see which urls need a key. For an Instance with a Repo Slot it deploys the Instance's cache, one pod
@@ -259,7 +296,8 @@ The layers of `up`:
   - **The order.** With `metrics.serviceMonitor`, the read of the ServiceMonitor CRD comes before the first apply, so
     `up` applies nothing to a cluster that has no such CRD (ADR-0087). The checks run before `up` writes an object that
     the Orchestrator, the operator or a Custodian reads. Only these come before them, in this order: the namespace, its
-    label and its Pod Security level; the admission policy of Docker access with its binding (ADR-0085); the
+    label and its Pod Security level; the Instance manifests, because the checks read the Secrets that they make, and a
+    tool makes them while `up` builds; the admission policy of Docker access with its binding (ADR-0085); the
     PriorityClasses; the policy that denies all traffic of each Sandbox and the policy that closes each pod of a
     function; the images that `up` builds and delivers; the Trials of what a Sandbox requires, each with objects of its
     own, and the Proofs (ADR-0084, ADR-0089). The operator (its CRDs, RBAC and Deployment, its label and its rollout),
@@ -268,9 +306,10 @@ The layers of `up`:
     ServiceMonitors come after the publish of the Assembly, as a List of their own, so a refusal of their apply leaves
     the Instance and its Assembly in place.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
-    objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
-    admission policy of Docker access stays. The operator, agent-sandbox, the Orchestrator, its Assembly and every pod
-    of the Instance continue to run as before. Nothing else is deleted, and no Assembly is published.
+    objects, and it deleted the check pod and its objects. The Instance manifests stay applied, and none is deleted. It
+    also deleted the leftovers of earlier runs (below). The admission policy of Docker access stays. The operator,
+    agent-sandbox, the Orchestrator, its Assembly and every pod of the Instance continue to run as before. Nothing else
+    is deleted, and no Assembly is published.
   - **The pod.** `up` reports every failure of the check pod in one error. When the cluster refuses the check pod (a
     quota, a Pod Security level, a webhook), the check of each of its models fails. In a new namespace, `up` waits up to
     10 s for the `default` ServiceAccount before it calls a refusal a refusal. The check container writes a start line
@@ -466,6 +505,19 @@ from env.
   or the pod fails later, far from the cause, and the user can remove it first.
 - **`jr2 cluster init` installs Kata only where an Instance's `sandbox.nodeSelector` selects.** Rejected: a cluster has
   many Instances, and the command runs before the first. `-l` says it.
+- **The user applies the objects that the Instance needs**, by hand or in a justfile. Rejected: the first converge is
+  then a runbook (make the namespace, apply, wait, `jr2 up`), and each `jr2 down` starts it again.
+- **The paths of a secret store in `jr2.config.ts`**, from which `up` makes the `ExternalSecret`. Rejected: it ties jr2
+  to one tool, and it does nothing for an object that makes no Secret.
+- **A list of the permitted kinds of an Instance manifest.** Rejected: jr2 would have to know each tool that makes a
+  Secret. The refusals name what would do harm.
+- **Helm or kustomize for the Instance manifests.** Rejected: they serve many releases in one namespace, packages for
+  other people, and differences between environments. An Instance has a namespace of its own, its objects are for its
+  user alone, and the config field chooses a folder for each cluster. A user who needs such a tool renders its output
+  into the folder.
+- **Instance manifests with `--force-conflicts`**, as jr2 applies its own objects. Rejected: jr2 is the only writer of
+  its own objects, and not of these. The force would take a field from Argo CD with no word, and Argo CD would take it
+  back.
 - **`jr2` creating clusters** (`jr2 cluster up`, or an interactive offer). Rejected: with no baked mounts, a cluster
   needs nothing of jr2 at its creation, only the means to meet the Requirements (ADR-0089); creating a cluster is
   infrastructure provisioning, like installing docker.

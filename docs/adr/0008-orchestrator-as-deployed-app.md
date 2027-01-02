@@ -6,7 +6,7 @@ _code_ project (a folder) that imports the kit, configures it, and holds one or 
 via `jr2Setup`, ADR-0015). One instance hosts **many** workflows; the CLI publishes that instance's workflow modules to
 a running Orchestrator as its Assembly
 ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). The instance folder is the
-**jr2 Application** — the GitOps unit; the same folder/manifests run on kind locally and on a real cluster.
+GitOps unit: the same folder runs on kind locally and on a real cluster.
 
 Machine definitions are **code, not declarative config.** We rejected expressing machines as YAML/CRD config: a useful
 agentic Machine is mostly logic (guards, prompt-building, `assign`s), and a declarative form becomes a DSL-over-xstate
@@ -47,8 +47,9 @@ process that exits is restarted by the container's restart policy regardless.
 
 - The deployable unit is the Orchestrator **Kit image** plus the instance's **Assembly**, which `jr2 up` publishes to
   the running Orchestrator ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md);
-  a CI-only `jr2 build` is planned), run as one `replicas: 1` `Deployment` + `Service`. The two-repo pattern (instance
-  code → Assembly; manifests → GitOps) is expected, and the instance folder carries both.
+  a CI-only `jr2 build` is planned), run as one `replicas: 1` `Deployment` + `Service`. `jr2 up` also applies the
+  objects that the user adds for the namespace, the Instance manifests
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)), so the instance folder carries both.
 - Concrete workflows do **not** live in the jr2 source repo — only the kit, the Machines it ships (`@jr2/machines`,
   ADR-0054), and the `templates/default` model instance do. A user's workflows live in their `jr2 init` instance folder.
 - jr2 deploys once per cluster its **operator** (with its two kinds, ADR-0001) and agent-sandbox, the lifecycle

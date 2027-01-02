@@ -36,10 +36,12 @@ publishes to a running Orchestrator, and what a run holds for its life. The Orch
 every Assembly that a live run holds, and the one its `current` pointer names, and collects the rest.
 _Avoid_: program (an executable), bundle (the staging mechanism), build, release, generation
 
-**jr2 Application**:
-An Instance under GitOps, whose manifests deploy the Orchestrator with its config and secrets. The same folder runs on
-a local cluster and on a real cluster.
-_Avoid_: deployment
+**Instance manifest**:
+A Kubernetes object that the user writes in the Instance folder, and that `jr2 up` applies to the Instance's namespace
+and removes when its file is gone. It is the user's object and never one of jr2's own, and it is no part of the
+Assembly.
+_Avoid_: manifest (unqualified: an image, a package and the operator each have one), resource, add-on, overlay, chart (a
+Chart is a Machine's)
 
 **Assistant**:
 The AI product that works for its user in an Instance folder, on the host and outside any cluster and any run: it

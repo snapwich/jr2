@@ -39,7 +39,8 @@ a definition lives, and the gate that enforces it.
 - **`jr2 check` runs the gate and the walk with no cluster.** The typecheck and the walk are one function of the CLI,
   `checkInstance`. `jr2 up` and `jr2 check` both call it, so the two give the same refusals with the same text. The walk
   loads each registered module. Thus `jr2 check` also gives each refusal that a module throws when it loads. These are
-  refusals of `createMachine`, `defineEvent` and `workspace()`, and `npm run typecheck` cannot give them. `jr2 check`
+  refusals of `createMachine`, `defineEvent` and `workspace()`, and `npm run typecheck` cannot give them. The same
+  function reads the Instance manifests and gives each refusal of them that needs no cluster (ADR-0019). `jr2 check`
   reads no kube context. Thus an Assistant that may not run `jr2 up` can run it before it gives a change to the user. It
   runs in a kit checkout and in an installed Instance. The name is the verb that a user types for "is this folder
   correct". The glossary's _check_ of a Check pod is a different noun in a different place: one model call in the

@@ -72,8 +72,8 @@ presents a credential; the page never ships with one.
 ## Considered options
 
 - **`jr2 ui` — the CLI opens the browser through an authenticated local proxy.** A convenience layer worth building _on
-  top of_ the token field later, not a substitute: it has no answer for the deployed jr2 Application behind an ingress,
-  where the browser talks to the Service directly and the CLI is not in the path.
+  top of_ the token field later, not a substitute: it has no answer for the deployed Instance behind an ingress, where
+  the browser talks to the Service directly and the CLI is not in the path.
 - **The Instance token alone.** Rejected (ADR-0078): a person who must answer Gates and holds no cluster RBAC would then
   hold every act on every run. A scoped Caller's credential is what that person holds.
 - **The conversation in the right drawer.** Rejected: a conversation needs the page's width, and the right drawer keeps
