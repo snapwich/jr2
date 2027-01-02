@@ -115,6 +115,7 @@ import {
   CA_CONFIGMAP,
   namedExtraModels,
   type GuestHarnessSpec,
+  type LoadedWorkflow,
   serviceMonitorLabels,
 } from "@jr2/orchestrator/internal";
 import { functionTreeOf, stageAssembly, stagedCopyOf, type FunctionTree } from "../converge/assembly.ts";
@@ -1506,6 +1507,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       model: g.model,
       guestHarness: g.guestHarness,
     })),
+    levelUsesOf(workflows),
   );
   const custom = config.harness?.provider;
   if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
@@ -3234,7 +3236,36 @@ export type CheckPod = {
   /** The guest harnesses of the Agents (ADR-0086), each model and `extraModels` once: the check resolves each one's
    * models with the Harness's catalog, as a Turn does, and checks each model that `providers` does not name. */
   guests: CheckedGuestHarness[];
+  /** The thinking levels that the Agents' definitions have, each model and level once: the check calls each model of
+   * `providers` at each of its levels too. */
+  levels: CheckedLevel[];
 };
+
+/** One model at one thinking level that a check pod calls (ADR-0019). */
+export type CheckedLevel = {
+  model: string;
+  level: string;
+  /** The Agents whose definitions have it, for a human: `"coder" of workflow "ship"`. */
+  agents: string[];
+};
+
+/** One Agent whose definition has a thinking level, as the provider preflight reads it. */
+export type LevelUse = { agent: string; model: string; level: string };
+
+/**
+ * The thinking levels that the provider preflight checks (ADR-0019): that of each Agent's definition, and not `off`,
+ * which each model's own check sends. Not of an Agent with a guest harness: the guest harness makes the request of its
+ * Turn, and states the level in its own words (ADR-0086). A level that a Turn gets as a Dial is not known here.
+ */
+export function levelUsesOf(workflows: readonly Pick<LoadedWorkflow, "name" | "machine">[]): LevelUse[] {
+  return workflows.flatMap((w) =>
+    partsOf([w.machine]).agents.flatMap(({ name, definition }): LevelUse[] => {
+      const { model, thinkingLevel: level, guestHarness } = definition;
+      if (typeof model !== "string" || level === undefined || level === "off" || guestHarness !== undefined) return [];
+      return [{ agent: `"${name}" of workflow "${w.name}"`, model, level }];
+    }),
+  );
+}
 
 /** One guest harness that a check pod resolves (ADR-0019, ADR-0086). */
 export type CheckedGuestHarness = {
@@ -3287,6 +3318,7 @@ export function checkPodsOf(
   walk: PlacementWalk,
   pods: readonly HeldPodObjects[],
   guestUses: readonly GuestUse[] = [],
+  levelUses: readonly LevelUse[] = [],
 ): CheckPod[] {
   const custom = config.harness?.provider;
   const heldOf = (pod: string) => pods.find((p) => p.pod === pod)?.secrets ?? [];
@@ -3326,8 +3358,16 @@ export function checkPodsOf(
     }
     guests.push({ word, model: use.model, extraModels: use.guestHarness.extraModels, agents: [use.agent] });
   }
+  const levels: CheckedLevel[] = [];
+  for (const use of levelUses) {
+    // A model that no Harness runs is not checked, and so its level is not.
+    if (!models.includes(use.model)) continue;
+    const known = levels.find((l) => l.model === use.model && l.level === use.level);
+    if (!known) levels.push({ model: use.model, level: use.level, agents: [use.agent] });
+    else if (!known.agents.includes(use.agent)) known.agents.push(use.agent);
+  }
   // The keys and the MCP secrets that the check uses join it below, each with a pod's binding.
-  const checkPod: CheckPod = { secrets: [], providers: [], mcp: [], guests };
+  const checkPod: CheckPod = { secrets: [], providers: [], mcp: [], guests, levels };
   for (const model of models) {
     const slash = model.indexOf("/");
     const id = slash > 0 ? model.slice(0, slash) : model;
@@ -3483,6 +3523,12 @@ async function preflightProviders(
         : `with no held key (${why}), through the check pod's proxy, as a Turn calls it`;
       activity(io, `provider: checking ${p.models.join(", ")}, ${holds}`);
     }
+    for (const l of checkPod.levels) {
+      activity(
+        io,
+        `provider: checking ${checkName(l.model, l.level)} too, which ${l.agents.join(", ")} ${l.agents.length === 1 ? "has" : "have"}`,
+      );
+    }
     for (const g of checkPod.guests) {
       activity(
         io,
@@ -3503,6 +3549,7 @@ async function preflightProviders(
         (models.length
           ? `${CHECK_MODEL_SECONDS / 60} min for ${models.length === 1 ? "its model" : `each of its ${models.length} models`}`
           : "") +
+        (checkPod.levels.length ? ", and as long for each thinking level" : "") +
         (models.length && servers.length ? " and " : "") +
         (servers.length
           ? `${CHECK_MCP_SECONDS / 60} min for ${servers.length === 1 ? "its MCP server" : `each of its ${servers.length} MCP servers`}`
@@ -3511,7 +3558,7 @@ async function preflightProviders(
     // The model that `"cheaper"` gives is not known here: one more model's time for each such guest harness.
     const guestModels = checkPod.guests.filter((g) => g.extraModels === "cheaper").length;
     const runSeconds =
-      CHECK_MODEL_SECONDS * (models.length + guestModels) +
+      CHECK_MODEL_SECONDS * (models.length + guestModels + checkPod.levels.length) +
       CHECK_MCP_SECONDS * servers.length +
       CHECK_RUN_MARGIN_SECONDS;
     // The function that gives each Custodian's `proxy` its rules (ADR-0019): the check pod holds the bindings of the
@@ -3558,6 +3605,7 @@ async function preflightProviders(
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,
       models,
+      levels: checkPod.levels.map((l) => `${l.level}:${l.model}`),
       guests: checkPod.guests.map((g) => g.word),
       servers,
       priorityClassName: opts.priorityClassName,
@@ -3622,6 +3670,24 @@ async function preflightProviders(
             : `not checked: the check pod stopped before it reached this model: ${pod()}`);
         faults.push(providerFault(p, model, why));
       }
+    }
+    // Each thinking level of an Agent's definition. The pod does not call a model at its levels when the model's own
+    // check fails, and that fault is said above.
+    for (const l of checkPod.levels) {
+      const own = verdicts.get(l.model) ?? live.get(l.model);
+      if (own === undefined || own.kind === "fault") continue;
+      const name = checkName(l.model, l.level);
+      const verdict = verdicts.get(name) ?? live.get(name);
+      if (verdict && verdict.kind !== "fault") {
+        if (!said.has(name)) sayVerdict(io, name, verdict);
+        continue;
+      }
+      const why =
+        verdict?.reason ??
+        (started.has(name)
+          ? `the check pod stopped while it checked this level: ${podFault(end!, at)}`
+          : `not checked: the check pod stopped before it reached this level: ${podFault(end!, at)}`);
+      faults.push(levelFault(l, why));
     }
     // Each guest harness (ADR-0086): the models that the check pod resolved, and the check of each one that the list
     // above did not name. A refusal of `guestModelsFor` fails the converge with its text.
@@ -3781,6 +3847,21 @@ async function removeCheckPod(io: Io, kube: KubeAdmin, object: string, namespace
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** The name of one check of a model, for a human and as the key of its result: the model, or the model at a level. */
+const checkName = (model: string, level?: string): string =>
+  level === undefined ? model : `${model} at thinkingLevel "${level}"`;
+
+/** One thinking level's preflight failure: the Agents that have it, and what to change. The model's own check did not
+ * fail, so the key, the host and the model's id are not the cause. */
+function levelFault(l: CheckedLevel, fault: string): string {
+  return (
+    `provider preflight failed for model ${checkName(`"${l.model}"`, l.level)}, which ${l.agents.join(", ")} ` +
+    `${l.agents.length === 1 ? "has" : "have"} (from ${CHECK_POD_WHERE}, as a Turn calls it): ${fault}\n` +
+    "  - the same call with no thinkingLevel did not fail, so the key, the host and the model id are not the cause\n" +
+    "  - the endpoint may not take this level for the model: set a thinkingLevel that it takes in the Agent's definition"
+  );
+}
 
 /** One model's result that does not fail the converge, said as it comes. */
 function sayVerdict(io: Io, model: string, verdict: CheckVerdict) {
@@ -4002,13 +4083,14 @@ export function refusedKey(fault: string): boolean {
 /** One model's result line (`preflight-line.ts` in `@jr2/harness`). */
 type CheckVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
 
-/** The models whose check began (`start` lines, `preflight-line.ts`): a model with a start and no
+/** The models whose check began (`start` lines, `preflight-line.ts`), each level of a model under its own name
+ * (`checkName`): a model with a start and no
  * verdict was on when the pod stopped; a model with neither was never reached. */
 export function checkStarts(output: string): Set<string> {
   const started = new Set<string>();
   for (const pairs of preflightLines(output)) {
     const model = pairs.get("model");
-    if (model !== undefined && pairs.get("result") === "start") started.add(model);
+    if (model !== undefined && pairs.get("result") === "start") started.add(checkName(model, pairs.get("thinking")));
   }
   return started;
 }
@@ -4040,17 +4122,18 @@ export function guestCheckVerdicts(
   return verdicts;
 }
 
-/** Each model's verdict, off the check container's output lines (`preflight-line.ts` in `@jr2/harness`, held
- * to this parser by a test). A line that is not a result is not a verdict. */
+/** Each model's verdict, and that of each level of it under its own name (`checkName`), off the check container's
+ * output lines (`preflight-line.ts` in `@jr2/harness`, held to this parser by a test). A line that is not a result is not a verdict. */
 export function checkVerdicts(output: string): Map<string, CheckVerdict> {
   const verdicts = new Map<string, CheckVerdict>();
   for (const pairs of preflightLines(output)) {
     const model = pairs.get("model");
     const result = pairs.get("result");
     if (model === undefined) continue;
-    if (result === "ok") verdicts.set(model, { kind: "ok" });
+    const name = checkName(model, pairs.get("thinking"));
+    if (result === "ok") verdicts.set(name, { kind: "ok" });
     else if (result === "fault" || result === "busy" || result === "warn")
-      verdicts.set(model, { kind: result, reason: joinLogParts(pairs, "reason") ?? "" });
+      verdicts.set(name, { kind: result, reason: joinLogParts(pairs, "reason") ?? "" });
   }
   return verdicts;
 }

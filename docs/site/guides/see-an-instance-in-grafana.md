@@ -175,13 +175,15 @@ title to read what it shows and what to do when it is bad.
 - How many runs are live, how many Gates are open, and how long the oldest Gate waits.
 - How many Workspaces wait for a [Sandbox](../reference/glossary.md#sandbox), what the runs cost, and the part of the
   runs that ended `done`.
+- How many [Incidents](../reference/glossary.md#incident) the runs had. A run can have Incidents and end `done`, because
+  its Machine recovered from the fault or went on without the work.
 - The runs that started and ended over time, by Workflow and by Run status.
 - For each Workflow: the runs that ended, the time of a run, and what is live now.
 - How many [Scripts](../reference/glossary.md#script) and [Queries](../reference/glossary.md#query) wait, and the pods
   that they have.
 - How fast people answer the Gates, the deliveries of each [Hook](../reference/glossary.md#hook), and the standing
   Workflows.
-- The runs that ended, from the trace store, with a link to each trace.
+- The runs that ended, from the trace store, with the count of their Incidents and a link to each trace.
 - jr2 itself: is the Orchestrator up, its version, the state volume, failed saves, dropped spans, the runs that a
   restart restored, and the API answers.
 

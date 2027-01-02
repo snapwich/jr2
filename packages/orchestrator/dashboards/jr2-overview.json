@@ -60,7 +60,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 3,
         "x": 0,
         "y": 1
       },
@@ -129,8 +129,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 3,
+        "x": 3,
         "y": 1
       },
       "id": 3,
@@ -203,7 +203,7 @@
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 8,
+        "x": 6,
         "y": 1
       },
       "id": 4,
@@ -272,7 +272,7 @@
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 12,
+        "x": 10,
         "y": 1
       },
       "id": 5,
@@ -337,8 +337,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
+        "w": 3,
+        "x": 14,
         "y": 1
       },
       "id": 6,
@@ -423,7 +423,7 @@
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 20,
+        "x": 17,
         "y": 1
       },
       "id": 7,
@@ -461,6 +461,76 @@
       "type": "stat"
     },
     {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "The Incidents of the runs in the time range: a memory kill, a lost Sandbox, a Runaway, a provider error, a restart. A run can have Incidents and end done, because its Machine recovered from the fault or went on without the work. 'Recent runs' below shows the count of each run, and the Reliability dashboard shows the kinds.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 21,
+        "y": 1
+      },
+      "id": 8,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(jr2_incidents_total{namespace=\"$namespace\",workflow=~\"$workflow\"}[$__range])) or vector(0)",
+          "instant": true,
+          "legendFormat": "__auto",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Incidents",
+      "type": "stat"
+    },
+    {
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -468,7 +538,7 @@
         "x": 0,
         "y": 5
       },
-      "id": 8,
+      "id": 9,
       "panels": [],
       "title": "Runs",
       "type": "row"
@@ -508,7 +578,7 @@
         "x": 0,
         "y": 6
       },
-      "id": 9,
+      "id": 10,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -666,7 +736,7 @@
         "x": 12,
         "y": 6
       },
-      "id": 10,
+      "id": 11,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -706,7 +776,7 @@
         "x": 0,
         "y": 14
       },
-      "id": 11,
+      "id": 12,
       "panels": [],
       "title": "Workflows",
       "type": "row"
@@ -848,7 +918,7 @@
         "x": 0,
         "y": 15
       },
-      "id": 12,
+      "id": 13,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1020,7 +1090,7 @@
         "x": 0,
         "y": 23
       },
-      "id": 13,
+      "id": 14,
       "panels": [],
       "title": "Scripts and Queries",
       "type": "row"
@@ -1061,7 +1131,7 @@
         "x": 0,
         "y": 24
       },
-      "id": 14,
+      "id": 15,
       "options": {
         "legend": {
           "calcs": [],
@@ -1127,7 +1197,7 @@
         "x": 12,
         "y": 24
       },
-      "id": 15,
+      "id": 16,
       "options": {
         "legend": {
           "calcs": [],
@@ -1165,7 +1235,7 @@
         "x": 0,
         "y": 32
       },
-      "id": 16,
+      "id": 17,
       "panels": [],
       "title": "Gates",
       "type": "row"
@@ -1205,7 +1275,7 @@
         "x": 0,
         "y": 33
       },
-      "id": 17,
+      "id": 18,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1253,7 +1323,7 @@
         "x": 12,
         "y": 33
       },
-      "id": 18,
+      "id": 19,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1319,7 +1389,7 @@
         "x": 0,
         "y": 41
       },
-      "id": 19,
+      "id": 20,
       "panels": [],
       "title": "Hooks and standing Workflows",
       "type": "row"
@@ -1405,7 +1475,7 @@
         "x": 0,
         "y": 42
       },
-      "id": 20,
+      "id": 21,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -1519,7 +1589,7 @@
         "x": 12,
         "y": 42
       },
-      "id": 21,
+      "id": 22,
       "options": {
         "legend": {
           "calcs": [],
@@ -1557,7 +1627,7 @@
         "x": 0,
         "y": 50
       },
-      "id": 22,
+      "id": 23,
       "panels": [],
       "title": "Traces",
       "type": "row"
@@ -1567,7 +1637,7 @@
         "type": "tempo",
         "uid": "${tempo}"
       },
-      "description": "The runs that ended most recently, from the trace store, with their Workflow, status and cost. It lists only ended runs, and only when the config sets traces.endpoint and the trace store has the spans. Click a span id to read the run's trace.",
+      "description": "The runs that ended most recently, from the trace store, with their Workflow, status, Incidents and cost. A run with Incidents had a fault, also when its status is done: read it with `jr2 status <run>`. The table lists only ended runs, and only when the config sets traces.endpoint and the trace store has the spans. Click a span id to read the run's trace.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1590,6 +1660,36 @@
                 "value": "currencyUSD"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Incidents"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
           }
         ]
       },
@@ -1599,7 +1699,7 @@
         "x": 0,
         "y": 51
       },
-      "id": 23,
+      "id": 24,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1615,7 +1715,7 @@
           },
           "filters": [],
           "limit": 20,
-          "query": "{ resource.service.name = \"jr2\" && resource.service.namespace = \"$namespace\" && span.jr2.run.id != nil && span.jr2.workflow =~ \"${workflow:regex}\" } | select(span.jr2.workflow, span.jr2.run.status, span.jr2.usage.cost_usd)",
+          "query": "{ resource.service.name = \"jr2\" && resource.service.namespace = \"$namespace\" && span.jr2.run.id != nil && span.jr2.workflow =~ \"${workflow:regex}\" } | select(span.jr2.workflow, span.jr2.run.status, span.jr2.run.incidents, span.jr2.usage.cost_usd)",
           "queryType": "traceql",
           "refId": "A",
           "tableType": "spans"
@@ -1636,19 +1736,21 @@
               "traceService": true
             },
             "indexByName": {
-              "Duration": 3,
-              "Span ID": 6,
+              "Duration": 4,
+              "Span ID": 7,
               "Start time": 0,
-              "duration": 3,
-              "jr2.run.id": 5,
+              "duration": 4,
+              "jr2.run.id": 6,
+              "jr2.run.incidents": 3,
               "jr2.run.status": 2,
-              "jr2.usage.cost_usd": 4,
+              "jr2.usage.cost_usd": 5,
               "jr2.workflow": 1,
-              "spanID": 6,
+              "spanID": 7,
               "time": 0
             },
             "renameByName": {
               "jr2.run.id": "Run",
+              "jr2.run.incidents": "Incidents",
               "jr2.run.status": "Status",
               "jr2.usage.cost_usd": "Cost",
               "jr2.workflow": "Workflow"
@@ -1666,7 +1768,7 @@
         "x": 0,
         "y": 61
       },
-      "id": 24,
+      "id": 25,
       "panels": [],
       "title": "jr2 itself",
       "type": "row"
@@ -1721,7 +1823,7 @@
         "x": 0,
         "y": 62
       },
-      "id": 25,
+      "id": 26,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1786,7 +1888,7 @@
         "x": 4,
         "y": 62
       },
-      "id": 26,
+      "id": 27,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1859,7 +1961,7 @@
         "x": 8,
         "y": 62
       },
-      "id": 27,
+      "id": 28,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1929,7 +2031,7 @@
         "x": 12,
         "y": 62
       },
-      "id": 28,
+      "id": 29,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -1999,7 +2101,7 @@
         "x": 16,
         "y": 62
       },
-      "id": 29,
+      "id": 30,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -2065,7 +2167,7 @@
         "x": 20,
         "y": 62
       },
-      "id": 30,
+      "id": 31,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -2195,7 +2297,7 @@
         "x": 0,
         "y": 66
       },
-      "id": 31,
+      "id": 32,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2262,7 +2364,7 @@
         "x": 6,
         "y": 66
       },
-      "id": 32,
+      "id": 33,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2390,7 +2492,7 @@
         "x": 12,
         "y": 66
       },
-      "id": 33,
+      "id": 34,
       "interval": "2m",
       "maxDataPoints": 150,
       "options": {
@@ -2458,7 +2560,7 @@
         "x": 18,
         "y": 66
       },
-      "id": 34,
+      "id": 35,
       "options": {
         "legend": {
           "calcs": [],

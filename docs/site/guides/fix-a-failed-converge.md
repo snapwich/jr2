@@ -576,6 +576,20 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   `; the models of the guest harness of <agents> were not resolved or checked, …`. A model that does not work then fails
   in a run, as `agent.fault`, and not at the converge. Remove the flag when the check works again.
 
+- When the definition of an Agent has a `thinkingLevel` other than `"off"`, the check pod also calls its model at that
+  level. When the endpoint refuses the level:
+  `error: provider preflight failed for model "<model>" at thinkingLevel "<level>", which "<agent>" of workflow "<workflow>" has (from the check pod, as a Turn calls it): <error>`.
+  Two lines follow:
+
+  ```text
+    - the same call with no thinkingLevel did not fail, so the key, the host and the model id are not the cause
+    - the endpoint may not take this level for the model: set a thinkingLevel that it takes in the Agent's definition
+  ```
+
+  The text of the endpoint usually names the levels that it takes. Put one of them in the definition of the Agent, then
+  run `jr2 up` again. `jr2 up` does not check a level that a Turn gets in the `input` of its invoke, nor the level of an
+  Agent with a guest harness.
+
 - When an Agent has a [guest harness](../reference/glossary.md#guest-harness), the check pod also finds the models that
   its `extraModels` gives, with the catalog of the Harness, and checks each one as it checks the Agent's model. It
   writes `provider: the guest harness of "<slot>" of workflow "<workflow>" uses <model>, …`. When a model cannot run the

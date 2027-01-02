@@ -102,7 +102,7 @@ export type TapEvent =
    * `cost` and `tokens`: the run's Usage at its end, when it has counted Usage (the metrics).
    * `starter`: the kind of its `startedBy`. `dispatchedBy`: the run that dispatched it. `usage`: the
    * Usage view of its record, when it has one. `openReads`: the reads of Usage that are open on its
-   * record. Metrics: `jr2_runs_ended`, `jr2_run_duration_seconds`, `jr2_run_cost_usd`,
+   * record. `incidents`: the count of the Incidents of its record. Metrics: `jr2_runs_ended`, `jr2_run_duration_seconds`, `jr2_run_cost_usd`,
    * `jr2_run_tokens`. Span: the run's root span. */
   | ({
       type: "run-ended";
@@ -114,6 +114,7 @@ export type TapEvent =
       dispatchedBy?: DispatchedFrom;
       usage?: RecordUsage;
       openReads?: number;
+      incidents?: number;
     } & OfRun<OfWorkflow & { status: string }>)
   /** The Usage view of a run's record changed after the run ended (a read of a stopped Agent
    * counted). Span: the run's root span, while it waits for its open reads. */
