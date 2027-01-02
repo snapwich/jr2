@@ -97,14 +97,11 @@ jr2 up
 `jr2 up` starts a check pod in the cluster. The pod is made as a Custodian is made, and it calls out as a Custodian
 does. It asks the endpoint for one tool call for each model, as a Turn asks:
 
-<!-- output: not run -->
-
 ```text
 …
 provider: checking local/qwen4-35b-a3b, with no held key (harness.provider has no secret), through the check pod's proxy, as a Turn calls it
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — proxy: PodInitializing
-provider: the check pod is not running yet — check: PodInitializing
 provider: local/qwen4-35b-a3b reachable, and it completed a tool call
 …
 ```
@@ -207,8 +204,6 @@ endpoint whose certificate comes from a private CA needs `caBundle` also when it
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 held secret LOCAL_MODEL_API_KEY → <name>:8000 (literal)
@@ -216,7 +211,6 @@ held secret LOCAL_MODEL_API_KEY → <name>:8000 (literal)
 provider: checking local/qwen4-35b-a3b, through the check pod's proxy, which holds LOCAL_MODEL_API_KEY for <name>:8000
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — proxy: PodInitializing
-provider: the check pod is not running yet — check: PodInitializing
 provider: local/qwen4-35b-a3b reachable, and it completed a tool call
 …
 ```

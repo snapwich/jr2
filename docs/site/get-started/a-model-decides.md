@@ -120,8 +120,6 @@ which calls the model as a Turn does. If the check fails, `jr2 up` stops and pri
 
 `jr2 up` asks your model for one tool call, from inside the cluster:
 
-<!-- output: not run -->
-
 ```text
 → .env: LOCAL_MODEL_URL
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance

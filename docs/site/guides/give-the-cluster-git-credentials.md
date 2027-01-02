@@ -56,8 +56,6 @@ jr2 up
 When a registered Machine has a [Workspace](../reference/glossary.md#workspace), `jr2 up` writes the token into a Secret
 of jr2's own, and tells where the token goes:
 
-<!-- output: not run -->
-
 ```text
 …
 secret GITHUB_TOKEN: a git token of git.credentials "github.com/<you>/"

@@ -128,8 +128,6 @@ does these two steps of `jr2 up`, with no cluster, and gives the same refusals. 
 When `fix` is correct, `jr2 up` tells you what the Machine runs outside itself, and who may send each event. Your lines
 can differ when your Assistant used other names. Other Workflows of the Instance add lines too:
 
-<!-- output: not run -->
-
 ```text
 …
 typecheck: tsc --noEmit (the instance's own compiler)
@@ -161,9 +159,8 @@ Read these lines as a first check:
 - The `warning` line is about git over ssh. The `jr2-git-ssh` Secret is for an ssh key, and it does not exist. Your fork
   uses `https://`, so the push does not need it. It uses the token.
 
-If `GITHUB_TOKEN` is not set, `jr2 up` stops before it builds or applies anything, with this error:
-
-<!-- output: not run -->
+If `GITHUB_TOKEN` is not set, `jr2 up` stops with this error. It can build the Sandbox Image first, but it changes
+nothing of the Instance on the cluster:
 
 ```text
 …

@@ -96,14 +96,11 @@ Run `jr2 down` in the Instance folder:
 jr2 down
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance")? [y/N] y
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
-swept 12 image(s) (983.2 MB)
-…
+swept 6 image(s) (932.8 MB)
 removed
 no other Instance is on kind-jr2. What belongs to the cluster stays there, such as the operator, jr2's admission policies, Kata Containers and the Proofs on the nodes. To remove it too, run jr2 cluster remove (ADR-0019)
 ```
@@ -144,8 +141,6 @@ ran [`jr2 cluster init`](../reference/cli.md#cluster-init) and made no Instance:
 ```sh
 jr2 cluster remove
 ```
-
-<!-- output: not run -->
 
 ```text
 cluster remove: the plan:

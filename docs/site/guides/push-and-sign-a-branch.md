@@ -118,8 +118,6 @@ Run [`jr2 up`](../reference/cli.md#up). It shows the push, and what each entry p
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 effects: workflow "publish" — what it runs outside itself (ADR-0067)
