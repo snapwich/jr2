@@ -154,11 +154,17 @@ test("a command runs in its Workspace's Harness: argv filled by name, one argume
 
 test("a command whose Harness has no room for its output waits and starts one time (ADR-0067)", async () => {
   const fake = new FakeHarnessExec();
+  // No room until the wait is told: jr2 tells it after `TELL_WAIT_MS`, and the back-off is random, so a
+  // count of refusals can end before that.
+  let room = false;
   let refused = 0;
   const factory: ExecPortFactory = (endpoint) => {
     const port = fake.port(endpoint);
     const startCall: typeof port.startCall = async (...call) => {
-      if (refused++ < 3) throw new ExecBusy("no room; nothing started");
+      if (!room) {
+        refused += 1;
+        throw new ExecBusy("no room; nothing started");
+      }
       return port.startCall(...call);
     };
     return { ...port, startCall };
@@ -169,12 +175,15 @@ test("a command whose Harness has no room for its output waits and starts one ti
   const [wait] = waiting();
   assert.ok(wait!.on === "effect");
   assert.deepEqual([wait!.child, wait!.message], ["", "no room; nothing started"]);
+  assert.equal(fake.starts.length, 0);
+  room = true;
   await waitFor(() => fake.starts.length === 1);
   assert.deepEqual(waiting(), []);
   fake.settle({ outcome: "exited", code: 0, stdout: "ok\n", stderr: "" });
   await waitFor(() => valueOf(rig) === "done");
   assert.deepEqual(contextOf(rig).result, ran(0, "ok\n", ""));
-  assert.deepEqual([refused, fake.starts.length], [4, 1]);
+  assert.ok(refused > 1, "it was asked again");
+  assert.equal(fake.starts.length, 1);
 });
 
 test("a command goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
