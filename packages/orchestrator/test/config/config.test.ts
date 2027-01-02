@@ -454,6 +454,18 @@ test("loadConfig refuses a bad callers entry, naming its path", async () => {
   }
 });
 
+test("loadConfig takes manifests as a folder or false, and refuses another value and the Instance folder itself (ADR-0019)", async () => {
+  const load = async (manifests: unknown) => {
+    const dir = await mkdtemp(join(tmpdir(), "jr2-config-manifests-"));
+    await writeFile(join(dir, "jr2.config.ts"), `export default ${JSON.stringify({ manifests })};\n`);
+    return loadConfig(dir);
+  };
+  for (const ok of [false, "manifests", "deploy/prod", "../shared"]) assert.equal((await load(ok))?.manifests, ok);
+  for (const bad of [true, "", ".", "./", "a/..", ["manifests"]]) {
+    await assert.rejects(() => load(bad), /at manifests: .* is not a folder in the Instance folder/);
+  }
+});
+
 test("loadConfig refuses a cors entry that is not an origin", async () => {
   for (const entry of ["https://ops.example.com/", "https://ops.example.com/app", "ops.example.com", "*"]) {
     const dir = await mkdtemp(join(tmpdir(), "jr2-config-"));

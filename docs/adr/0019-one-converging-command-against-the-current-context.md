@@ -127,25 +127,30 @@ The layers of `up`:
     an annotation of `jr2.dev/`, or a name that starts with `jr2-` on a kind that jr2 writes in the namespace. A
     `SealedSecret` with the name `jr2-git-ssh` is thus permitted. `jr2 check` gives these refusals with no cluster
     ([ADR-0050](0050-what-code-names-config-declares-what-the-cli-names-discovery-finds.md)). `up` also refuses a kind
-    that the cluster does not have, and a cluster-scoped object, because `jr2 down` would leave it. Each refusal names
-    the file and the object, and comes before the first write.
+    that the cluster does not have, and a cluster-scoped object, because `jr2 down` would leave it. One object in two
+    places is a refusal too. Each refusal names the file and the object, and comes before the first write.
   - **Each other namespaced kind is permitted.** The apply has the rights of the user's kubectl and no more, so RBAC
     needs no rule of its own. A NetworkPolicy can open the Fence, so the objects are applied before the Trial in the
     Instance's namespace, which then refuses the converge (ADR-0084).
   - **The apply is server-side, with a field manager of its own and no force.** An object can have a second manager,
     such as Argo CD. Where the two state different values, the converge stops, and the error names the other manager.
     Equal values are no conflict, so `up` adopts an object that a person applied by hand.
-  - **An object whose file is gone is deleted.** `up` records what it applied in a ConfigMap of the namespace, before
-    the apply, and deletes only what that record has. It deletes last, after the publish of the Assembly, with a line
-    for each object. A Secret that a tool made goes with the object that made it, and Kubernetes records that owner on
-    the Secret. So `up` keeps an object while the config or a held Assembly names a Secret or a ConfigMap that the
-    object owns. It prints why, and a later `up` deletes it.
-  - **The wait.** A tool makes a Secret some time after the apply. So when the Instance has manifests, and a Secret or a
-    ConfigMap that the config names is absent, or has no such key, `up` waits up to 60 s for it. It does so before the
-    checks that read it, and before the question of ADR-0047. On a timeout, the refusal names what is absent, and prints
-    each condition in the `status.conditions` of the applied objects that is not `True`, in the words of the tool: a
-    sealed Vault and a wrong path show there. An ssh key that is still absent goes to the question of ADR-0047 only when
-    no applied object reports such a condition: a key that `up` generates must not take the name that a tool writes.
+  - **An object whose file is gone is deleted.** `up` records what it applied in a ConfigMap of the namespace, and
+    deletes only what that record has. The record comes before the apply, so a converge that stops leaves no object that
+    jr2 forgot. A new object is marked there until its apply completes, because a conflict can stop it: when its file
+    then goes, `up` leaves an object that only other field managers have. It deletes last, after the publish of the
+    Assembly, with a line for each object. A Secret that a tool made goes with the object that made it, and Kubernetes
+    records that owner on the Secret. So `up` keeps an object while the config or a held Assembly names a Secret or a
+    ConfigMap that the object is, or that it owns. It keeps each one when it cannot learn which Assemblies are held. It
+    prints why, and a later `up` deletes it.
+  - **The wait.** A tool makes a Secret some time after the apply. So when a Secret or a ConfigMap that the config names
+    is absent, or has no such key, `up` waits up to 60 s for it. It waits only when an applied object can make one: a
+    custom resource, or an object that runs a pod. An Instance with only an `HTTPRoute` does not wait. It does so before
+    the checks that read it, and before the question of ADR-0047. On a timeout, the refusal names what is absent, and
+    prints each condition in the `status.conditions` of the applied objects that is not `True`, in the words of the
+    tool: a sealed Vault and a wrong path show there. An ssh key that is still absent goes to the question of ADR-0047
+    only when no applied object has a condition `Ready` or `Synced` that is not `True`: a key that `up` generates must
+    not take the name that a tool writes.
   - **What `converged` says of them.** They are applied, and each Secret that the config names exists. `up` waits for
     nothing else of them. At the end it warns for each applied object whose condition `Ready` or `Synced` is `False`,
     also when its Secret exists: the last value can still be good. jr2 cannot see that a Secret holds an old value. When

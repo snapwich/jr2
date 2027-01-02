@@ -140,6 +140,21 @@ export type KubeAdmin = {
     serverSide?: boolean;
     warn?: (line: string) => void;
   }): Promise<void>;
+  /** Server-side apply of the user's own files in a namespace (ADR-0019), as `fieldManager` and with NO force: a field
+   * that a different manager states otherwise is a conflict, and it THROWS with kubectl's words, as each refusal does.
+   * kubectl reads the files, so an object is applied as the user wrote it; one with no namespace gets this one. */
+  applyFiles(opts: {
+    files: readonly string[];
+    namespace: string;
+    fieldManager: string;
+    context?: string;
+  }): Promise<void>;
+  /** The field managers of one object, as its `managedFields` state them; none for an object that is absent. THROWS on
+   * each other failure, because a delete follows from the answer. */
+  fieldManagers(opts: { kind: string; name: string; namespace: string; context?: string }): Promise<string[]>;
+  /** The resources that the API serves for one `apiVersion` (`v1`, `apps/v1`), with no subresource; undefined when it
+   * serves no such version. THROWS when the server does not answer. */
+  apiResources(opts: { groupVersion: string; context?: string }): Promise<ApiResource[] | undefined>;
   /** `kubectl create -f -` of one object: `created`, or `exists` when an object of that name is
    * there already (AlreadyExists). The atomic claim of a name (ADR-0084's range claim). THROWS on
    * any other failure. */
@@ -248,6 +263,9 @@ export type KubeAdmin = {
     onLog?: (log: string) => void;
   }): Promise<PodEnd>;
 };
+
+/** One resource of the API (`apiResources`): `name` is its plural name, as `kubectl get` takes it. */
+export type ApiResource = { name: string; kind: string; namespaced: boolean };
 
 /** How one pod ended (`awaitPodEnd`). `phase` is the pod's own, or `stuck` (it cannot start:
  * `stuck` says why) or `timeout` (`started` says whether the check ran). `output` is the check
@@ -646,6 +664,40 @@ export const kubectlAdmin: KubeAdmin = {
       await onceMoreIfCreated(() =>
         execStdin(["kubectl", ...ctxArgs(context), "apply", ...(serverSide ? SERVER_SIDE : []), "-f", "-"], rest),
       );
+    }
+  },
+
+  async applyFiles({ files, namespace, fieldManager, context }) {
+    const args = ["--server-side", `--field-manager=${fieldManager}`, ...files.flatMap((f) => ["-f", f])];
+    try {
+      await exec("kubectl", [...ctxArgs(context), ...nsArgs(namespace), "apply", ...args]);
+    } catch (err) {
+      const { stderr } = err as { stderr?: unknown };
+      throw new Error(typeof stderr === "string" && stderr.trim() ? stderr.trim() : (err as Error).message);
+    }
+  },
+
+  async fieldManagers({ kind, name, namespace, context }) {
+    const args = ["get", kind, name, "-o", "json", "--show-managed-fields", "--ignore-not-found"];
+    const { stdout } = await exec("kubectl", [...ctxArgs(context), ...nsArgs(namespace), ...args], {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (stdout.trim() === "") return [];
+    const { metadata } = JSON.parse(stdout) as { metadata: { managedFields?: Array<{ manager?: string }> } };
+    return (metadata.managedFields ?? []).flatMap((m) => m.manager ?? []);
+  },
+
+  async apiResources({ groupVersion, context }) {
+    const path = groupVersion.includes("/") ? `/apis/${groupVersion}` : `/api/${groupVersion}`;
+    try {
+      const { stdout } = await exec("kubectl", [...ctxArgs(context), "get", "--raw", path], {
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const { resources } = JSON.parse(stdout) as { resources?: ApiResource[] };
+      return (resources ?? []).filter((r) => !r.name.includes("/"));
+    } catch (err) {
+      if (/\(NotFound\)/.test((err as Error).message)) return undefined;
+      throw err;
     }
   },
 

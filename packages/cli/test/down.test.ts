@@ -43,6 +43,9 @@ function mkKube(
     deleteObject: async (o: { kind: string; name: string; namespace?: string }) => {
       fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`);
     },
+    applyFiles: async () => assert.fail("down applies no file"),
+    apiResources: async () => undefined,
+    fieldManagers: async () => [],
     deleteManifest: async () => assert.fail("down deletes no manifest"),
     waitRollout: async () => {},
     listJson: async <T>(o: {

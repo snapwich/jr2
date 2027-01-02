@@ -65,8 +65,9 @@ always a reference, such as `{ secretRef: { name } }`.
 
 `jr2 up` reads the values on your computer, from your shell or `.env`. It writes each value only into the Secrets of the
 containers that hold it. An entry can also name a key of a Secret that you manage, with `valueFrom`. A tool such as
-External Secrets can write that Secret, for example from Vault. `jr2 up` does not copy it: the container that holds the
-value mounts that one key.
+External Secrets can write that Secret, for example from Vault. Put the object of that tool in the folder `manifests/`
+of the Instance, and `jr2 up` applies it (see [Your own objects](converge.md#your-own-objects)). `jr2 up` does not copy
+the Secret: the container that holds the value mounts that one key.
 
 ### When a value changes
 

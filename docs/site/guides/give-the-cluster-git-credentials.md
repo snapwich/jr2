@@ -83,13 +83,10 @@ For a token in Vault, this `ExternalSecret` makes the Secret `github`. It needs
 
 <<< @/examples/guides/give-the-cluster-git-credentials/external-secret.yaml
 
-Write the path of the secret in Vault in place of `<path>`. Save the file as `github.yaml`. Apply it in the namespace of
-the Instance, before you run `jr2 up`. When the namespace does not exist, make it first, with
-`kubectl create namespace <namespace>`:
-
-```sh
-kubectl -n <namespace> apply -f github.yaml
-```
+Write the path of the secret in Vault in place of `<path>`. Save the file as `manifests/github.yaml` in the Instance
+folder. `jr2 up` applies it, and waits up to 60 seconds for the Secret. See
+[Your own objects](../concepts/converge.md#your-own-objects). When the store reads Vault with a ServiceAccount of the
+Instance's namespace, put that ServiceAccount in `manifests/` too.
 
 jr2 does not copy this Secret. The Repo cache and the Effector mount its one key. Thus a new token in Vault needs no
 `jr2 up`: External Secrets writes it into the Secret, and the kubelet then updates the mount in about one minute. The
@@ -159,7 +156,8 @@ Make the Secret yourself in these cases:
 
 - A run gives the ssh url in its input. `jr2 up` does not see that url, so it does not ask.
 - A script runs `jr2 up`, and you want a key other than a new one.
-- A tool such as External Secrets writes the key. Then skip the commands below.
+- A tool such as External Secrets writes the key. Then put the object of that tool in the folder `manifests/` of the
+  Instance, and skip the commands below.
 
 First, get the host keys of your git host into a `known_hosts` file. Write the host, such as `github.com`, in place of
 `<host>`:
@@ -243,8 +241,8 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
   `<file> at git.credentials[<i>].token: "<NAME>" is not an entry of secrets — add it: secrets: [{ name: "<NAME>", value: process.env.<NAME> }], or with valueFrom: { secretKeyRef: { name, key } } in place of value (ADR-0051)`.
 - `jr2 up` refuses a token with no value, such as a variable that `.env` does not set:
   `secrets[<i>] needs exactly one of value or valueFrom — <NAME> has neither, which is what an unset .env variable reads as: set <NAME> in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)`.
-- `jr2 up` refuses a `valueFrom` whose Secret does not exist. Make the Secret first. When External Secrets makes it,
-  wait until `kubectl -n <namespace> get externalsecret` shows that it is ready:
+- `jr2 up` refuses a `valueFrom` whose Secret does not exist. Make the Secret first. When an object in `manifests/`
+  makes it, `jr2 up` waits up to 60 seconds, then prints why that object is not ready, and then this refusal:
   `secrets[<i>].valueFrom names Secret "<secret>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <secret> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
 - `jr2 up` stops when you select no key source:
   `<urls> bind over ssh and need the "<secret>" Secret — re-run and pick a key source, create the Secret yourself (kubectl -n <namespace> create secret generic <secret> --from-file=identity=<path>), or bind the urls over https (+ a token in git.credentials)`.

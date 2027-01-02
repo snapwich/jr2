@@ -256,7 +256,7 @@ for (const folder of folders) {
           cwd: root,
           typecheck: async () => ({ ok: true, output: "" }),
         };
-        const checked = await checkInstance(io, root, config);
+        const checked = await checkInstance(io, root, config, "docs");
         // `jr2 up` reads the placements next: a host that a Sandbox must reach and that its Egress
         // list does not permit throws here.
         if (checked) {

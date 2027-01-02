@@ -108,6 +108,7 @@ import {
   workspaceHeldPod,
   placementKey,
   HARNESS_LISTENER_PORT,
+  type GitCredential,
   type JR2Config,
   memoryBytes,
   cpuMillis,
@@ -300,6 +301,20 @@ import {
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
 import { imagesIn, kindCluster, sweepImages } from "../converge/sweep.ts";
 import { chartFilesIn, checkInstance, onMachine, type CheckedInstance } from "../converge/instance-check.ts";
+import {
+  applyManifests,
+  awaitReferences,
+  canMakeReference,
+  manifestConditions,
+  manifestResources,
+  manifestsInAssembly,
+  pruneManifests,
+  readManifestRecord,
+  referencesOf,
+  sshKeyRefusal,
+  type AppliedManifest,
+} from "../converge/instance-manifests.ts";
+import { heldAssemblies } from "../instance-gc.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
 import { joinLogParts, readLogLine } from "../converge/log-line-read.ts";
@@ -343,9 +358,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   // author's editor's answer; the walk then refuses what the compiler cannot see (an Open part, a
   // Chart file, a dispatch, an Effect secret, a Size). `jr2 check` runs the same function, so an
   // Assistant that may not run `jr2 up` gets the answer of this converge.
-  const checked = await checkInstance(io, root, config);
+  const checked = await checkInstance(io, root, config, namespace);
   if (!checked) return 1;
-  const { workflows, carried, placementWalk, sizes, docker, chartFiles, guests } = checked;
+  const { workflows, carried, placementWalk, sizes, docker, chartFiles, guests, manifests } = checked;
   const { agents, images: contexts } = carried;
   // Each Agent with a guest harness, and the exception of ADR-0076 that it brings: once for each converge.
   for (const line of guestHarnessNotice(guests)) activity(io, line);
@@ -357,7 +372,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // archive is what the door receives, and no later layer reads the tree.
   const build = io.build ?? pnpmDockerBuild;
   activity(io, "assembly: staging");
-  const staged = await stageAssembly(build, root);
+  const staged = await stageAssembly(build, root, manifestsInAssembly(root, config));
   let assembly: { hash: string; kitVersion: string; workflows: string[]; tar: Buffer };
   // The scaffolded `images/default` is a PATH CONVENTION, not discovery (ADR-0049/0050): exactly
   // one path is checked, and it is keyed `default` rather than by digest, because that reserved
@@ -521,6 +536,26 @@ export async function up(args: string[], io: Io): Promise<number> {
     return 1;
   }
   if (volumePlan.line) activity(io, volumePlan.line);
+
+  // --- the Instance manifests (ADR-0019): each kind and the record, before anything is applied -------
+  let applied: AppliedManifest[];
+  let manifestRecord: AppliedManifest[];
+  try {
+    const asked = await manifestResources(kube, manifests.objects, ctx);
+    if ("refusals" in asked) {
+      for (const why of asked.refusals) activity(io, `refusing: ${why} (ADR-0019)`);
+      activity(io, "Nothing was applied.");
+      return 1;
+    }
+    applied = asked.applied;
+    manifestRecord = await readManifestRecord(kube, { namespace, ...ctx });
+  } catch (e) {
+    activity(
+      io,
+      `refusing: cannot read what ${context} has of the Instance manifests (${(e as Error).message}). Nothing was applied.`,
+    );
+    return 1;
+  }
 
   // --- the ServiceMonitors (ADR-0087): the CRD before anything is applied -----------------------------
   // Only when the config asks for them: a converge with no `metrics.serviceMonitor` reads no CRD, so it needs no
@@ -750,6 +785,14 @@ export async function up(args: string[], io: Io): Promise<number> {
     } catch (e) {
       activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
     }
+  }
+
+  // --- the Instance manifests (ADR-0019) ----------------------------------------------------------
+  // The first objects in the namespace: a tool makes its Secrets while the images build, and the Trial of the Fence in
+  // this namespace then sees a NetworkPolicy of the user's (ADR-0084).
+  if (applied.length > 0) {
+    await applyManifests(kube, { files: manifests.files, applied, record: manifestRecord, name, namespace, ...ctx });
+    activity(io, `manifests: applied ${applied.length} object(s) of ${manifests.folder}`);
   }
 
   // The admission policy of Docker access (ADR-0085), before the first pod of the Instance: a privileged container of
@@ -1124,6 +1167,28 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The Instance Custodian's keys are not here (ADR-0058): each one is in a Secret of its own container
   // (instance-custodian.ts) — so it must never be this one.
   // No git token is here either (ADR-0051, ADR-0068): the Orchestrator holds none.
+
+  // The wait for what a tool makes from the Instance manifests (ADR-0019), before the first read of it. What is absent
+  // after it gets the refusal of its own check below; the tool's own words come first, because they say why.
+  if (applied.some(canMakeReference)) {
+    const entries = credentialsInUse(config, carried);
+    const absent = await awaitReferences(kube, referencesOf(config, entries), {
+      namespace,
+      log: (line) => activity(io, line),
+      ...ctx,
+    });
+    if (absent.length > 0) {
+      const conditions = await manifestConditions(kube, applied, { namespace, ...ctx });
+      for (const c of conditions) activity(io, `  ${c.text}`);
+      // `jr2 up` makes an absent ssh key (ADR-0047), and must not do so under the name that a tool is to write.
+      const keys = entries.flatMap((e) => (e.sshKey ? [e.sshKey.secretRef.name] : []));
+      const why = sshKeyRefusal(absent, keys, conditions);
+      if (why !== undefined) {
+        activity(io, `refusing: ${why}`);
+        return 1;
+      }
+    }
+  }
 
   // Preflight referenced-but-unmanaged Secrets and ConfigMaps: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
@@ -2106,6 +2171,24 @@ export async function up(args: string[], io: Io): Promise<number> {
     activity(io, `metrics: deleted the ServiceMonitor ${ORCHESTRATOR_MONITOR} — metrics.serviceMonitor is not set`);
   }
 
+  // --- the Instance manifests whose file is gone (ADR-0019): last, after the publish ------------------
+  // A delete takes the Secret that a tool made from the object, and the Assembly of before could still need it.
+  if (manifestRecord.length > 0) {
+    await pruneManifests(kube, {
+      applied,
+      record: manifestRecord,
+      config,
+      held: await heldFacts(io, kube, namespace, staged.hash, ctx),
+      name,
+      namespace,
+      log: (line) => activity(io, line),
+      ...ctx,
+    });
+  }
+  for (const c of await manifestConditions(kube, applied, { namespace, ...ctx })) {
+    if (c.ready && c.status === "False") activity(io, `warning: manifests: ${c.text}`);
+  }
+
   await reportOlderWorkspaces(io, kube, namespace, ctx, converged, assemblyImages);
   await sweepAfterConverge(io, { build, kube, context, ctx, converged, previous });
   noteDeferred(io, carried.repos);
@@ -2114,6 +2197,57 @@ export async function up(args: string[], io: Io): Promise<number> {
   // fetched, so the one thing left to do belongs at the bottom of the scroll, not in the middle.
   for (const notice of gitSsh) reportGeneratedKey(io, notice);
   return 0;
+}
+
+/** The entries of `git.credentials` whose Secrets this converge reads (ADR-0051), each with the keys that count: the
+ * clone key of an entry that a bound ssh Repo matches, and the push and signing keys of one that a bound Repo matches
+ * when a Workflow pushes. */
+function credentialsInUse(config: JR2Config, carried: CheckedInstance["carried"]): GitCredential[] {
+  const pushes = carried.effects.some((e) => e.kind === "push");
+  const used = new Map<GitCredential, GitCredential>();
+  for (const repo of carried.repos) {
+    const entry = matchCredential(repo.identity, config.git?.credentials ?? []);
+    if (entry === undefined) continue;
+    const { sshKey, push, sign, ...rest } = entry;
+    const ssh = isSshUrl(repo.url) || used.get(entry)?.sshKey !== undefined;
+    used.set(entry, {
+      ...rest,
+      ...(ssh && sshKey ? { sshKey } : {}),
+      ...(pushes && push ? { push } : {}),
+      ...(pushes && sign ? { sign } : {}),
+    });
+  }
+  return [...used.values()];
+}
+
+/** The converged facts of each Assembly that the Orchestrator holds (ADR-0069), as their ConfigMaps state them, without
+ * `current`: this converge has its config. Undefined when the Orchestrator or the API does not answer, or when one of
+ * them has no such ConfigMap. */
+async function heldFacts(
+  io: Io,
+  kube: KubeAdmin,
+  namespace: string,
+  current: string,
+  ctx: { context?: string },
+): Promise<string[] | undefined> {
+  const asked = await heldAssemblies(io.kube ?? kubectlKube, (io.fetch ?? globalThis.fetch) as typeof fetch, {
+    namespace,
+    ...ctx,
+  });
+  if ("error" in asked) return undefined;
+  try {
+    const maps = await kube.listJson<KubeObject & { data?: Record<string, string> }>({
+      kind: "configmap",
+      selector: LABEL_CONVERGED,
+      namespace,
+      ...ctx,
+    });
+    const facts = new Map(maps.map((m) => [m.metadata.name, m.data?.[CONVERGED_KEY]]));
+    const held = [...asked.held].filter((hash) => hash !== current).map((hash) => facts.get(convergedName(hash)));
+    return held.every((text) => text !== undefined) ? held : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

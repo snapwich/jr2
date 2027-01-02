@@ -304,7 +304,8 @@ export class E2EWorld {
   /** @kind: the mark of each tier of the user's env (ADR-0059, ADR-0076), by the env name that holds
    * it: `E2E_HARNESS_ENV` (`harness.env`), `E2E_HARNESS_ENVFROM` (a key of the Secret that
    * `harness.envFrom` loads), `E2E_SANDBOX_ENV` (`sandbox.env`) and `E2E_SANDBOX_ENVFROM` (a key of
-   * the Secret that `sandbox.envFrom` loads). Each is a value that a scan can find. */
+   * the Secret that `sandbox.envFrom` loads). `E2E_SANDBOX_MANIFEST` is the key of the ConfigMap of the
+   * Instance's `manifests/` (ADR-0019), with one value for each scenario. Each is a value that a scan can find. */
   envMarks?: Record<string, string>;
   /** @kind: the `forge`, `chat` and `lab` Hooks' secrets, per scenario (`setupKind`). */
   ghHook?: string;
@@ -550,6 +551,8 @@ export class E2EWorld {
       E2E_HARNESS_ENVFROM: mark("harness-envfrom"),
       E2E_SANDBOX_ENV: mark("sandbox-env"),
       E2E_SANDBOX_ENVFROM: mark("sandbox-envfrom"),
+      // The value of `kind-instance/manifests/sandbox-env.yaml`, an Instance manifest (ADR-0019).
+      E2E_SANDBOX_MANIFEST: "e2e-mark-of-the-instance-manifest",
     };
     this.extraEnv.JR2_E2E_HARNESS_ENV = this.envMarks.E2E_HARNESS_ENV!;
     this.extraEnv.JR2_E2E_SANDBOX_ENV = this.envMarks.E2E_SANDBOX_ENV!;

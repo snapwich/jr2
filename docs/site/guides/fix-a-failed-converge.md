@@ -255,6 +255,20 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   [`workspace()`](../reference/authoring-surface/workspace.md) names must be in the Assembly:
   ``error: the Sandbox Image context <folder> is not in the staged Assembly — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module and travel with it: check that it exists, and that the package's `files:` list keeps it (ADR-0037/0049, ADR-0069)``
   See [Add tools to the Sandbox](add-tools-to-the-sandbox.md).
+- `jr2 up` reads the [Instance manifests](../concepts/converge.md#your-own-objects). Each of these refusals starts with
+  the file and the object, such as `refusing: manifests/github.yaml: Secret "github" …`, and ends with `(ADR-0019)`:
+  - `has its value in this file, and so in git. Put the value in .env and name it in secrets, or write the object of a tool that makes the Secret, such as an ExternalSecret or a SealedSecret`
+  - `states the namespace "<namespace>", and the Instance's is "<namespace>". Leave metadata.namespace out: jr2 up sets it`
+  - `is of a kind of jr2's own, which only jr2 writes`,
+    `has a name that starts with "jr2-", which is jr2's for a <kind>`, or
+    `has the label or the annotation "<key>", which is jr2's`. Change the name, or remove the label.
+  - `is in <file> too, and an object has one place`. Delete one of the two.
+
+  A file that `jr2 up` cannot read gives `refusing: <file> does not parse: <error>`, or
+  `refusing: <file> has a document that is no Kubernetes object: it needs apiVersion, kind and metadata.name`. A folder
+  that the config names must exist:
+  `refusing: manifests is "<folder>", which is not a folder of the Instance (<path>). Name a folder that exists, or write manifests: false for none: jr2 up deletes each object whose file is gone`.
+
 - The Assembly must hold each Workflow of the folder. The refusal starts with
   `refusing: the staged Assembly does not hold the Workflows this folder holds (ADR-0069)`, and names each file. It ends
   with ``— the Assembly holds what the Instance's install keeps; check the `files:` list in package.json``.
@@ -278,6 +292,11 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<owner>")`, then
   `  pick a different namespace (-n) or context (--context)`. Set [`name`](../reference/config.md#name) in
   `jr2.config.ts`, or add `-n <namespace>`.
+- The cluster must have the kind of each Instance manifest, at the version that the file states:
+  `refusing: <file>: <kind> "<name>": the cluster has no kind <kind> of <apiVersion>. Install what serves it, or give this cluster a different folder, or none, with manifests in jr2.config.ts`.
+  For a kind cluster with no External Secrets, set [`manifests`](../reference/config.md#manifests) from a variable.
+- An Instance manifest is an object of the namespace:
+  `refusing: <file>: <kind> "<name>" is an object of the whole cluster, which jr2 down would leave there. Apply it with kubectl`.
 - With [`operator.manage: false`](../reference/config.md#operator-manage), `jr2 up` applies no admission policy of the
   operator, and reads the one that the cluster's admin applied. It refuses to converge when the policy or its binding is
   absent, or is not the one that the Kit of the Instance applies:
@@ -307,6 +326,10 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   Machine, `(on the Machine composed as "<slot>")` comes after the name of the Workflow. To fix it, give each container
   that the text names a split (see [Size a Workspace](size-a-workspace.md#how-jr2-divides-the-size-in-the-pod)), or use
   a cluster that keeps pod-level resources.
+- When the API server refuses an Instance manifest, `jr2 up` stops:
+  `error: the Instance manifests were not applied: <the words of kubectl>`. For a conflict, kubectl names the other
+  tool, and this text follows:
+  `A different manager states other values for these fields, and jr2 up takes none from it. Make the file and that manager agree, or let only one of them have the object (ADR-0019)`.
 - When `jr2 up` cannot confirm pod-level resources for such a Workspace, it warns and continues:
   `warning: could not confirm pod-level resources on <context>: <error>`
 - jr2 builds only for the platforms that the Kit releases images for:
@@ -421,6 +444,11 @@ prove what it requires, and for the Pod Security level of the namespace. They ar
   it:
   `error: this host cannot build for <missing platforms>: a foreign architecture's RUN steps need qemu binfmt emulation, and none is registered (this builder targets <builder platforms>). Install it, then re-run:`,
   then `  docker run --privileged --rm tonistiigi/binfmt --install <arch>`
+- When an Instance manifest makes a Secret, `jr2 up` waits up to 60 seconds for it. Then it prints
+  `manifests: after 60s, absent: Secret "<name>"`, and one line for each condition that is not `True`, in the words of
+  the tool, such as `ExternalSecret "github": Ready is False (<reason>: <message>)`. Correct what the line says. The
+  refusal of the absent Secret comes after it. For the Secret of an ssh key, it is:
+  `refusing: the ssh key Secret "<name>" does not exist, and an Instance manifest that can make it is not ready (above). Correct that object and run jr2 up again: jr2 up makes no key under a name that a tool can write (ADR-0019, ADR-0047)`
 - Each Secret and each ConfigMap that [`harness.envFrom`](../reference/config.md#harness-envfrom) or
   [`sandbox.envFrom`](../reference/config.md#sandbox-envfrom) names must exist. `<tier>` is `harness` or `sandbox`:
   `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`,

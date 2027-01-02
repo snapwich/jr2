@@ -130,6 +130,9 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
       assert.match(o.name, /^jr2-converged-/, "gc deletes converged ConfigMaps and no other ConfigMap");
       kube.deleted.push(`${o.namespace}/${o.name}`);
     },
+    applyFiles: async () => assert.fail("gc applies no file"),
+    apiResources: async () => undefined,
+    fieldManagers: async () => [],
     deleteManifest: async () => assert.fail("gc deletes no manifests"),
     waitRollout: async () => assert.fail("gc waits for nothing"),
     logs: async () => assert.fail("gc reads no logs") as never,

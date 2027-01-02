@@ -84,7 +84,9 @@ signature. jr2 starts the run of `alerts` at this publish. Your run id is differ
 
 The address of the Hook is `POST /hooks/sentry` on the Orchestrator. `jr2 up` makes the Service `jr2-orchestrator` on
 port 4000, with no address outside the cluster. Give the Service an address that the alert service can reach, such as an
-ingress. Then give the service the URL `https://<host>/hooks/sentry` and the secret.
+`Ingress` or an `HTTPRoute`. Put its file in the folder `manifests/` of the Instance, and `jr2 up` applies it (see
+[Your own objects](../concepts/converge.md#your-own-objects)). Then give the service the URL
+`https://<host>/hooks/sentry` and the secret.
 
 ## Send a test delivery
 

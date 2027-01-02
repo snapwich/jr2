@@ -1,0 +1,8 @@
+# An Instance manifest (ADR-0019): `jr2 up` applies it to the namespace of each scenario, and `sandbox.envFrom` of
+# `jr2.config.ts` loads it. Its value is a mark that `steps/kind-env.steps.ts` finds in the Sandbox (`World.envMarks`).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: e2e-manifest-env
+data:
+  E2E_SANDBOX_MANIFEST: e2e-mark-of-the-instance-manifest

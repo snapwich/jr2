@@ -25,7 +25,7 @@ export async function check(args: string[], io: Io): Promise<number> {
   const name = config.name ?? basename(root);
   activity(io, `jr2 check — instance "${name}" (no cluster)`);
 
-  const checked = await checkInstance(io, root, config);
+  const checked = await checkInstance(io, root, config, name);
   if (!checked) return 1;
   const names = [...checked.workflows.map((w) => w.name), ...checked.chartFiles];
   activity(
