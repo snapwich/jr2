@@ -4,7 +4,7 @@
 // follow are the real ones.
 
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -148,6 +148,33 @@ test("stageAssembly: the Kit closure goes; @jr2/machines and the Instance's own 
     await staged.dispose();
   }
   assert.equal(await exists(staged.dir), false, "dispose removes the scratch directory");
+});
+
+test("stageAssembly: a folder to leave out is not in the tree, so a change in it changes no hash (ADR-0019)", async () => {
+  const hashWith = async (text: string): Promise<string> => {
+    const root = await scratchInstance();
+    await mkdir(join(root, "manifests"));
+    await writeFile(join(root, "manifests", "github.yaml"), text);
+    const port = fixturePort(() => hoisted());
+    const staged = await stageAssembly(
+      {
+        ...port,
+        bundle: async (from, to) => {
+          await port.bundle(from, to);
+          await cp(join(root, "manifests"), join(to, "manifests"), { recursive: true });
+        },
+      },
+      root,
+      ["manifests"],
+    );
+    try {
+      assert.equal(await exists(join(staged.dir, "manifests")), false);
+      return staged.hash;
+    } finally {
+      await staged.dispose();
+    }
+  };
+  assert.equal(await hashWith("a: 1\n"), await hashWith("a: 2\n"));
 });
 
 test("stageAssembly: every node_modules/.bin goes, at every depth", async () => {

@@ -40,7 +40,8 @@
     "test": "node --test --test-global-setup=../../scripts/test-tmpdir.ts 'test/**/*.test.ts'"
   },
   "dependencies": {
-    "ts-blank-space": "^0.9.0"
+    "ts-blank-space": "^0.9.0",
+    "yaml": "^2.9.0"
   },
   "peerDependencies": {
     "@jr2/orchestrator": "workspace:*"

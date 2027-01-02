@@ -91,8 +91,8 @@ guarded        each route below, opened by one scope of a Caller   run state + c
 - **Keep `/runs*` on `authenticated` and filter in the handler.** Rejected: the guard would then depend on every future
   handler remembering to redact. The band is a middleware precisely so the default is refusal.
 - **A fourth "observer" token.** Rejected: it buys nothing today (the observation surface carries no secret) and costs a
-  minting, distribution, and revocation story. If observation ever needs to be _private_ — a deployed jr2 Application on
-  a shared network — the guarded band and ADR-0078's scopes are already where it goes.
+  minting, distribution, and revocation story. If observation ever needs to be _private_ — a deployed Instance on a
+  shared network — the guarded band and ADR-0078's scopes are already where it goes.
 
 ## Consequences
 

@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { Hook } from "../hook-kinds/index.ts";
@@ -1248,6 +1248,16 @@ export type JR2Config = {
   /** The Egress list, what a Sandbox may reach: {@link EgressEntry}. A `workspace()` can replace
    * it. A host that jr2 itself calls needs no entry. */
   egress?: readonly EgressEntry[];
+  // Applied by `jr2 up` alone (ADR-0019); the Orchestrator never reads the folder, and the Assembly has none of it.
+  /** The folder of the Instance manifests, relative to the Instance folder, or `false` for none. `jr2 up` applies each
+   * object of its `*.yaml`, `*.yml` and `*.json` files to the Instance's namespace, and reads no subfolder. They are the
+   * objects that the Instance needs there and that jr2 does not make, such as an `ExternalSecret` or an `HTTPRoute`. When
+   * a file is gone, `jr2 up` deletes its object. Clusters differ, so the value can read `process.env`:
+   * `manifests: process.env.MANIFESTS ?? "manifests"`. A folder that this field names must exist. `jr2 up` and
+   * `jr2 check` refuse a `Secret`, because its value would be in git, an object of jr2's own, and an object that states
+   * a namespace other than the Instance's. `jr2 up` also refuses a kind that the cluster does not have, and an object of
+   * the whole cluster. Default: `"manifests"`, when the folder exists. */
+  manifests?: string | false;
   // See `SandboxPlacement` (ADR-0052) and `SandboxConfig` (ADR-0060).
   /** Which nodes are Sandbox nodes, and the Size of a Workspace that states none. Default: a
    * Sandbox runs wherever an ordinary pod runs, at the kit's Size. See {@link SandboxConfig}. */
@@ -1454,6 +1464,7 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.sandbox !== undefined) checkSandbox(mod.default.sandbox, file);
   if (mod.default.priorityClasses !== undefined) checkPriorityClasses(mod.default.priorityClasses, file);
   if (mod.default.callers !== undefined) checkCallers(mod.default.callers, file);
+  if (mod.default.manifests !== undefined) checkManifests(mod.default.manifests, file);
   if (mod.default.cors !== undefined) checkCors(mod.default.cors, file);
   if (mod.default.hooks !== undefined) checkHooks(mod.default.hooks, file);
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
@@ -1466,6 +1477,17 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.traces !== undefined) checkTraces(mod.default.traces, file);
   if (mod.default.titles !== undefined) checkTitles(mod.default.titles, file);
   return mod.default;
+}
+
+/** `manifests`' SHAPE (ADR-0019): a folder that is not the Instance folder itself, or `false`. In-cluster there is no
+ * folder, so its presence is for `jr2 up` and `jr2 check` to see. */
+function checkManifests(manifests: unknown, where: string): void {
+  if (manifests === false) return;
+  if (typeof manifests === "string" && resolve("/instance", manifests) !== "/instance") return;
+  throw new Error(
+    `${where} at manifests: ${JSON.stringify(manifests)} is not a folder in the Instance folder, such as "manifests", ` +
+      "or false for none (ADR-0019)",
+  );
 }
 
 /** `egress`' SHAPE (ADR-0084): a list. Its entries are not checked here: in-cluster an entry that

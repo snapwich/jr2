@@ -159,13 +159,14 @@ export default defineConfig({
   // and `harness.envFrom` (below) reach the `harness` container of each Custodian and the check
   // container alone. Each value is a mark of the scenario's (`World.setupKind`): a literal rides env,
   // as the provider key does, and in-cluster the entry is left out; each envFrom Secret is made in
-  // the scenario's namespace before each `jr2 up` (`World.modelService`).
+  // the scenario's namespace before each `jr2 up` (`World.modelService`). The ConfigMap is an Instance manifest (ADR-0019),
+  // so each converge of the tier applies one: with no apply, `jr2 up` refuses the absent ConfigMap.
   sandbox: {
     resources: { limits: { memory: "1Gi", cpu: "500m" } },
     env: [
       ...(process.env.JR2_E2E_SANDBOX_ENV ? [{ name: "E2E_SANDBOX_ENV", value: process.env.JR2_E2E_SANDBOX_ENV }] : []),
     ],
-    envFrom: [{ secretRef: { name: "e2e-sandbox-env" } }],
+    envFrom: [{ secretRef: { name: "e2e-sandbox-env" } }, { configMapRef: { name: "e2e-manifest-env" } }],
     // For the one scenario that adds a node which only its own Instance tolerates (ADR-0052, ADR-0089): the
     // tolerations as JSON. Every other scenario converges with none. In-cluster this reads undefined, which is safe:
     // the operator places a Sandbox by what `jr2 up` resolved.

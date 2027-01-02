@@ -816,7 +816,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     Custodian, each Workspace's and the Instance Custodian's, and the check container of the
     provider check pod, and no other container: never the Sandbox. `sandbox.env` and
     `sandbox.envFrom` reach the `sandbox` container of each Sandbox, so each program that an Agent
-    starts there gets them, and no other container: never a Custodian. The Harness holds Stand-ins
+    starts there gets them, and no other container: never a Custodian. One of them is a ConfigMap of
+    the Instance's own folder `manifests/`, which `jr2 up` applies (ADR-0019). The Harness holds Stand-ins
     only, and the Agent reads each value of the Sandbox. The kind instance sets one entry of each,
     each value a mark of the scenario's, so a scan finds a mark wherever it is. The containers are
     scanned before the Agent's bash prints its env, because the Harness keeps each tool result.

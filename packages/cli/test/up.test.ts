@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -258,6 +258,33 @@ class FakeCluster implements KubeAdmin {
       ? (JSON.parse(opts.manifest) as { kind: string; metadata?: { name: string } })
       : undefined;
     if (doc && doc.kind !== "List") this.serverSide.push(doc.metadata!.name);
+  }
+  /** The resources of each `apiVersion` that the Instance manifests name (ADR-0019); undefined for one not served. */
+  served: Record<string, Array<{ name: string; kind: string; namespaced: boolean }>> = {
+    v1: [
+      { name: "configmaps", kind: "ConfigMap", namespaced: true },
+      { name: "namespaces", kind: "Namespace", namespaced: false },
+      { name: "serviceaccounts", kind: "ServiceAccount", namespaced: true },
+    ],
+  };
+  async fieldManagers(): Promise<string[]> {
+    return ["jr2-manifests"];
+  }
+  async apiResources(opts: { groupVersion: string }) {
+    return this.served[opts.groupVersion];
+  }
+  /** Each apply of the user's files: the names of the files, and the place among `applied`. */
+  appliedFiles: Array<{ files: string[]; namespace: string; fieldManager: string; after: number }> = [];
+  /** What the cluster does at an apply of the user's files, as a tool that makes a Secret does, or a conflict. */
+  onFiles: () => void = () => {};
+  async applyFiles(opts: { files: readonly string[]; namespace: string; fieldManager: string }): Promise<void> {
+    this.appliedFiles.push({
+      files: opts.files.map((f) => basename(f)),
+      namespace: opts.namespace,
+      fieldManager: opts.fieldManager,
+      after: this.applied.length,
+    });
+    this.onFiles();
   }
   async label(opts: Record<string, unknown>): Promise<void> {
     this.labeled.push(opts);
@@ -742,6 +769,11 @@ class FakeCluster implements KubeAdmin {
     // keep-set question with whatever the last apply happened to name.
     if (opts.kind === "pod" && opts.allNamespaces) return this.clusterPods as T[];
     if (opts.kind === "event") return this.events as T[];
+    // A Secret read by name (the owners of the ones that the config names, ADR-0019).
+    if (opts.kind === "secret" && opts.fieldSelector) {
+      const one = this.objects.get(`${opts.namespace}/secret/${opts.fieldSelector.slice(14)}`);
+      return (one ? [one] : []) as T[];
+    }
     // A Secret read by label (`jr2.dev/held-pod`): the ones `set` put in this namespace that carry it.
     if (opts.kind === "secret") {
       return [...this.objects]
@@ -6247,6 +6279,141 @@ test("jr2 up writes a literal git token alone, and names each key of the user's 
   assert.ok(!JSON.stringify(own ?? {}).includes("ghp_"), "no push token in the Workspace's Secret");
   assert.ok(w.kube.deleted.includes("myinst/secret/jr2-git-push-stale"), "a stale entry's Secret goes");
   assert.match(w.err.join("\n"), /pushes Repo Slot "app" with git\.credentials "\*"/, "the report names the entry");
+});
+
+// --- the Instance manifests (ADR-0019) ---------------------------------------------------------------------------
+
+const ESO = "external-secrets.io/v1";
+const EXTERNAL_SECRET = `apiVersion: ${ESO}\nkind: ExternalSecret\nmetadata:\n  name: github\n`;
+const GITHUB_SECRETS = `[{ name: "GITHUB_TOKEN", valueFrom: { secretKeyRef: { name: "github", key: "token" } } }]`;
+
+/** An Instance whose git token is in the Secret `github`, with these files in `manifests/`. */
+async function withManifests(files: Record<string, string>, secrets = GITHUB_SECRETS): Promise<string> {
+  const root = await pushingInstance(
+    "https://github.com/ourorg/app.git",
+    `[{ match: "github.com/ourorg/", token: "GITHUB_TOKEN" }]`,
+    false,
+    secrets,
+  );
+  await mkdir(join(root, "manifests"));
+  for (const [name, text] of Object.entries(files)) await writeFile(join(root, "manifests", name), text);
+  return root;
+}
+/** A cluster with External Secrets, which makes the Secret `github` when the `ExternalSecret` is applied. */
+function withEso(w: World): World {
+  w.kube.served[ESO] = [{ name: "externalsecrets", kind: "ExternalSecret", namespaced: true }];
+  w.kube.onFiles = () => {
+    w.kube.set("myinst", "secret", "github", {
+      metadata: { name: "github", ownerReferences: [{ apiVersion: ESO, kind: "ExternalSecret", name: "github" }] },
+      data: { token: Buffer.from("ghp_from_the_vault_0123456789").toString("base64") },
+    } as never);
+  };
+  return w;
+}
+const recordOf = (w: World): Array<{ kind: string; name: string; resource: string }> | undefined => {
+  const last = w.kube.applied.filter((m) => m.includes('"name":"jr2-manifests"')).at(-1);
+  return last && JSON.parse(JSON.parse(last).data["applied.json"]);
+};
+/** The record as the cluster has it, for the next converge. */
+const setRecord = (w: World, objects: object[]): void =>
+  w.kube.set("myinst", "configmap", "jr2-manifests", { data: { "applied.json": JSON.stringify(objects) } } as never);
+const GITHUB_ES = { apiVersion: ESO, kind: "ExternalSecret", resource: "externalsecrets", name: "github" };
+
+test("the Instance manifests are applied after the namespace and before each other object, and a first converge finds the Secret that a tool makes from them (ADR-0019)", async () => {
+  const sa = JSON.stringify({ apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "vault-reader" } });
+  const w = withEso(mkWorld(await withManifests({ "github.yaml": EXTERNAL_SECRET, "sa.json": sa, "README.md": "x" })));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+
+  assert.equal(w.kube.appliedFiles.length, 1);
+  const [apply] = w.kube.appliedFiles;
+  assert.deepEqual(apply!.files, ["github.yaml", "sa.json"], "and no file of another kind");
+  assert.deepEqual([apply!.namespace, apply!.fieldManager], ["myinst", "jr2-manifests"]);
+  const before = w.kube.applied.slice(0, apply!.after).map((m) => JSON.parse(m) as Record<string, any>);
+  assert.deepEqual(
+    before.map((o) => `${o.kind} ${o.metadata.name}`),
+    ["Namespace myinst", "ConfigMap jr2-manifests"],
+    "the record comes before the apply, so a converge that stops loses no object",
+  );
+  assert.deepEqual(
+    recordOf(w)?.map((o) => `${o.resource}/${o.name}`),
+    ["externalsecrets/github", "serviceaccounts/vault-reader"],
+  );
+});
+
+test("a kind that the cluster does not have, and an object of the whole cluster, are refused before the first write (ADR-0019)", async () => {
+  const ns = `apiVersion: v1\nkind: Namespace\nmetadata:\n  name: other\n`;
+  const w = mkWorld(await withManifests({ "github.yaml": EXTERNAL_SECRET, "ns.yaml": ns }));
+  assert.equal(await up(["--yes"], w.io), 1);
+  const err = w.err.join("");
+  assert.match(
+    err,
+    /refusing: manifests\/github\.yaml: ExternalSecret "github": the cluster has no kind ExternalSecret of external-secrets\.io\/v1/,
+  );
+  assert.match(err, /refusing: manifests\/ns\.yaml: Namespace "other" is an object of the whole cluster/);
+  assert.deepEqual(w.kube.applied, []);
+  assert.deepEqual(w.confirms, [], "and nothing was asked");
+});
+
+test("an object whose file is gone is deleted after the publish, and stays while the config names the Secret that it owns (ADR-0019)", async () => {
+  const sa = { apiVersion: "v1", kind: "ServiceAccount", resource: "serviceaccounts", name: "old" };
+  // The config still names `github`: the ExternalSecret stays, and the other object goes.
+  const kept = withEso(mkWorld(await withManifests({})));
+  kept.kube.onFiles();
+  setRecord(kept, [GITHUB_ES, sa]);
+  assert.equal(await up(["--yes"], kept.io), 0, kept.err.join(""));
+  assert.ok(kept.kube.deleted.includes("myinst/serviceaccounts/old"));
+  assert.ok(!kept.kube.deleted.some((d) => d.includes("externalsecrets")));
+  assert.match(
+    kept.err.join(""),
+    /manifests: kept ExternalSecret "github", whose file is gone: jr2\.config\.ts names Secret "github"/,
+  );
+  assert.deepEqual(
+    recordOf(kept)?.map((o) => o.name),
+    ["github"],
+    "the record keeps it for the next converge",
+  );
+
+  // Nothing names it: it goes, and so does the record.
+  const gone = withEso(mkWorld(await withManifests({}, `[{ name: "GITHUB_TOKEN", value: "ghp_0123456789abcdef" }]`)));
+  gone.kube.onFiles();
+  setRecord(gone, [GITHUB_ES]);
+  assert.equal(await up(["--yes"], gone.io), 0, gone.err.join(""));
+  assert.ok(gone.kube.deleted.includes("myinst/externalsecrets.external-secrets.io/github"));
+  assert.ok(gone.kube.deleted.includes("myinst/configmap/jr2-manifests"));
+  assert.equal(gone.kube.appliedFiles.length, 0, "with no file there is no apply");
+});
+
+test("with only objects that make no Secret, jr2 up does not wait for an absent one (ADR-0019)", async () => {
+  const sa = JSON.stringify({ apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "reader" } });
+  const w = mkWorld(await withManifests({ "sa.json": sa }));
+  await assert.rejects(() => up(["--yes"], w.io), /names Secret "github", which does not exist/);
+  assert.equal(w.kube.appliedFiles.length, 1);
+  assert.doesNotMatch(w.err.join(""), /manifests: waiting/);
+});
+
+test("an object whose file is gone stays when a held Assembly has no converged facts to read (ADR-0019)", async () => {
+  const w = withEso(mkWorld(await withManifests({}, `[{ name: "GITHUB_TOKEN", value: "ghp_0123456789abcdef" }]`)));
+  setRecord(w, [GITHUB_ES]);
+  const answer = w.io.fetch!;
+  w.io.fetch = (async (url: string, init?: RequestInit) => {
+    const res = await answer(url, init);
+    if (!url.endsWith("/assembly") || (init?.method ?? "GET") !== "GET") return res;
+    return Response.json({ ...((await res.json()) as object), held: [{ hash: "0123456789ab" }] });
+  }) as typeof w.io.fetch;
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.ok(!w.kube.deleted.some((d) => d.includes("externalsecrets")));
+  assert.match(w.err.join(""), /kept ExternalSecret "github".*could not read what the live runs need/);
+});
+
+test("a conflict with a different manager stops the converge before the Instance is applied (ADR-0019)", async () => {
+  const w = withEso(mkWorld(await withManifests({ "github.yaml": EXTERNAL_SECRET })));
+  w.kube.onFiles = () => {
+    throw new Error(
+      `error: Apply failed with 1 conflict: conflict with "argocd-controller" using ${ESO}: .spec.refreshInterval`,
+    );
+  };
+  await assert.rejects(() => up(["--yes"], w.io), /conflict with "argocd-controller"[\s\S]*jr2 up takes none from it/);
+  assert.ok(!w.kube.applied.some(isInstanceList));
 });
 
 test("a git token of the user's own Secret is mounted by reference for the clone and the push, and no value of it is read into an object (ADR-0051)", async () => {

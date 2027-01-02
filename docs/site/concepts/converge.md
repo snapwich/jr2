@@ -45,6 +45,7 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
     - **Instance Custodian**: when an Agent is Menu-only, an Effect runs there, a Hook needs it, or the config has
       `titles`
     - **Repo cache**: when a Machine has a Sandbox
+    - **Instance manifests**: your own objects, from the folder `manifests/`
   - ↓ the Orchestrator asks for each Workspace · ↑ the operator composes its pods
   - **jr2-system**: one for each cluster
     - **operator**: composes the Custodian and the Sandbox of each Workspace, and makes the pods of a function
@@ -83,7 +84,8 @@ all the parts of the cluster, see [Architecture](architecture.md).
    refuses a [guest harness](../reference/glossary.md#guest-harness) on an Agent with `workspace: "none"`, one with a
    model whose provider does not use the API Anthropic Messages, and one whose models are not all on the provider of the
    Agent's model. Then `jr2 up`, and not `jr2 check`, names each Agent with a guest harness. It also warns that while a
-   Turn of such an Agent is open, Workspace code in its Sandbox can act as that Agent.
+   Turn of such an Agent is open, Workspace code in its Sandbox can act as that Agent. Last, it reads the
+   [Instance manifests](#your-own-objects).
 4. It makes the Assembly from the folder, and calculates its hash. See [The Assembly](#the-assembly). When a Machine has
    a Script or a Query, it measures the part that the pod of a function gets, and refuses more than 32 MiB.
 5. It checks the Kubernetes version of the cluster.
@@ -92,14 +94,16 @@ all the parts of the cluster, see [Architecture](architecture.md).
    [the cluster's record](#levels-and-the-clusters-record). It also reads agent-sandbox and jr2's admission policy of
    it, `jr2-sandbox-created-once`. It refuses a Machine with [Docker access](../reference/glossary.md#docker-access)
    when the record names no RuntimeClass. It refuses an agent-sandbox of another owner that does not serve what jr2
-   writes on each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has Docker access
-   and the cluster has no admission policy `jr2-sandbox-privileged`, it lists that policy. Before it uses a namespace
-   for the first time, or installs agent-sandbox or the policy of Docker access, it asks you one question.
+   writes on each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). It refuses an Instance manifest of
+   a kind that the cluster does not have, or of the whole cluster. When a Machine has Docker access and the cluster has
+   no admission policy `jr2-sandbox-privileged`, it lists that policy. Before it uses a namespace for the first time, or
+   installs agent-sandbox or the policy of Docker access, it asks you one question.
 7. It applies the namespace, with the Pod Security level `restricted`. When a Workspace has a User Container or a Docker
-   daemon with no split of the Size, it then checks that the cluster keeps pod-level resources. When a Machine has a
-   Workspace with Docker access, it applies the policy `jr2-sandbox-privileged`. The policy admits the privileged
-   container of the Docker daemon only in a pod that names a RuntimeClass. That pod must also be held to nodes with the
-   [Proof](../reference/glossary.md#proof) of a kernel of its own there.
+   daemon with no split of the Size, it then checks that the cluster keeps pod-level resources. Then it applies the
+   Instance manifests. When a Machine has a Workspace with Docker access, it applies the policy
+   `jr2-sandbox-privileged`. The policy admits the privileged container of the Docker daemon only in a pod that names a
+   RuntimeClass. That pod must also be held to nodes with the [Proof](../reference/glossary.md#proof) of a kernel of its
+   own there.
 8. It finds the platforms of the nodes, and it decides the address of each image.
 9. When a Machine has a Sandbox, it proves on each Sandbox node what a Sandbox needs of the cluster. See
    [What a Sandbox needs of its cluster](#what-a-sandbox-needs-of-its-cluster). A short pod reads each node. Then the
@@ -110,12 +114,13 @@ all the parts of the cluster, see [Architecture](architecture.md).
    [query pod](../reference/glossary.md#query-pod) is closed, on each node where an ordinary pod lands. It does so for
    an Instance with no Workspace too, and refuses to converge when each such node fails.
 10. It builds the Sandbox Images.
-11. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
-    It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress list and the
-    names of its secrets. They also hold the image of the pods of a function. The operator reads them when it composes a
-    Workspace or makes such a pod. For a Workspace with Docker access, three server-side dry runs then test the
-    namespace. It must permit the pod of the Docker daemon. The policy `jr2-sandbox-privileged` must refuse the same pod
-    with no RuntimeClass. It must also refuse one that is not held to the proven nodes.
+11. When an Instance manifest can make a Secret, it waits up to 60 seconds for each Secret and each ConfigMap that the
+    config names. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up`
+    does not write. It writes the converged facts of the Assembly: for each Workspace, its Size, its images, its Egress
+    list and the names of its secrets. They also hold the image of the pods of a function. The operator reads them when
+    it composes a Workspace or makes such a pod. For a Workspace with Docker access, three server-side dry runs then
+    test the namespace. It must permit the pod of the Docker daemon. The policy `jr2-sandbox-privileged` must refuse the
+    same pod with no RuntimeClass. It must also refuse one that is not held to the proven nodes.
 12. It applies the NetworkPolicies of the namespace: the Fence denies all traffic of each Sandbox and each
     [Command pod](../reference/glossary.md#command-pod) before the first such pod, and the operator later writes the
     policy of each pair. The policy `jr2-close-function-pods` permits a
@@ -151,7 +156,8 @@ all the parts of the cluster, see [Architecture](architecture.md).
     them, it also applies the Repo cache and the [Instance Custodian](../reference/glossary.md#instance-custodian), and
     waits for them.
 16. It publishes the Assembly to the Orchestrator. When the Orchestrator already has this Assembly, it publishes
-    nothing. Then, when the config sets `metrics.serviceMonitor`, it applies the ServiceMonitors.
+    nothing. Then, when the config sets `metrics.serviceMonitor`, it applies the ServiceMonitors. Last, it deletes each
+    object whose Instance manifest is gone.
 17. It removes the images that nothing uses now.
 
 `jr2 up` says `converged` only when each pod that it rolled out runs the image that it expected. The labels and the
@@ -165,6 +171,35 @@ Instance Custodian. When the Machines stop using the Instance Custodian, `jr2 up
 they stop using the Repo cache, `jr2 up` removes it after the last Sandbox is gone, because a run that still runs keeps
 its Sandbox. The Instance keeps [script pods](../reference/config.md#functions) ready only when a Workspace has a
 Script. The image sweep removes a Sandbox Image that nothing names.
+
+## Your own objects
+
+An Instance can need objects in its namespace that jr2 does not make, such as an `ExternalSecret`, a `SealedSecret` or
+an `HTTPRoute`. Put them in the folder `manifests/` of the Instance. They are the
+[Instance manifests](../reference/glossary.md#instance-manifest), and `jr2 up` applies them. Thus they are in git with
+your Workflows, and they come back after [`jr2 down`](../reference/cli.md#down), which deletes the namespace with them.
+
+- `jr2 up` reads each `*.yaml`, `*.yml` and `*.json` file directly in the folder, and no subfolder. It applies each
+  object as you wrote it, and fills in no value.
+- It sets the namespace. Leave `metadata.namespace` out of the file.
+- It applies them before the images are built. Thus a tool such as External Secrets has time to write its Secrets. Then
+  `jr2 up` waits up to 60 seconds for each Secret and each ConfigMap that the config names, and for its key. It does not
+  wait when no object can make one, such as in a folder with only an `HTTPRoute`.
+- When you delete a file, the next `jr2 up` deletes its object, after it publishes the Assembly. When a run or the
+  config still needs a Secret of that object, `jr2 up` keeps the object and tells you. A later `jr2 up` deletes it.
+- When a different tool, such as Argo CD, states a different value for the same field, `jr2 up` stops and names that
+  tool.
+
+`jr2 up` refuses a `Secret`, because its value would be in git. It also refuses an object of the whole cluster, an
+object of jr2's own, and one that states a different namespace.
+[Fix a failed converge](../guides/fix-a-failed-converge.md#rules) gives each refusal.
+
+`converged` says that the objects are applied, and that each Secret that the config names exists. At the end, `jr2 up`
+warns about each object whose condition `Ready` or `Synced` is `False`. It cannot see that a Secret holds an old value.
+
+For a cluster that needs different objects, name a different folder in [`manifests`](../reference/config.md#manifests),
+or write `false` for none. The field can read a variable, as each value that is different in each cluster does:
+`manifests: process.env.MANIFESTS ?? "manifests"`.
 
 ## What a Sandbox needs of its cluster
 

@@ -43,7 +43,8 @@ export type StagedAssembly = {
  * Stage the Instance at `instanceDir` as an Assembly (ADR-0069). The steps run in this order, and
  * each refusal names the path and the fix:
  *
- * 1. `port.bundle` materializes the Instance and its production dependencies (ADR-0043).
+ * 1. `port.bundle` materializes the Instance and its production dependencies (ADR-0043). Each folder of `leaveOut` goes:
+ *    the Instance manifests are no part of an Assembly, so an edit of one publishes nothing (ADR-0019).
  * 2. pnpm's two staging records go. They record where and when the staging ran, not content.
  * 3. The Kit version is read from the staged `@jr2/orchestrator` and must equal this CLI's.
  * 4. The Kit closure is stripped ({@link stripKitClosure}).
@@ -51,12 +52,18 @@ export type StagedAssembly = {
  * 6. The seal is checked ({@link checkSealed}). Nothing is rewritten.
  * 7. The tree is hashed with nothing excluded (ADR-0038), and its Workflows are listed.
  */
-export async function stageAssembly(port: BuildPort, instanceDir: string): Promise<StagedAssembly> {
+export async function stageAssembly(
+  port: BuildPort,
+  instanceDir: string,
+  /** Folders of the Instance, as relative paths. */
+  leaveOut: readonly string[] = [],
+): Promise<StagedAssembly> {
   const scratch = await mkdtemp(join(tmpdir(), "jr2-assembly-"));
   const dir = join(scratch, "assembly");
   const dispose = () => rm(scratch, { recursive: true, force: true });
   try {
     await port.bundle(instanceDir, dir);
+    for (const folder of leaveOut) await rm(join(dir, folder), { recursive: true, force: true });
     // `.modules.yaml` holds a `prunedAt` stamp and the scratch paths; `.pnpm-workspace-state.json`
     // holds a `lastValidatedTimestamp`. Either one alone gives every staging a new hash.
     for (const record of [".modules.yaml", ".pnpm-workspace-state.json"]) {

@@ -29,7 +29,7 @@ import { E2EWorld } from "./world.ts";
 
 /** The names of the two tiers: each holds a mark of `World.envMarks`. */
 const HARNESS_TIER = ["E2E_HARNESS_ENV", "E2E_HARNESS_ENVFROM"] as const;
-const SANDBOX_TIER = ["E2E_SANDBOX_ENV", "E2E_SANDBOX_ENVFROM"] as const;
+const SANDBOX_TIER = ["E2E_SANDBOX_ENV", "E2E_SANDBOX_ENVFROM", "E2E_SANDBOX_MANIFEST"] as const;
 
 /** Where a scan found each mark: `env` is each process env that holds it, `files` each file. */
 type Found = Record<string, { env: string[]; files: string[] }>;

@@ -220,6 +220,9 @@ importers:
       ts-blank-space:
         specifier: ^0.9.0
         version: 0.9.0
+      yaml:
+        specifier: ^2.9.0
+        version: 2.9.0
     devDependencies:
       '@anthropic-ai/sdk':
         specifier: 0.91.1

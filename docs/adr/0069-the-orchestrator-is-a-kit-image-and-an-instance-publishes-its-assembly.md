@@ -38,9 +38,10 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   own API, and only `jr2 up` does: an Agent never publishes code
   ([ADR-0070](0070-a-machine-lends-its-parts-to-a-chart.md)). The config rides the Assembly because it is TypeScript too
   and the Orchestrator reads it at boot; what was Deployment env stays env (`registry`, `kitRegistry`, the Secret refs).
-  Rejected: one bundled file per Workflow, which breaks `import.meta.resolve` for a context a Machine ships and splits
-  one lockfile into many; a config ConfigMap published beside the Assembly, which is a second artifact that can disagree
-  with the first.
+  The Instance manifests (ADR-0019) are no part of it: the Orchestrator never reads them, and an edit of one must not
+  publish an Assembly. Rejected: one bundled file per Workflow, which breaks `import.meta.resolve` for a context a
+  Machine ships and splits one lockfile into many; a config ConfigMap published beside the Assembly, which is a second
+  artifact that can disagree with the first.
 - **A package the Kit image ships resolves from the image, never from the Assembly.** The publisher strips
   `@jr2/orchestrator` and its whole dependency closure from the staged tree, and the Orchestrator resolves them to its
   own copies. Class identity holds by construction, not by dedupe: a second copy of `@jr2/orchestrator`, `xstate` or
@@ -196,8 +197,8 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
 ## Consequences
 
 - The deployable unit of [ADR-0008](0008-orchestrator-as-deployed-app.md) is rewritten: a Kit image plus a published
-  Assembly. Under GitOps the manifests alone no longer reproduce the Workflows; the Instance repo plus `jr2 up` does,
-  which was already the record and already the CI path.
+  Assembly. Kubernetes objects alone do not reproduce the Workflows; the Instance repo plus `jr2 up` does, which was
+  already the record and already the CI path.
 - `npm i -g @jr2/cli && jr2 init && jr2 up` works with no docker on the host for an Instance with no `workspace()`,
   which closes the promise of [ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md) for the
   common case. A Sandbox Dockerfile edit no longer rolls the Orchestrator.

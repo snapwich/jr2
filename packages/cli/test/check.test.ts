@@ -446,3 +446,26 @@ test("a check writes no file: an old jr2 block in AGENTS.md stays as it is, and 
   assert.doesNotMatch(stderr, /AGENTS\.md/);
   assert.equal(await readFile(join(root, "AGENTS.md"), "utf8"), agents);
 });
+
+test("jr2 check gives each refusal of the Instance manifests that needs no cluster, all at once, and jr2 up gives the same (ADR-0019)", async () => {
+  const root = await mkInstance({
+    ping: `export const machine = jr2Setup().createMachine({ id: "ping", initial: "done", states: { done: { type: "final" } } });\n`,
+  });
+  await mkdir(join(root, "manifests"));
+  await writeFile(
+    join(root, "manifests", "a.yaml"),
+    "apiVersion: v1\nkind: Secret\nmetadata: { name: github }\nstringData: { token: x }\n---\n" +
+      "apiVersion: v1\nkind: ServiceAccount\nmetadata: { name: vault-reader, namespace: other }\n",
+  );
+  const check = mkIo(root);
+  assert.equal(await main(["check"], check.io), 1);
+  const lines = why(check.err);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, /^refusing: manifests\/a\.yaml: Secret "github" has its value in this file/);
+  assert.match(lines[1]!, /^refusing: manifests\/a\.yaml: ServiceAccount "vault-reader" states the namespace "other"/);
+  assert.deepEqual(check.kube, []);
+
+  const up = mkIo(root);
+  assert.equal(await main(["up"], up.io), 1);
+  assert.deepEqual(why(up.err), lines);
+});

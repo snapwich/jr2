@@ -12,7 +12,7 @@ my-orchestrator/
   jr2.config.ts     # instance config: reach and credentials — harness, git.credentials, registry; nothing a Machine names (ADR-0050)
   workflows/       # filename-discovered: workflows/review.ts (contract: export const machine) → "review"
   images/default/  # the fallback docker context a `workspace()` with no `image` uses (ADR-0037); a path convention, not discovery
-  manifests/       # user-supplied objects applied by `jr2 up` (e.g. SealedSecrets); optional
+  manifests/       # the Instance manifests: the user's own objects for the namespace, which `jr2 up` applies (ADR-0019); optional
   .env             # local secrets + deployment-varying env; uncommitted
   .jr2/             # scratch; nothing durable lives on the host (state is in-cluster, ADR-0019)
 ```
@@ -42,6 +42,7 @@ export default defineConfig({
 ```
 
 - **`name` is the instance's identity**; its namespace defaults to it (`-n` overrides — ADR-0019).
+- **`manifests`** names the folder of the Instance manifests (default `manifests/`), or is `false` for none (ADR-0019).
 - **There is no `repos` list.** A Repo is a slot on a `workspace()`, bound by url (ADR-0051); `jr2.config.ts` holds what
   reaches one — `git.credentials`, the prefix-matched list that a per-run slot's url must also match. The scaffold
   writes one wildcard entry, commented, for the user to narrow (ADR-0051). The Instance has one cache of its Repos, and
@@ -329,9 +330,10 @@ and `npm view` answers the other question.
 **`jr2 check`.** It runs the Instance check of `jr2 up` and nothing more. First it runs the Instance's own
 `tsc --noEmit`. Then it loads each registered Workflow and walks its Machine. The load and the walk find the refusals
 that the compiler cannot make: a refusal of `createMachine`, `defineEvent` or `workspace()` when a module loads, an Open
-part, a Chart file, a dispatch, an Effect secret, a Size. It reads no kube context. It touches no cluster, docker or
-registry, and it writes no file. When it refuses, it exits 1 with the `refusing:` or `error:` line of `jr2 up`. It is
-one function with `jr2 up` (`checkInstance`), not a copy, so the two cannot disagree.
+part, a Chart file, a dispatch, an Effect secret, a Size. Then it reads the Instance manifests and refuses what needs no
+cluster to see (ADR-0019). It reads no kube context. It touches no cluster, docker or registry, and it writes no file.
+When it refuses, it exits 1 with the `refusing:` or `error:` line of `jr2 up`. It is one function with `jr2 up`
+(`checkInstance`), not a copy, so the two cannot disagree.
 
 It is for an Assistant that may not run `jr2 up`. `npm run typecheck` loads no module. And `node` cannot import a
 workflow module of an installed Instance. The kit's `.ts` sources are under `node_modules`, and Node does not strip
@@ -448,8 +450,8 @@ because a Caller that may only cancel or steer also addresses a run by a prefix.
 `node_modules/`), and `AGENTS.md` (the index of the Kit's bundled docs for an Assistant), with a `CLAUDE.md` that
 imports it only where Claude Code needs one (ADR-0072). `[dir]` positional (default cwd); `--name` for the package name
 (default: the folder's name). It skips each file that exists, and says so; for an `AGENTS.md` with no markers, or a
-`CLAUDE.md` that does not import `AGENTS.md`, it also says what to add. `manifests/` and `.env` are added by their later
-slices. No auto-install — it prints the next step, naming no package manager, since the instance's lockfile is what
+`CLAUDE.md` that does not import `AGENTS.md`, it also says what to add. It makes no `manifests/` and no `.env`: the user
+adds them. No auto-install — it prints the next step, naming no package manager, since the instance's lockfile is what
 picks one ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 
 ## Consequences

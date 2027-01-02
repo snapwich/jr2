@@ -52,6 +52,7 @@ import {
   type CarriedSize,
 } from "@jr2/orchestrator/internal";
 import { convergedConfigRefusals } from "./converged.ts";
+import { readManifests, type InstanceManifests } from "./instance-manifests.ts";
 import { activity, type Io } from "../output.ts";
 import { functionLines, readyScriptPodsLine } from "./function-lines.ts";
 import { dialedNamesOf, shortServiceNameWarnings } from "./service-names.ts";
@@ -81,6 +82,8 @@ export type CheckedInstance = {
    * `jr2 up` names each one, preflights its models and writes `guestModel` into `proxy`'s facts. Its
    * model is bound and its Workspace is not `"none"`: the walk refused each other one. */
   guests: CheckedGuest[];
+  /** The Instance manifests (ADR-0019), read and not yet asked of a cluster. */
+  manifests: InstanceManifests;
 };
 
 /** One Agent with a guest harness, as the check found it. */
@@ -93,10 +96,15 @@ export type CheckedGuest = {
 };
 
 /**
- * Run the typecheck and the Machine walk of the Instance at `root`. Returns what the walk found, or
- * `undefined` after a `refusing:` line. A module that fails to load throws.
+ * Run the typecheck and the Machine walk of the Instance at `root`, and read its Instance manifests for `namespace`.
+ * Returns what they found, or `undefined` after a `refusing:` line. A module that fails to load throws.
  */
-export async function checkInstance(io: Io, root: string, config: JR2Config): Promise<CheckedInstance | undefined> {
+export async function checkInstance(
+  io: Io,
+  root: string,
+  config: JR2Config,
+  namespace: string,
+): Promise<CheckedInstance | undefined> {
   // --- typecheck (ADR-0050): the compiler agrees the folder is coherent, before anything is spent -
   // A REFUSAL, not a warning. `jr2 up` runs it before the namespace apply and before the builds:
   // the names a Machine carries (an Agent slot, a composed Machine, a Repo Slot, a `customize()` of
@@ -407,7 +415,16 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       guests.push({ workflow: w.name, slot: g.slot, path: g.path, model: g.model, guestHarness });
     }
   }
-  return { workflows, carried, placementWalk, sizes, docker, chartFiles, guests };
+  // --- the Instance manifests (ADR-0019): what needs no cluster to see, after the walk ------------------------------
+  const manifests = await readManifests(root, config, namespace);
+  if ("refusals" in manifests) {
+    for (const why of manifests.refusals) activity(io, `refusing: ${why} (ADR-0019)`);
+    return undefined;
+  }
+  if (manifests.objects.length > 0) {
+    activity(io, `manifests: ${manifests.folder}: ${manifests.objects.map((o) => `${o.kind} ${o.name}`).join(", ")}`);
+  }
+  return { workflows, carried, placementWalk, sizes, docker, chartFiles, guests, manifests };
 }
 
 /** The seat of a `command` that runs in a Command pod (ADR-0068), as the walk's line states it: what the pod runs

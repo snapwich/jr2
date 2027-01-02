@@ -103,7 +103,7 @@ export const CONVERGED_GRACE_MS = 3_600_000;
 
 /** The Assemblies that the Orchestrator of one namespace holds: its current one and each that a live
  * run holds (ADR-0069). Undefined, with the reason, when it does not answer. */
-async function heldAssemblies(
+export async function heldAssemblies(
   port: KubePort,
   fetchImpl: typeof fetch,
   where: { namespace: string; context?: string },

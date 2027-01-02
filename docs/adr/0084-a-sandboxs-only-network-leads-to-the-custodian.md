@@ -163,14 +163,14 @@ and that holds when Workspace code is root in the Sandbox.
 - **One more run of the Trial is in the Instance's namespace, and it gives no Proof.** The policies of a namespace add
   up, so a NetworkPolicy of another owner there can open a pair, and a Trial in `jr2-system` does not see it. So at each
   converge, also with `operator.manage: false`, `jr2 up` runs the Trial in the Instance's namespace too, on one proven
-  node of each selection. One node is enough: a policy is a fact of the namespace, and the Proof says that the node's
-  network enforces what the policies state. So the likely cause of a failure there is such a policy. It refuses that
-  converge only, and changes no Proof (ADR-0089). For an Instance with a Query, also one with no Workspace, `jr2 up`
-  runs the network part of the Trial of a query pod there too, for the same reason and with the same result: at each
-  converge, on one node that has the Proof of that Requirement, and with no Proof of its own. For an Instance with a
-  Script, the run in that namespace also has one pod with the role and the RuntimeClass of a script pod, on one proven
-  node of each selection, and it tests the egress clauses with it: the key of the wire guards the ingress of a script
-  pod, and only the policy guards its egress.
+  node of each selection, after it applied the Instance manifests (ADR-0019), which can have such a policy. One node is
+  enough: a policy is a fact of the namespace, and the Proof says that the node's network enforces what the policies
+  state. So the likely cause of a failure there is such a policy. It refuses that converge only, and changes no Proof
+  (ADR-0089). For an Instance with a Query, also one with no Workspace, `jr2 up` runs the network part of the Trial of a
+  query pod there too, for the same reason and with the same result: at each converge, on one node that has the Proof of
+  that Requirement, and with no Proof of its own. For an Instance with a Script, the run in that namespace also has one
+  pod with the role and the RuntimeClass of a script pod, on one proven node of each selection, and it tests the egress
+  clauses with it: the key of the wire guards the ingress of a script pod, and only the policy guards its egress.
 - **The Trial tests each clause of the Fence, because jr2 does not choose what enforces it.** Its pods are in one
   namespace, `jr2-system` for a Proof, where the Trial brings a policy of its own that denies all traffic, as the
   Instance's namespace has one. One has the role, the RuntimeClass and the DNS setting of a Sandbox, and no privilege.
